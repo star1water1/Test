@@ -142,6 +142,9 @@ $MAIN/util/CharacterFieldColumns.kt
 $MAIN/util/AiCheckState.kt
 $MAIN/util/SemanticClearPlan.kt
 $MAIN/util/SemanticAlivePrecedence.kt
+$MAIN/util/SemanticDeathAge.kt
+$MAIN/util/DeathAgeDefaultField.kt
+$MAIN/util/RelationshipLabels.kt
 $MAIN/util/SemanticYearEditPrecedence.kt
 $MAIN/util/ColorHex.kt
 $MAIN/util/CharacterNameIndex.kt
@@ -497,6 +500,8 @@ $TEST/util/CharacterFieldColumnsTest.kt
 $TEST/util/AiCheckStateTest.kt
 $TEST/util/SemanticClearPlanTest.kt
 $TEST/util/SemanticAlivePrecedenceTest.kt
+$TEST/util/SemanticDeathAgeTest.kt
+$TEST/util/RelationshipLabelsTest.kt
 $TEST/util/ColorHexTest.kt
 $TEST/util/ColorHexNormalizeTest.kt
 $TEST/util/BirthDateFormatTest.kt
@@ -550,6 +555,7 @@ $TEST/util/DuelGradeAssignTest.kt
 $TEST/util/DuelAxisChoiceTest.kt
 $TEST/excel/DuelSheetSpecTest.kt
 $TEST/excel/QuoteSheetTest.kt
+$TEST/excel/RelationshipLabelSheetTest.kt
 $TEST/excel/ListPresetSpecColumnOrderTest.kt
 $TEST/util/BackupWorkerPolicyTest.kt
 $TEST/util/CsvTokensTest.kt

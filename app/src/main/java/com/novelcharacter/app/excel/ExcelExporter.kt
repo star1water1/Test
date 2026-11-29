@@ -1222,6 +1222,8 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "• 목록 프리셋: 이름으로 매칭. 작품코드목록은 작품 시트의 코드 값을 쉼표로 나열"),
             GuideLine("", styles.guideBody, "• 캐릭터 관계: 관계 유형은 드롭다운에서 선택. '세력' 열은 편집 가능합니다 — 비우면 자동 관계가 수동 관계로 풀리고,"),
             GuideLine("", styles.guideBody, "  채우면 그 세력의 자동 관계가 되어 세력 삭제·멤버 탈퇴 시 함께 삭제될 수 있습니다 (대상은 '세력코드'가 우선)"),
+            GuideLine("", styles.guideBody, "  호칭 두 열은 자유 입력입니다 — 두 사람이 서로를 부르는 말을 각자 적습니다"),
+            GuideLine("", styles.guideBody, "  (예: 사촌 사이에서 한쪽은 '외사촌', 다른 쪽은 '고종사촌'. 한쪽만 적어도 되고, 열을 지운 파일은 적어 둔 호칭을 유지합니다)"),
             GuideLine("", styles.guideBody, "  관계의 '코드' 열을 지우지 마세요 — 코드가 있으면 관계 유형을 고쳐도 같은 관계로 인식합니다"),
             GuideLine("", styles.guideBody, "  (코드를 비우고 유형만 바꾸면 새 관계가 생기고 기존 관계가 그대로 남습니다)"),
             GuideLine("", styles.guideBody, "• 관계 변화: '관계코드'가 이 이력이 붙은 관계를 가리킵니다 ('부모관계유형'은 코드 없는 구버전 파일용 폴백,"),
@@ -2563,17 +2565,21 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             row.createCell(0).setTextSafe(char1?.name ?: "")
             row.createCell(1).setTextSafe(char2?.name ?: "")
             row.createCell(2).setTextSafe(rel.relationshipType)
-            row.createCell(3).setTextSafe(rel.description)
-            row.createCell(4).setCellValue(rel.intensity.toDouble())
-            row.createCell(5).setTextSafe(if (rel.isBidirectional) "Y" else "N")
-            row.createCell(6).setCellValue(rel.displayOrder.toDouble())
+            // 호칭 둘 — 차례는 `relationshipSpec()`의 열 차례가 정본이다(여기 번호는 그 차례를
+            // 손으로 옮겨 적은 것이라, 열을 끼울 때 뒤 번호를 함께 밀어야 한다).
+            row.createCell(3).setTextSafe(rel.labelFrom1 ?: "")
+            row.createCell(4).setTextSafe(rel.labelFrom2 ?: "")
+            row.createCell(5).setTextSafe(rel.description)
+            row.createCell(6).setCellValue(rel.intensity.toDouble())
+            row.createCell(7).setTextSafe(if (rel.isBidirectional) "Y" else "N")
+            row.createCell(8).setCellValue(rel.displayOrder.toDouble())
             // 코드 (readOnly)
-            row.createCell(7).setTextSafe(char1?.code ?: "")
-            row.createCell(8).setTextSafe(char2?.code ?: "")
-            row.createCell(9).setTextSafe(rel.factionId?.let { factionMap[it]?.name } ?: "")
-            row.createCell(10).setTextSafe(rel.factionId?.let { factionMap[it]?.code } ?: "")
-            row.createCell(11).setCellValue(rel.createdAt.toDouble())
-            row.createCell(12).setTextSafe(rel.code ?: "")
+            row.createCell(9).setTextSafe(char1?.code ?: "")
+            row.createCell(10).setTextSafe(char2?.code ?: "")
+            row.createCell(11).setTextSafe(rel.factionId?.let { factionMap[it]?.name } ?: "")
+            row.createCell(12).setTextSafe(rel.factionId?.let { factionMap[it]?.code } ?: "")
+            row.createCell(13).setCellValue(rel.createdAt.toDouble())
+            row.createCell(14).setTextSafe(rel.code ?: "")
             finishDataRow(row, spec, banded = allRelationships.size < BANDING_ROW_LIMIT)
         }
 

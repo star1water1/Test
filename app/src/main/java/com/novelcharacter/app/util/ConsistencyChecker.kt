@@ -52,6 +52,25 @@ object ConsistencyChecker {
     )
 
     /**
+     * **적어 둔 사망 기준 나이**가 출생연도·사망연도에서 나오는 나이와 다른 경우
+     * (2026.11.29 — [SemanticRole.DEATH_AGE] 신설과 함께).
+     *
+     * 세 수 중 **어느 것이 오타인지 앱은 모른다** — 그래서 형제 [DeathBeforeBirth]와 같이
+     * *열기 전용* 카드로 낸다. 자동으로 맞추면 사용자가 적어 둔 쪽을 우리가 고르는 것이 되고,
+     * 저장 경로도 그래서 둘 다 실려 오면 아무것도 파생시키지 않는다([SemanticDeathAge]).
+     */
+    data class DeathAgeMismatch(
+        val characterId: Long,
+        val characterName: String,
+        val birthYear: Int,
+        val deathYear: Int,
+        /** 사용자가 사망 기준 나이 칸에 적어 둔 수. */
+        val recordedAge: Int,
+        /** 두 연도에서 나오는 나이(= 사망연도 − 출생연도). */
+        val expectedAge: Int
+    )
+
+    /**
      * 연표의 **탄생·사망 사건 연도**가 그 캐릭터의 출생·사망연도와 다른 경우.
      *
      * 두 숫자는 같은 사실을 두 자리에 적은 것이라 갈리면 하나는 틀렸는데, **앱이 그것을 말하는
@@ -77,17 +96,20 @@ object ConsistencyChecker {
     data class Result(
         val ageMismatches: List<AgeMismatch>,
         val deathBeforeBirth: List<DeathBeforeBirth>,
-        val eventYearMismatches: List<EventYearMismatch> = emptyList()
+        val eventYearMismatches: List<EventYearMismatch> = emptyList(),
+        val deathAgeMismatches: List<DeathAgeMismatch> = emptyList()
     ) {
         val total: Int
-            get() = ageMismatches.size + deathBeforeBirth.size + eventYearMismatches.size
+            get() = ageMismatches.size + deathBeforeBirth.size + eventYearMismatches.size +
+                deathAgeMismatches.size
     }
 
     fun check(s: StatsSnapshot): Result =
         Result(
             ageMismatches = checkAgeMismatches(s),
             deathBeforeBirth = checkDeathBeforeBirth(s),
-            eventYearMismatches = checkEventYearMismatches(s)
+            eventYearMismatches = checkEventYearMismatches(s),
+            deathAgeMismatches = checkDeathAgeMismatches(s)
         )
 
     /** 한 세계관에서 나이·출생연도 역할을 맡은 필드 정의. 둘 다 있어야 검사가 성립한다. */
@@ -197,6 +219,54 @@ object ConsistencyChecker {
                     )
                 )
             }
+        }
+        return result
+    }
+
+    /**
+     * 적어 둔 사망 기준 나이 ↔ `__death` − `__birth`.
+     *
+     * **비용은 사망 기준 나이를 든 값의 수에 비례한다.** 형제 [checkAgeMismatches]가 목표
+     * 규모에서 327만 회를 돌던 모양을 되풀이하지 않는다 — 역할 필드를 가진 세계관이 하나도
+     * 없으면(사용자가 역할을 지정해야 성립한다) 값 표도 이력 표도 **접지 않고 즉시 나간다**.
+     *
+     * 연도 0은 *미상* 자리표시자라 판정에서 빠진다 — 판정 자체는 [SemanticDeathAge.disagrees]가
+     * 들고(그 함수가 0을 모름으로 읽는다), 저장 경로가 쓰는 그 함수와 **같은 것**이다.
+     */
+    private fun checkDeathAgeMismatches(s: StatsSnapshot): List<DeathAgeMismatch> {
+        // 사망 기준 나이 역할을 맡은 필드 — 세계관마다 하나(없을 수 있다).
+        val deathAgeFieldIds = s.fieldDefinitions
+            .filter { SemanticRole.fromConfig(it.config) == SemanticRole.DEATH_AGE }
+            .map { it.id }
+            .toHashSet()
+        if (deathAgeFieldIds.isEmpty()) return emptyList()
+
+        val recorded = s.fieldValues.filter { it.fieldDefinitionId in deathAgeFieldIds }
+        if (recorded.isEmpty()) return emptyList()
+
+        val changesByChar = s.stateChanges.groupBy { it.characterId }
+        val charById = s.characters.associateBy { it.id }
+
+        val result = mutableListOf<DeathAgeMismatch>()
+        for (value in recorded) {
+            val age = value.value.trim().toIntOrNull() ?: continue
+            val char = charById[value.characterId] ?: continue
+            val changes = changesByChar[value.characterId].orEmpty()
+            // 정본 한 행은 [SingletonStateChanges]가 고른다(형제들과 같은 술어 — R-51).
+            val birth = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_BIRTH)?.year
+            val death = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_DEATH)?.year
+            if (!SemanticDeathAge.disagrees(birth, death, age)) continue
+            val expected = SemanticDeathAge.ageAt(birth, death) ?: continue
+            result.add(
+                DeathAgeMismatch(
+                    characterId = value.characterId,
+                    characterName = char.name,
+                    birthYear = birth ?: 0,
+                    deathYear = death ?: 0,
+                    recordedAge = age,
+                    expectedAge = expected
+                )
+            )
         }
         return result
     }

@@ -203,6 +203,46 @@ class ConsistencyProvider : InsightProvider {
             )
         }
 
+        // 적어 둔 사망 기준 나이 ↔ 출생·사망연도. 셋 중 어느 것이 오타인지 알 수 없어
+        // 형제(사망<출생)와 같이 **열기 전용**이다 — 자동으로 맞추면 사용자가 적은 쪽을
+        // 우리가 고르는 것이 된다(저장 경로도 같은 이유로 둘 다 적힌 값을 파생시키지 않는다).
+        val deathAges = ctx.consistency.deathAgeMismatches
+        if (deathAges.isNotEmpty()) {
+            val first = deathAges.first()
+            val detail = if (deathAges.size == 1) {
+                res.getString(
+                    R.string.assistant_death_age_detail_one,
+                    first.characterName, first.recordedAge,
+                    first.birthYear, first.deathYear, first.expectedAge
+                )
+            } else {
+                res.getString(R.string.assistant_death_age_detail_many, first.characterName, deathAges.size - 1)
+            }
+            val affected = deathAges.sortedBy { it.characterName }.map {
+                AffectedRow(
+                    characterId = it.characterId,
+                    name = it.characterName,
+                    subtitle = res.getString(
+                        R.string.assistant_affected_death_age_subtitle,
+                        it.recordedAge, it.expectedAge, it.birthYear, it.deathYear
+                    ),
+                    imagePath = rowImage(charById[it.characterId], ctx.imageSeed),
+                    updatedAt = charById[it.characterId]?.updatedAt
+                )
+            }
+            out.add(
+                aggregateCard(
+                    res, "consistency_death_age", category, InsightSeverity.CONSISTENCY,
+                    res.getString(R.string.assistant_death_age_title, deathAges.size), detail, affected,
+                    singlePrimary = InsightAction.Navigate(
+                        R.id.characterDetailFragment, first.characterId,
+                        res.getString(R.string.assistant_action_check)
+                    ),
+                    resurfaceValue = affectedSignature(affected), resurfaceExact = true
+                )
+            )
+        }
+
         return out
     }
 }

@@ -95,6 +95,11 @@ class SemanticFieldSyncHelper(
         // 사망»(아래 `deadVal` 갈래가 명시로 허용한다)은 사망연도 칸이 빈 채로 저장되므로
         // 편집 폼에서는 *언제나* 이 경로를 지난다 — 고른 '사망'이 저장 직후 '생존'이 됐다.
         val rewriteAliveOnClear = deathDerivation == SemanticAlivePrecedence.DeathDerivation.APPLY
+        // **사망연도 ↔ 사망 기준 나이도 같은 이유로 미리 접는다**([SemanticDeathAge.derivation]).
+        // 둘 다 값을 가진 캐릭터는 저장마다 두 갈래를 다 지나므로, 접지 않으면 최종 상태가
+        // `values`의 차례에 달린다. 둘 다 실려 오면 아무것도 파생시키지 않는다(명시가 이긴다 —
+        // 어긋남은 [ConsistencyChecker.DeathAgeMismatch]가 말한다).
+        val deathAgeDerivation = SemanticDeathAge.derivation(fields, values)
 
         for (value in values) {
             val field = fieldMap[value.fieldDefinitionId] ?: continue
@@ -137,6 +142,7 @@ class SemanticFieldSyncHelper(
                                 upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, year, null, null)
                                 syncDeathToAlive(characterId, fields, isDead = true)
                             }
+
                             // '사망'·'불명' — 사망연도 이력은 사실이므로 남기되, 생존여부
                             // 필드값과 `__alive`는 아래 ALIVE 갈래가 정한다. 여기서 덮으면
                             // 사용자가 방금 고른 것이 저장 직후 사라진다.
@@ -152,6 +158,10 @@ class SemanticFieldSyncHelper(
                         clearDeathDerived(characterId, fields, rewriteAlive = rewriteAliveOnClear)
                     }
                 }
+                // 사망 기준 나이는 **루프 뒤에서** 처분한다(아래 `applyDeathAgeDerivation`) —
+                // 역산도 채우기도 `__birth` 정본 행을 읽어야 하는데, 그 행은 같은 루프의
+                // BIRTH_YEAR 갈래가 고친다. 여기서 읽으면 답이 `values`의 차례에 달린다.
+                SemanticRole.DEATH_AGE -> Unit
                 SemanticRole.ALIVE -> {
                     val raw = value.value.trim()
                     if (raw.isEmpty()) continue
@@ -170,6 +180,13 @@ class SemanticFieldSyncHelper(
                         val deathYearField = findFieldByRole(fields, SemanticRole.DEATH_YEAR)
                         if (deathYearField != null) {
                             deleteFieldValueIfExists(characterId, deathYearField.id)
+                        }
+                        // **'생존'은 명시다 — 사망 기준 나이도 함께 지운다.** 살아 있는 인물의
+                        // *죽은 때 나이*는 뜻이 없고, 바로 위에서 사망연도를 지우는 것과 같은
+                        // 선택의 결과다. 사망연도 칸만 비우는 것(아래 [clearDeathDerived])과는
+                        // 다르다 — 그쪽은 *연도를 모른다*는 뜻이어서 나이를 남긴다.
+                        findFieldByRole(fields, SemanticRole.DEATH_AGE)?.let {
+                            deleteFieldValueIfExists(characterId, it.id)
                         }
                         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
                     }
@@ -206,6 +223,62 @@ class SemanticFieldSyncHelper(
         val clearYear = SemanticRole.BIRTH_YEAR in cleared
         val clearDate = SemanticRole.BIRTH_DATE in cleared
         if (clearYear || clearDate) clearBirthDerived(characterId, fields, clearYear, clearDate)
+
+        // **사망연도 ↔ 사망 기준 나이는 마지막에 푼다.** 위 루프가 `__birth`를 고칠 수 있고
+        // (BIRTH_YEAR·AGE 갈래), 양쪽 파생이 그 행을 읽기 때문이다 — 루프 안에서 읽으면
+        // 답이 `values`의 차례에 달린다. 비움 처분 뒤인 것도 같은 이유다(방금 지워진 사망을
+        // 되살리지 않는다).
+        if (SemanticRole.DEATH_YEAR !in cleared) {
+            applyDeathAgeDerivation(characterId, fields, values, deathAgeDerivation, deathDerivation)
+        }
+    }
+
+    /**
+     * 사망연도와 사망 기준 나이 중 **한쪽에서 다른 쪽을 채운다** — 어느 쪽인지는
+     * [SemanticDeathAge.derivation]이 이미 정했다(둘 다 실려 오면 [SemanticDeathAge.Derivation.NONE]).
+     *
+     * 생존여부의 양보 규칙은 사망연도 갈래가 쓰는 것을 **그대로** 쓴다 — 역산으로 들어온
+     * 사망이라고 해서 사용자가 고른 '생존'을 덮지 않는다([SemanticAlivePrecedence]).
+     */
+    private suspend fun applyDeathAgeDerivation(
+        characterId: Long,
+        fields: List<FieldDefinition>,
+        values: List<CharacterFieldValue>,
+        derivation: SemanticDeathAge.Derivation,
+        deathDerivation: SemanticAlivePrecedence.DeathDerivation
+    ) {
+        if (derivation == SemanticDeathAge.Derivation.NONE) return
+        // '생존'을 고른 저장에서는 사망 자체가 지워진다 — 지울 값을 적지 않는다.
+        if (deathDerivation == SemanticAlivePrecedence.DeathDerivation.SKIP) return
+        val birthYear = findStateChange(characterId, CharacterStateChange.KEY_BIRTH)?.year
+        when (derivation) {
+            SemanticDeathAge.Derivation.FROM_DEATH_YEAR -> {
+                val deathYear = findStateChange(characterId, CharacterStateChange.KEY_DEATH)?.year
+                val deathAgeField = findFieldByRole(fields, SemanticRole.DEATH_AGE) ?: return
+                // null이면 **아무것도 쓰지 않는다** — 재료가 모자라거나 사망이 출생보다 앞선
+                // 데이터다(그 모순은 [ConsistencyChecker.DeathBeforeBirth]가 든다). 근거 없는
+                // 수를 적지도, 이미 적힌 값을 지우지도 않는다.
+                val age = SemanticDeathAge.ageAt(birthYear, deathYear) ?: return
+                upsertFieldValue(characterId, deathAgeField.id, age.toString())
+            }
+            SemanticDeathAge.Derivation.FROM_DEATH_AGE -> {
+                val deathAgeField = findFieldByRole(fields, SemanticRole.DEATH_AGE) ?: return
+                val age = values.firstOrNull { it.fieldDefinitionId == deathAgeField.id }
+                    ?.value?.trim()?.toIntOrNull() ?: return
+                // 출생연도를 모르면 사망연도를 지어내지 않는다 — 적은 나이만 남는다(자율성).
+                val deathYear = SemanticDeathAge.deathYearOf(birthYear, age) ?: return
+                upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, deathYear, null, null)
+                if (deathDerivation == SemanticAlivePrecedence.DeathDerivation.APPLY) {
+                    syncDeathToAlive(characterId, fields, isDead = true)
+                }
+                // 사망연도 필드값도 함께 적는다 — 이력만 적으면 폼이 빈 칸을 보여 주고,
+                // 다음 저장의 접기가 그 빈 칸을 보고 역산을 또 한다.
+                findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.let {
+                    upsertFieldValue(characterId, it.id, deathYear.toString())
+                }
+            }
+            SemanticDeathAge.Derivation.NONE -> Unit
+        }
     }
 
     /**
@@ -261,6 +334,9 @@ class SemanticFieldSyncHelper(
         fields: List<FieldDefinition>,
         rewriteAlive: Boolean
     ) {
+        // **사망 기준 나이는 남긴다.** 사망연도 칸을 비운 것은 *연도를 모른다*는 뜻이고
+        // (연도 불명 사망은 명시로 허용된다), *"스물에 죽었다"*는 그 자체로 아는 전부다.
+        // 지우는 것은 '생존' 선택과 사망 사건 삭제 — 사망 **기록 자체**가 없어질 때뿐이다.
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
         if (rewriteAlive) syncDeathToAlive(characterId, fields, isDead = false)
     }
@@ -328,9 +404,16 @@ class SemanticFieldSyncHelper(
             CharacterStateChange.KEY_BIRTH -> {
                 findFieldByRole(fields, SemanticRole.BIRTH_YEAR)?.let { upsertFieldValue(characterId, it.id, year.toString()) }
                 syncBirthYearToAge(characterId, year, fields)
+                // 출생연도가 움직이면 사망 시점 나이도 움직인다 — 사망연도를 알 때만.
+                findStateChange(characterId, CharacterStateChange.KEY_DEATH)?.year
+                    ?.let { syncDeathAgeFromYears(characterId, it, fields, birthYearOverride = year) }
             }
-            CharacterStateChange.KEY_DEATH ->
+            CharacterStateChange.KEY_DEATH -> {
                 findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.let { upsertFieldValue(characterId, it.id, year.toString()) }
+                // 고친 사망연도에서 사망 기준 나이도 다시 센다 — 안 세면 옛 나이가 남아
+                // 방금 고친 연도와 어긋난다(정합성 카드가 그 어긋남을 든다).
+                syncDeathAgeFromYears(characterId, year, fields)
+            }
         }
     }
 
@@ -367,6 +450,9 @@ class SemanticFieldSyncHelper(
                 }
                 // 타임라인에서 사망 추가 시 alive 필드도 동기화
                 syncDeathToAlive(characterId, fields, isDead = true)
+                // 사망 기준 나이도 함께 채운다 — 연표로 들어온 사망도 필드 저장과 같은 결과를
+                // 내야 한다(이 방향에는 «둘 다 실려 왔는가»가 없다: 이력 하나가 입력이다).
+                if (change.year != 0) syncDeathAgeFromYears(characterId, change.year, fields)
             }
         }
     }
@@ -394,6 +480,9 @@ class SemanticFieldSyncHelper(
         val fields = universeRepository.getFieldsForCharacterScope(universeId)
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
         findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.let { deleteFieldValueIfExists(characterId, it.id) }
+        // 사망 **기록 자체**가 없어진 것이므로 사망 기준 나이도 함께 지운다('생존' 선택과 같은
+        // 처분이고, 사망연도 칸만 비우는 [clearDeathDerived]와는 다르다 — 그쪽은 연도만 모른다).
+        findFieldByRole(fields, SemanticRole.DEATH_AGE)?.let { deleteFieldValueIfExists(characterId, it.id) }
         syncDeathToAlive(characterId, fields, isDead = false)
     }
 
@@ -464,6 +553,27 @@ class SemanticFieldSyncHelper(
         val ageField = findFieldByRole(fields, SemanticRole.AGE) ?: return
         val age = stdYear - birthYear
         upsertFieldValue(characterId, ageField.id, if (age >= 0) age.toString() else "")
+    }
+
+    /**
+     * 사망연도가 정해졌을 때 **사망 기준 나이**를 채운다 — 출생연도는 `__birth` 정본 행에서 읽는다.
+     *
+     * 산수는 [SemanticDeathAge.ageAt]이 들고, 그것이 null이면(연도가 모자라거나 사망이 출생보다
+     * 앞선다) **아무것도 쓰지 않는다** — 근거 없는 수를 필드에 남기지 않고, 이미 적힌 값도
+     * 지우지 않는다(사용자가 적은 값일 수 있다. 모순은 [ConsistencyChecker]가 말한다).
+     */
+    private suspend fun syncDeathAgeFromYears(
+        characterId: Long,
+        deathYear: Int,
+        fields: List<FieldDefinition>,
+        birthYearOverride: Int? = null
+    ) {
+        val deathAgeField = findFieldByRole(fields, SemanticRole.DEATH_AGE) ?: return
+        // **방금 쓴 출생연도를 부르는 쪽이 넘길 수 있다** — 같은 호출에서 `__birth`를 고친
+        // 자리는 그 값을 이미 알고, 다시 읽으면 쓰기 차례에 답이 달린다.
+        val birthYear = birthYearOverride ?: findStateChange(characterId, CharacterStateChange.KEY_BIRTH)?.year
+        val age = SemanticDeathAge.ageAt(birthYear, deathYear) ?: return
+        upsertFieldValue(characterId, deathAgeField.id, age.toString())
     }
 
     private suspend fun getNovelForCharacter(characterId: Long): com.novelcharacter.app.data.model.Novel? {

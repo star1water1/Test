@@ -3119,6 +3119,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
 
     private class RelationshipCols(cols: Map<String, Int>, val char2Name: Int, val type: Int) {
         val char1Name = cols["캐릭터1"] ?: 0
+        // 양방향 관계 호칭 (2026.11.29) — **위치 폴백을 두지 않는다**(R-36·check_config_column_fallback):
+        // 열을 통째로 지운 파일에서 이웃 열이 호칭으로 읽히면 설명이 호칭 칸에 들어간다.
+        val labelFrom1 = cols["캐릭터1이 부르는 호칭"] ?: -1
+        val labelFrom2 = cols["캐릭터2가 부르는 호칭"] ?: -1
         val desc = cols["설명"] ?: -1
         val intensity = cols["강도"] ?: -1
         val bidirectional = cols["양방향"] ?: -1
@@ -3136,6 +3140,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val char1Name: String, val char2Name: String,
         val char1Code: String, val char2Code: String,
         val relationshipType: String,
+        val hasLabelFrom1Col: Boolean, val labelFrom1: String,
+        val hasLabelFrom2Col: Boolean, val labelFrom2: String,
         val hasDescCol: Boolean, val description: String,
         val hasIntensityCol: Boolean, val intensity: Int,
         val hasBidirectionalCol: Boolean, val isBidirectional: Boolean,
@@ -3154,6 +3160,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             char1Code = getCellCode(row, c.char1Code, ctx, result),
             char2Code = getCellCode(row, c.char2Code, ctx, result),
             relationshipType = getCellString(row, c.type),
+            hasLabelFrom1Col = c.labelFrom1 >= 0, labelFrom1 = getCellString(row, c.labelFrom1),
+            hasLabelFrom2Col = c.labelFrom2 >= 0, labelFrom2 = getCellString(row, c.labelFrom2),
             hasDescCol = c.desc >= 0, description = getCellString(row, c.desc),
             hasIntensityCol = c.intensity >= 0, intensity = parseIntensityWithWarn(row, c.intensity, 5, ctx, result) ?: 5,
             hasBidirectionalCol = c.bidirectional >= 0,
@@ -3175,7 +3183,11 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         relationshipType = r.relationshipType, description = r.description,
         intensity = r.intensity, isBidirectional = r.isBidirectional,
         displayOrder = r.displayOrder ?: rowIndex, factionId = factionId,
-        createdAt = r.createdAt ?: now, code = code
+        createdAt = r.createdAt ?: now, code = code,
+        // 빈 칸은 null이다 — 앱이 저장하는 모양과 같게 둔다(빈 글자로 넣으면 같은 뜻이 두
+        // 모양으로 남아 왕복 비교가 '변경'을 세고, 멱등 가져오기가 멱등이 아니게 된다).
+        labelFrom1 = r.labelFrom1.ifBlank { null },
+        labelFrom2 = r.labelFrom2.ifBlank { null }
     )
 
     private fun mergeRelationship(
@@ -3186,6 +3198,9 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
     ): CharacterRelationship = existing.copy(
         // 코드 매칭 시 유형은 편집 가능한 값 (자연키 매칭 시엔 동일값이라 무해)
         relationshipType = r.relationshipType,
+        // 열 없음 = 기존값 유지 / 빈칸 = 지움 (R-36 — 설명 열과 같은 규약).
+        labelFrom1 = if (r.hasLabelFrom1Col) r.labelFrom1.ifBlank { null } else existing.labelFrom1,
+        labelFrom2 = if (r.hasLabelFrom2Col) r.labelFrom2.ifBlank { null } else existing.labelFrom2,
         description = if (r.hasDescCol) r.description else existing.description,
         intensity = if (r.hasIntensityCol) r.intensity else existing.intensity,
         isBidirectional = if (r.hasBidirectionalCol) r.isBidirectional else existing.isBidirectional,
@@ -9753,6 +9768,9 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     entitySeen[existing.id] = i
                     // 빈칸=삭제 집계(변수 제어): 열이 있고 값이 비었는데 기존값이 있으면 초기화로 계수(세력 패턴과 일치)
                     if (rv.hasDescCol && description == "" && existing.description.isNotBlank()) result.clearedFields++
+                    // 호칭도 같게 센다 — 빈칸이 값을 지우는 칸이면 그 지움을 사용자에게 알린다.
+                    if (rv.hasLabelFrom1Col && rv.labelFrom1.isBlank() && !existing.labelFrom1.isNullOrBlank()) result.clearedFields++
+                    if (rv.hasLabelFrom2Col && rv.labelFrom2.isBlank() && !existing.labelFrom2.isNullOrBlank()) result.clearedFields++
                     // 세력 해석이 모호·미발견으로 KEEP으로 내려앉았을 수 있으므로 갱신된 의도로 판정한다.
                     val effectiveFactionId = effectiveRelationshipFactionId(existing, rv.copy(factionIntent = factionIntent), factionId)
                     if (existing.factionId != null && effectiveFactionId == null) result.clearedFields++

@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.novelcharacter.app.data.model.CharacterRelationship
+import com.novelcharacter.app.util.RelationshipLabels
 import com.novelcharacter.app.data.model.CharacterRelationshipChange
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.CharacterTag
@@ -2563,6 +2564,20 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun getRelationshipById(id: Long): CharacterRelationship? =
         characterRepository.getRelationshipById(id)
+
+    /**
+     * 관계 등록 창의 **호칭 추천 재료** — 이미 쓰고 있는 짝(많이 쓴 것 먼저).
+     *
+     * 실패하면 빈 목록이다 — 추천은 편의이고, 그것이 없다고 관계를 못 적게 만들지 않는다.
+     */
+    suspend fun getRelationshipLabelPairsInUse(): List<RelationshipLabels.Pair> = try {
+        characterRepository.getRelationshipLabelPairsInUse().map {
+            RelationshipLabels.Pair(it.labelA.orEmpty(), it.labelB.orEmpty())
+        }
+    } catch (e: Exception) {
+        Log.e("CharacterViewModel", "Failed to load relationship label pairs", e)
+        emptyList()
+    }
 
     fun updateRelationshipOrders(relationships: List<CharacterRelationship>) = viewModelScope.launch {
         try {
