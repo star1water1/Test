@@ -99,9 +99,29 @@ class SemanticFieldSyncHelper(
         // (ALIVE 갈래는 표식이 '생존'일 때만 돌고, 그 표식과 `chosenAlive`는 같은 술어다),
         // 무조건 읽으면 **모든 저장·일괄 편집·가져오기 꼬리가 캐릭터마다 질의 하나를 더 친다**
         // — 표준연도 변경은 그 루프가 작품 캐스트 전원이다(받쳐주는 확장성).
+        val changesBefore =
+            if (chosenAlive) characterRepository.getChangesByCharacterList(characterId) else emptyList()
         val deathWhileAliveEnabled = chosenAlive && DeathWhileAliveLink.enabled(
-            findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.config,
-            characterRepository.getChangesByCharacterList(characterId)
+            findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.config, changesBefore
+        )
+        // **남의 이력에 우리 이름을 적지 않는다.**
+        //
+        // 종전에는 '생존' + 연동 켬이면 `__death` 행에 **무조건** 자동 표식을 적었다. 그런데
+        // 그 행이 사용자가 상태변화 창에서 손으로 적은 것일 수 있다 — 그러면 저장 한 번에
+        // *우리가 세운 행*으로 바뀌고, 그 뒤 토글을 끄는 순간 [revertAutoDeath]가 **사용자의
+        // 이력을 거둬 간다**(설명까지 함께). 연도 대조는 출처가 이미 덮인 뒤라 막지 못한다.
+        // 한 저장 안에서도 같은 일이 난다: 폼이 토글을 끈 채 저장하면 동기화가 표식을 적고
+        // 곧바로 [CharacterSaveCoordinator]의 꼬리가 그 행을 지운다.
+        //
+        // 그래서 표식은 **이 연동이 실제로 세운 행에만** 붙인다: 저장 전에 `__death`가
+        // 없었거나(= 이번에 우리가 만든다), 있더라도 이미 우리 표식이 그 연도를 가리키고
+        // 있던 경우(= 지난 저장에서 우리가 세운 행)뿐이다.
+        // 판정 자체는 [DeathWhileAliveLink.mayClaim]이 든다(순수 — 시험이 닿는다).
+        val mayClaimDeathRow = DeathWhileAliveLink.mayClaim(
+            DeathWhileAliveLink.rowValueIn(changesBefore),
+            if (chosenAlive) {
+                SingletonStateChanges.pick(changesBefore, CharacterStateChange.KEY_DEATH)?.year
+            } else null
         )
         val deathDerivation = SemanticAlivePrecedence.deathDerivation(
             fields, values, deathWhileAliveEnabled
@@ -174,8 +194,12 @@ class SemanticFieldSyncHelper(
                                 // 사망을 고른 것이므로 표식을 적지 않는다.
                                 // `deathWhileAliveEnabled`는 `chosenAlive`를 이미 포함한다
                                 // (위 접기) — '사망'·'불명'은 여기서 표식을 거둔다.
-                                if (deathWhileAliveEnabled) markAutoDeath(characterId, year)
-                                else clearAutoDeathMark(characterId)
+                                // `mayClaimDeathRow`는 **남의 행에 우리 이름을 적지 않는다**(위 접기).
+                                if (deathWhileAliveEnabled && mayClaimDeathRow) {
+                                    markAutoDeath(characterId, year)
+                                } else if (!deathWhileAliveEnabled) {
+                                    clearAutoDeathMark(characterId)
+                                }
                             }
                             // '생존'인데 연동이 **꺼져 있다** — 이력을 만들지 않는다.
                             // **필드값은 지우지 않는다**(사용자 확정 2026.11.29) — 아래 ALIVE
@@ -247,7 +271,19 @@ class SemanticFieldSyncHelper(
         // **비워진 역할을 처분한다** — 위 루프가 볼 수 없는 신호다(위 KDoc).
         // 판정 자체는 [SemanticClearPlan]이 든다(순수 — 시험이 닿는다).
         val cleared = SemanticClearPlan.clearedRoles(fields, values, clearableFieldIds)
-        if (SemanticRole.DEATH_YEAR in cleared) {
+        // **처음부터 빈 칸이었던 것은 '비움'이 아니다.**
+        //
+        // [SemanticClearPlan.clearedRoles]는 *"폼이 그렸는데 빈 채로 돌아왔다"*만 보고
+        // 판정하므로, **값이 한 번도 없던 사망연도 칸도 `cleared`에 든다**(폼은 그린 칸
+        // 전부를 `clearableFieldIds`로 넘긴다 — `CharacterFormSaver`). 그 하나 때문에 아래
+        // 역산 가드가 늘 걸려 **'사망 기준 나이만 적으면 사망연도를 역산한다'가 편집 폼에서
+        // 영영 돌지 않았다**(신규 등록과 범위를 안 넘기는 호출처에서만 됐다).
+        //
+        // 그래서 *정말 지운 저장*만 가린다 — 지우기 전에 사망 기록이 있었는가. 질의는
+        // **그 갈래에서만** 치른다(비움 판정이 선 저장은 드물다).
+        val deathYearInCleared = SemanticRole.DEATH_YEAR in cleared
+        val deathYearEmptied = deathYearInCleared && hadDeathRecord(characterId, fields)
+        if (deathYearInCleared) {
             clearDeathDerived(characterId, fields, rewriteAlive = rewriteAliveOnClear)
         }
         val clearYear = SemanticRole.BIRTH_YEAR in cleared
@@ -258,9 +294,10 @@ class SemanticFieldSyncHelper(
         // (BIRTH_YEAR·AGE 갈래), 양쪽 파생이 그 행을 읽기 때문이다 — 루프 안에서 읽으면
         // 답이 `values`의 차례에 달린다. 비움 처분 뒤인 것도 같은 이유다(방금 지워진 사망을
         // 되살리지 않는다).
-        if (SemanticRole.DEATH_YEAR !in cleared) {
+        if (!deathYearEmptied) {
             applyDeathAgeDerivation(
-                characterId, fields, values, deathAgeDerivation, deathDerivation, chosenAlive
+                characterId, fields, values, deathAgeDerivation, deathDerivation,
+                chosenAlive, mayClaimDeathRow
             )
         }
     }
@@ -278,7 +315,8 @@ class SemanticFieldSyncHelper(
         values: List<CharacterFieldValue>,
         derivation: SemanticDeathAge.Derivation,
         deathDerivation: SemanticAlivePrecedence.DeathDerivation,
-        chosenAlive: Boolean
+        chosenAlive: Boolean,
+        mayClaimDeathRow: Boolean
     ) {
         if (derivation == SemanticDeathAge.Derivation.NONE) return
         // '생존'을 골랐고 **연동이 꺼져 있다** — 이력을 만들지 않기로 한 저장이므로
@@ -304,11 +342,11 @@ class SemanticFieldSyncHelper(
                 upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, deathYear, null, null)
                 if (deathDerivation == SemanticAlivePrecedence.DeathDerivation.APPLY) {
                     syncDeathToAlive(characterId, fields, isDead = true)
-                } else if (chosenAlive) {
+                } else if (chosenAlive && mayClaimDeathRow) {
                     // '생존' + 연동 켬에서 **역산으로 세운 이력**이다 — 사망연도 갈래와 같은
-                    // 표식을 적는다(두 자리가 같은 함수를 쓴다).
+                    // 표식을 적는다(두 자리가 같은 함수를 쓴다). 남의 행이면 적지 않는다.
                     markAutoDeath(characterId, deathYear)
-                } else {
+                } else if (!chosenAlive) {
                     clearAutoDeathMark(characterId)
                 }
                 // 사망연도 필드값도 함께 적는다 — 이력만 적으면 폼이 빈 칸을 보여 주고,
@@ -696,6 +734,20 @@ class SemanticFieldSyncHelper(
             // 두 벌 남아 복원이 중복되고, 휴지통에는 사용자가 지운 적 없는 항목이 쌓인다.
             characterRepository.deleteStateChange(existing, snapshot = false)
         }
+    }
+
+    /**
+     * 이 저장 **전에** 사망 기록이 있었는가 — 이력 행이나 사망연도 필드값 어느 쪽이든.
+     *
+     * *정말 지운 저장*과 *처음부터 빈 칸이었던 저장*을 가르는 데만 쓴다(위 `deathYearEmptied`).
+     * 둘을 봐야 하는 이유: 보통은 이력과 필드값이 함께 서지만, 가져오기·복원이 한쪽만 남긴
+     * 데이터가 실재한다 — 한쪽만 보면 그 데이터에서 판정이 뒤집힌다.
+     */
+    private suspend fun hadDeathRecord(characterId: Long, fields: List<FieldDefinition>): Boolean {
+        if (findStateChange(characterId, CharacterStateChange.KEY_DEATH) != null) return true
+        val deathYearField = findFieldByRole(fields, SemanticRole.DEATH_YEAR) ?: return false
+        return characterRepository.getValuesByCharacterList(characterId)
+            .any { it.fieldDefinitionId == deathYearField.id && it.value.isNotBlank() }
     }
 
     /**

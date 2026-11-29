@@ -132,4 +132,21 @@ object DeathWhileAliveLink {
         val auto = autoYear(rowValue) ?: return false
         return currentDeathYear != null && auto == currentDeathYear
     }
+
+    /**
+     * 이 `__death` 행에 **자동 표식을 적어도 되는가** — 즉 *우리 행인가*.
+     *
+     * 되는 경우는 둘뿐이다:
+     *  - 저장 전에 행이 **없었다**(`existingDeathYear == null`) — 이번에 우리가 세운다.
+     *  - 있었지만 **이미 우리 표식이 그 연도를 가리키고 있었다** — 지난 저장에서 우리가 세운 행이다.
+     *
+     * 그 밖(사용자가 상태변화 창에서 손으로 적은 행, 사망 사건이 세운 행)에는 적지 않는다.
+     * 적어 버리면 **출처가 덮여** [shouldRevert]의 연도 대조가 더는 지켜 주지 못하고, 토글을
+     * 끄는 순간 사용자의 이력이 설명까지 함께 사라진다(개발 의도 2번 — 변수 제어).
+     *
+     * @param rowValue 저장 **전**의 [KEY] 행 값
+     * @param existingDeathYear 저장 **전**의 `__death` 연도. 행이 없었으면 null
+     */
+    fun mayClaim(rowValue: String?, existingDeathYear: Int?): Boolean =
+        existingDeathYear == null || shouldRevert(rowValue, existingDeathYear)
 }

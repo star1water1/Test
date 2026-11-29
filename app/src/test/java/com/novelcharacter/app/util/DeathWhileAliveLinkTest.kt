@@ -139,4 +139,47 @@ class DeathWhileAliveLinkTest {
     fun `거둘 행이 없으면 거두지 않는다`() {
         assertFalse(DeathWhileAliveLink.shouldRevert("auto:1303", null))
     }
+
+    // ── 남의 이력에 우리 이름을 적지 않는다 (PR #463 리뷰 — P1) ──
+
+    @Test
+    fun `행이 없었으면 이번에 우리가 세우는 것이다`() {
+        assertTrue(DeathWhileAliveLink.mayClaim(null, null))
+        assertTrue(DeathWhileAliveLink.mayClaim(DeathWhileAliveLink.AUTO, null))
+    }
+
+    @Test
+    fun `이미 우리 표식이 그 연도를 가리키면 우리 행이다`() {
+        assertTrue(DeathWhileAliveLink.mayClaim("auto:1303", 1303))
+    }
+
+    /**
+     * 사용자가 상태변화 창에서 손으로 적은 행·사망 사건이 세운 행이 이 경우다.
+     * 여기서 표식을 적으면 **출처가 덮여** 연도 대조가 더는 지켜 주지 못한다.
+     */
+    @Test
+    fun `표식 없는 기존 행에는 적지 않는다`() {
+        assertFalse(DeathWhileAliveLink.mayClaim(null, 1303))
+        assertFalse(DeathWhileAliveLink.mayClaim(DeathWhileAliveLink.AUTO, 1303))
+        assertFalse(DeathWhileAliveLink.mayClaim(DeathWhileAliveLink.NONE, 1303))
+    }
+
+    @Test
+    fun `표식이 다른 연도를 가리키면 그 행은 우리 것이 아니다`() {
+        assertFalse(DeathWhileAliveLink.mayClaim("auto:1303", 1310))
+    }
+
+    /** 적을 수 있는 행은 **거둘 수 있는 행과 같다** — 두 술어가 갈리면 한쪽이 남의 것을 건드린다. */
+    @Test
+    fun `적을 수 있음과 거둘 수 있음이 행이 있을 때 같다`() {
+        for (rowValue in listOf(null, DeathWhileAliveLink.AUTO, DeathWhileAliveLink.NONE, "auto:1303", "auto:1310")) {
+            for (year in listOf(1303, 1310)) {
+                assertEquals(
+                    "rowValue=$rowValue year=$year",
+                    DeathWhileAliveLink.shouldRevert(rowValue, year),
+                    DeathWhileAliveLink.mayClaim(rowValue, year)
+                )
+            }
+        }
+    }
 }
