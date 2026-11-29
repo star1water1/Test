@@ -88,7 +88,24 @@ class SemanticFieldSyncHelper(
         // 루프는 값을 하나씩 처분하므로 *"같은 저장에 생존여부가 함께 실려 왔는가"*를 알 수
         // 없고, 몰랐기 때문에 사망연도 갈래가 사용자가 고른 '불명'을 매 저장마다 '사망'으로
         // 되덮었다. 미리 접으면 두 갈래의 **차례가 답을 바꾸지 못한다**.
-        val deathDerivation = SemanticAlivePrecedence.deathDerivation(fields, values)
+        // 이 저장이 '생존'을 **명시로** 실어 왔는가 — 자동 등록 표식이 붙는 자리를 가른다
+        // ('사망'·'불명'도 HISTORY_ONLY라, 처분만으로는 둘을 분간할 수 없다). 판정은 `__alive`
+        // 행의 표식과 **같은 술어**다([SemanticAlivePrecedence.chosenAlive]).
+        val chosenAlive = SemanticAlivePrecedence.chosenAlive(fields, values)
+        // **사망 이력 연동도 루프 전에 한 번 읽는다** ([DeathWhileAliveLink]). 캐릭터별 토글이
+        // 상태변화 행이므로 읽기가 한 번 든다 — 루프 안에서 읽으면 값마다 같은 질의를 친다.
+        //
+        // **'생존'을 고른 저장에서만 읽는다.** 그 밖에는 이 값을 쓰는 갈래가 하나도 없고
+        // (ALIVE 갈래는 표식이 '생존'일 때만 돌고, 그 표식과 `chosenAlive`는 같은 술어다),
+        // 무조건 읽으면 **모든 저장·일괄 편집·가져오기 꼬리가 캐릭터마다 질의 하나를 더 친다**
+        // — 표준연도 변경은 그 루프가 작품 캐스트 전원이다(받쳐주는 확장성).
+        val deathWhileAliveEnabled = chosenAlive && DeathWhileAliveLink.enabled(
+            findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.config,
+            characterRepository.getChangesByCharacterList(characterId)
+        )
+        val deathDerivation = SemanticAlivePrecedence.deathDerivation(
+            fields, values, deathWhileAliveEnabled
+        )
         // **비움 처분도 같은 판정을 쓴다.** 사망연도를 *비우는* 저장은 루프 뒤에 무조건 도는데,
         // 그쪽이 생존여부를 '생존'으로 되쓰면 **같은 저장에서 사용자가 고른 '사망'·'불명'을
         // 덮는다** — 위 갈래가 막은 되덮기와 방향만 반대인 같은 결함이다. 특히 «연도 불명
@@ -141,15 +158,28 @@ class SemanticFieldSyncHelper(
                             SemanticAlivePrecedence.DeathDerivation.APPLY -> {
                                 upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, year, null, null)
                                 syncDeathToAlive(characterId, fields, isDead = true)
+                                // 생존여부가 안 실려 온 저장 — 이 이력은 사망연도에서 곧바로
+                                // 나온 것이고 '생존' 연동과 무관하다(위 [clearAutoDeathMark]).
+                                clearAutoDeathMark(characterId)
                             }
 
                             // '사망'·'불명' — 사망연도 이력은 사실이므로 남기되, 생존여부
                             // 필드값과 `__alive`는 아래 ALIVE 갈래가 정한다. 여기서 덮으면
                             // 사용자가 방금 고른 것이 저장 직후 사라진다.
-                            SemanticAlivePrecedence.DeathDerivation.HISTORY_ONLY ->
+                            SemanticAlivePrecedence.DeathDerivation.HISTORY_ONLY -> {
                                 upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, year, null, null)
-                            // '생존' — ALIVE 갈래가 사망연도와 `__death`를 지운다.
-                            // 여기서 적으면 차례에 따라 그것을 **되살린다**.
+                                // **'생존' + 연동 켬이면 이 행은 우리가 세운 것이다** — 그 사실을
+                                // 적어 두어야 끔이 사용자가 손으로 적은 이력까지 거두지 않는다
+                                // ([DeathWhileAliveLink.shouldRevert]). '사망'·'불명'은 사용자가
+                                // 사망을 고른 것이므로 표식을 적지 않는다.
+                                // `deathWhileAliveEnabled`는 `chosenAlive`를 이미 포함한다
+                                // (위 접기) — '사망'·'불명'은 여기서 표식을 거둔다.
+                                if (deathWhileAliveEnabled) markAutoDeath(characterId, year)
+                                else clearAutoDeathMark(characterId)
+                            }
+                            // '생존'인데 연동이 **꺼져 있다** — 이력을 만들지 않는다.
+                            // **필드값은 지우지 않는다**(사용자 확정 2026.11.29) — 아래 ALIVE
+                            // 갈래가 자동 등록분만 거둔다.
                             SemanticAlivePrecedence.DeathDerivation.SKIP -> Unit
                         }
                     } else if (raw.isEmpty()) {
@@ -176,19 +206,19 @@ class SemanticFieldSyncHelper(
                     val marker = SemanticAlivePrecedence.aliveMarker(raw, aliveVal, deadVal) ?: continue
                     upsertAliveStateChange(characterId, marker)
                     if (marker == CharacterStateChange.ALIVE_MARKER_ALIVE) {
-                        // "생존" 선택 → 사망연도 있으면 클리어
-                        val deathYearField = findFieldByRole(fields, SemanticRole.DEATH_YEAR)
-                        if (deathYearField != null) {
-                            deleteFieldValueIfExists(characterId, deathYearField.id)
-                        }
-                        // **'생존'은 명시다 — 사망 기준 나이도 함께 지운다.** 살아 있는 인물의
-                        // *죽은 때 나이*는 뜻이 없고, 바로 위에서 사망연도를 지우는 것과 같은
-                        // 선택의 결과다. 사망연도 칸만 비우는 것(아래 [clearDeathDerived])과는
-                        // 다르다 — 그쪽은 *연도를 모른다*는 뜻이어서 나이를 남긴다.
-                        findFieldByRole(fields, SemanticRole.DEATH_AGE)?.let {
-                            deleteFieldValueIfExists(characterId, it.id)
-                        }
-                        deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
+                        // **'생존'은 사망연도를 지우는 선택이 아니다** ([DeathWhileAliveLink]).
+                        //
+                        // 종전에는 여기서 사망연도 필드값 · 사망 기준 나이 필드값 · `__death`를
+                        // **고지 한 줄 없이 지웠다.** 엑셀 가져오기도 이 경로를 지나므로 파일에
+                        // 적어 둔 사망연도가 들어온 뒤 사라졌다(개발 의도 2번 — 변수 제어).
+                        //
+                        // 지금은 두 갈래뿐이고 **어느 쪽도 필드값을 지우지 않는다**:
+                        //   · 연동 켬 → 위 DEATH_YEAR 갈래가 `__death`를 세우고 자동 표식을 적었다.
+                        //     여기서 할 일이 없다 — 표준연도에는 살아 있고 그 뒤에 죽는 인물이다
+                        //     ([AliveAtYear]가 사망연도 이전 시점을 ALIVE로 판정한다).
+                        //   · 연동 끔 → 자동 등록분만 거둔다. 사용자가 손으로 적은 사망 이력은
+                        //     남긴다(연도 대조 — [DeathWhileAliveLink.shouldRevert]).
+                        if (!deathWhileAliveEnabled) revertAutoDeath(characterId)
                     }
                     // "사망"·"불명"은 사망연도를 건드리지 않는다(연도 불명 사망을 허용한다).
                 }
@@ -229,7 +259,9 @@ class SemanticFieldSyncHelper(
         // 답이 `values`의 차례에 달린다. 비움 처분 뒤인 것도 같은 이유다(방금 지워진 사망을
         // 되살리지 않는다).
         if (SemanticRole.DEATH_YEAR !in cleared) {
-            applyDeathAgeDerivation(characterId, fields, values, deathAgeDerivation, deathDerivation)
+            applyDeathAgeDerivation(
+                characterId, fields, values, deathAgeDerivation, deathDerivation, chosenAlive
+            )
         }
     }
 
@@ -245,10 +277,12 @@ class SemanticFieldSyncHelper(
         fields: List<FieldDefinition>,
         values: List<CharacterFieldValue>,
         derivation: SemanticDeathAge.Derivation,
-        deathDerivation: SemanticAlivePrecedence.DeathDerivation
+        deathDerivation: SemanticAlivePrecedence.DeathDerivation,
+        chosenAlive: Boolean
     ) {
         if (derivation == SemanticDeathAge.Derivation.NONE) return
-        // '생존'을 고른 저장에서는 사망 자체가 지워진다 — 지울 값을 적지 않는다.
+        // '생존'을 골랐고 **연동이 꺼져 있다** — 이력을 만들지 않기로 한 저장이므로
+        // 역산도 하지 않는다. 적힌 값은 양쪽 다 그대로 남는다(지우지 않는다).
         if (deathDerivation == SemanticAlivePrecedence.DeathDerivation.SKIP) return
         val birthYear = findStateChange(characterId, CharacterStateChange.KEY_BIRTH)?.year
         when (derivation) {
@@ -270,6 +304,12 @@ class SemanticFieldSyncHelper(
                 upsertStateChange(characterId, CharacterStateChange.KEY_DEATH, deathYear, null, null)
                 if (deathDerivation == SemanticAlivePrecedence.DeathDerivation.APPLY) {
                     syncDeathToAlive(characterId, fields, isDead = true)
+                } else if (chosenAlive) {
+                    // '생존' + 연동 켬에서 **역산으로 세운 이력**이다 — 사망연도 갈래와 같은
+                    // 표식을 적는다(두 자리가 같은 함수를 쓴다).
+                    markAutoDeath(characterId, deathYear)
+                } else {
+                    clearAutoDeathMark(characterId)
                 }
                 // 사망연도 필드값도 함께 적는다 — 이력만 적으면 폼이 빈 칸을 보여 주고,
                 // 다음 저장의 접기가 그 빈 칸을 보고 역산을 또 한다.
@@ -336,8 +376,11 @@ class SemanticFieldSyncHelper(
     ) {
         // **사망 기준 나이는 남긴다.** 사망연도 칸을 비운 것은 *연도를 모른다*는 뜻이고
         // (연도 불명 사망은 명시로 허용된다), *"스물에 죽었다"*는 그 자체로 아는 전부다.
-        // 지우는 것은 '생존' 선택과 사망 사건 삭제 — 사망 **기록 자체**가 없어질 때뿐이다.
+        // 지우는 것은 사망 사건 삭제 — 사망 **기록 자체**가 없어질 때뿐이다
+        // ('생존' 선택도 종전에는 여기 들었으나, 이제 값을 지우지 않는다 — [DeathWhileAliveLink]).
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
+        // 이력이 없어졌으니 자동 등록 표식도 거둔다 — 안 거두면 지나간 연도를 가리킨다.
+        clearAutoDeathMark(characterId)
         if (rewriteAlive) syncDeathToAlive(characterId, fields, isDead = false)
     }
 
@@ -479,9 +522,12 @@ class SemanticFieldSyncHelper(
     suspend fun onDeathEventDeleted(characterId: Long, universeId: Long?) = syncMutex.withLock {
         val fields = universeRepository.getFieldsForCharacterScope(universeId)
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
+        clearAutoDeathMark(characterId)
         findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.let { deleteFieldValueIfExists(characterId, it.id) }
-        // 사망 **기록 자체**가 없어진 것이므로 사망 기준 나이도 함께 지운다('생존' 선택과 같은
-        // 처분이고, 사망연도 칸만 비우는 [clearDeathDerived]와는 다르다 — 그쪽은 연도만 모른다).
+        // 사망 **기록 자체**가 없어진 것이므로 사망 기준 나이도 함께 지운다. 사망연도 칸만
+        // 비우는 [clearDeathDerived]와는 다르다 — 그쪽은 연도만 모른다. **'생존' 선택과도 다르다** —
+        // 그쪽은 이제 아무 값도 지우지 않는다([DeathWhileAliveLink]). 여기 남는 것은
+        // *사용자가 사망 사건을 지웠다*는 명시적 삭제뿐이다.
         findFieldByRole(fields, SemanticRole.DEATH_AGE)?.let { deleteFieldValueIfExists(characterId, it.id) }
         syncDeathToAlive(characterId, fields, isDead = false)
     }
@@ -649,6 +695,96 @@ class SemanticFieldSyncHelper(
             // 사건 삭제, 필드값 변경)의 스냅샷이 이미 담고 있다. 여기서 또 담으면 같은 이력이
             // 두 벌 남아 복원이 중복되고, 휴지통에는 사용자가 지운 적 없는 항목이 쌓인다.
             characterRepository.deleteStateChange(existing, snapshot = false)
+        }
+    }
+
+    /**
+     * 자동 등록한 `__death`의 **출처 표식**을 적는다 — 그 연도까지 함께
+     * ([DeathWhileAliveLink]의 `auto:<연도>`).
+     *
+     * 세 자리가 이 함수를 쓴다(사망연도 갈래 · 사망 기준 나이 역산 · 가져오기 꼬리). 표식 글자를
+     * 자리마다 적으면 한쪽만 고쳐졌을 때 **끔이 사용자의 사망 이력을 거둬 가고 아무도 그 사실을
+     * 모른다** — 그 부류를 막는 것이 이 함수다(R-51).
+     */
+    private suspend fun markAutoDeath(characterId: Long, year: Int) {
+        upsertDeathLinkRow(characterId, DeathWhileAliveLink.valueFor(enabled = true, autoYear = year))
+    }
+
+    /**
+     * **이 `__death`는 우리 것이 아니다**를 적는다 — 적혀 있던 자동 연도를 거둔다.
+     *
+     * 사용자가 '사망'·'불명'을 고르거나 생존여부를 비운 저장에서 부른다. 안 거두면 표식이
+     * *지나간 자동 등록*을 계속 가리키고, 사용자가 그 뒤 **같은 연도로** 사망을 적어 두면
+     * 나중에 연동을 끌 때 [revertAutoDeath]가 **사용자의 이력을 거둬 간다.** 그 자리를 막는다.
+     *
+     * 행이 없으면 아무것도 하지 않는다 — 행 부재는 *"끈 적 없고 자동 등록도 없다"*이고
+     * 그것이 이미 맞는 상태다(없는 행을 만들면 모든 캐릭터에 내부 행이 하나 생긴다).
+     */
+    private suspend fun clearAutoDeathMark(characterId: Long) {
+        val existing = findStateChange(characterId, DeathWhileAliveLink.KEY) ?: return
+        if (DeathWhileAliveLink.autoYear(existing.newValue) == null) return
+        characterRepository.updateStateChange(existing.copy(newValue = DeathWhileAliveLink.AUTO))
+    }
+
+    /**
+     * 연동을 끈 캐릭터에서 **자동 등록분만** 거둔다.
+     *
+     * 판정은 [DeathWhileAliveLink.shouldRevert]가 든다 — 적어 둔 자동 연도와 현재 `__death`
+     * 연도가 같을 때만 거둔다. 다르면 그 사이 사용자가 손으로 고쳤거나 다른 연도를 적은 것이다.
+     *
+     * **표식 행은 `none`으로 남긴다** — 꺼져 있다는 사실 자체가 캐릭터별 설정이고,
+     * 정합성 검사가 그 캐릭터를 검사에서 빼는 근거이기도 하다(`__std_year_link = none`이
+     * [ConsistencyChecker]에서 하는 것과 같다).
+     */
+    private suspend fun revertAutoDeath(characterId: Long) {
+        val changes = characterRepository.getChangesByCharacterList(characterId)
+        val rowValue = DeathWhileAliveLink.rowValueIn(changes)
+        val currentDeathYear = SingletonStateChanges
+            .pick(changes, CharacterStateChange.KEY_DEATH)?.year
+        if (DeathWhileAliveLink.shouldRevert(rowValue, currentDeathYear)) {
+            deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
+        }
+        upsertDeathLinkRow(characterId, DeathWhileAliveLink.NONE)
+    }
+
+    /**
+     * 캐릭터별 사망 이력 연동 토글을 적는다 — **화면이 부르는 문**(요청 ③).
+     *
+     * 끄면 자동 등록분을 함께 거둔다(요청 ④). 켜는 것만으로는 이력이 서지 않는다 — 다음 저장의
+     * 동기화가 사망연도를 보고 세운다(폼은 토글과 값을 **한 저장으로** 넘긴다).
+     */
+    suspend fun setDeathWhileAliveLinked(characterId: Long, linked: Boolean) = syncMutex.withLock {
+        if (linked) {
+            upsertDeathLinkRow(characterId, DeathWhileAliveLink.AUTO)
+        } else {
+            revertAutoDeath(characterId)
+        }
+    }
+
+    /** 캐릭터별 토글의 현재 값 — 행이 없으면 필드 설정을 따른다. */
+    suspend fun isDeathWhileAliveLinked(characterId: Long, fields: List<FieldDefinition>): Boolean =
+        DeathWhileAliveLink.enabled(
+            findFieldByRole(fields, SemanticRole.DEATH_YEAR)?.config,
+            characterRepository.getChangesByCharacterList(characterId)
+        )
+
+    private suspend fun upsertDeathLinkRow(characterId: Long, value: String) {
+        val existing = findStateChange(characterId, DeathWhileAliveLink.KEY)
+        if (existing != null) {
+            if (existing.newValue == value) return
+            characterRepository.updateStateChange(existing.copy(newValue = value))
+        } else {
+            characterRepository.insertStateChange(
+                CharacterStateChange(
+                    characterId = characterId,
+                    // **year 0이다** — 시간축과 무관한 시스템 행이라는 뜻이고, 연표·시점뷰가
+                    // 그 사실로 이 행을 걸러낸다(`TimeSliderHelper`). 자동 등록 연도를 이 칸에
+                    // 적으면 토글이 연표에 사건처럼 선다 — 그래서 연도는 `newValue`가 든다.
+                    year = 0,
+                    fieldKey = DeathWhileAliveLink.KEY,
+                    newValue = value
+                )
+            )
         }
     }
 

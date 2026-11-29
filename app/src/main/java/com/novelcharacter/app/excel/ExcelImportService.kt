@@ -77,6 +77,7 @@ import com.novelcharacter.app.util.ImportedFormulaAudit
 import com.novelcharacter.app.util.PresetLimit
 import com.novelcharacter.app.util.DuelImageParticipants
 import com.novelcharacter.app.util.DuelRecords
+import com.novelcharacter.app.util.SemanticAlivePrecedence
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.SemanticYearEditPrecedence
 import com.novelcharacter.app.util.CardImageAdoption
@@ -340,7 +341,36 @@ data class ImportResult(
      * 그 기본값을 바꾸지 않되, 기대 어긋남("엑셀에서 지웠는데 왜 남아 있지")을 요약에서 바로 해소한다.
      */
     var keptNotInExcel: Int = 0,
+    /**
+     * **생존인데 사망연도가 적힌 캐릭터** — 가져오기가 그 값을 사망 이력으로 등록한 행들
+     * (2026.11.29 요청 ⑤).
+     *
+     * 종전에는 이 조합이 저장 경로에서 **말없이 지워졌다.** 지금은 지우지 않고 넘기며
+     * ([com.novelcharacter.app.util.DeathWhileAliveLink]), 부르는 쪽이 이 목록으로 **행별 토글
+     * 창**을 세워 사용자가 몇 개를 해제할 수 있게 한다(기본 전체 선택 = 등록).
+     *
+     * **고지가 아니라 재료다** — 경고·오류가 아닌 자리에 담는 것이 그 뜻이다. 창을 못 세우면
+     * 그때 경고 한 줄이 된다(사용자 확정 Q3: 등록해 둔 채로 두고 고지한다).
+     */
+    val deathWhileAlive: MutableList<DeathWhileAliveRow> = mutableListOf(),
     val warnings: MutableList<String> = mutableListOf()
+)
+
+/**
+ * [ImportResult.deathWhileAlive]의 한 행 — 창이 그릴 재료.
+ *
+ * @param standardYear 그 캐릭터 작품의 표준연도. `null`이면 작품에 표준연도가 없다
+ *   (그때는 *이미 사망*인지 판정할 축이 없으므로 꼬리말을 붙이지 않는다).
+ * @param pastDeath 사망연도가 표준연도와 같거나 그보다 앞서는가 — 창이 그 사실을 꼬리에 적는다.
+ *   *표준연도 기준 생존*(사망연도가 표준연도보다 뒤)인 행과 섞어 보여 주되 구별은 남긴다.
+ */
+data class DeathWhileAliveRow(
+    val characterId: Long,
+    val characterName: String,
+    val novelTitle: String,
+    val deathYear: Int,
+    val standardYear: Int?,
+    val pastDeath: Boolean
 )
 
 class ExcelImportService(private val db: AppDatabase, private val appContext: android.content.Context? = null) {
@@ -13907,6 +13937,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     // 부재를 곧 비움으로 읽으면 연표 사건으로 생긴 `__birth`까지 지워진다.
                     clearableFieldIds = pendingSyncClearedFields[characterId]
                 )
+                // **동기화 뒤에 거둔다** — '생존'과 사망연도가 함께 실려 온 캐릭터는 지금
+                // `__death`가 선 상태다(종전에는 그 값이 말없이 지워졌다). 창은 커밋 뒤에
+                // 서므로 여기서는 재료만 모은다([DeathWhileAliveRow]의 KDoc).
+                collectDeathWhileAlive(characterId, fields, fieldValues, result)
             } catch (e: Exception) {
                 android.util.Log.w("ExcelImport", "Post-import sync failed for character $characterId", e)
                 failedIds.add(characterId)
@@ -13924,6 +13958,77 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     "데이터는 그대로 들어왔고, 해당 캐릭터를 열어 저장하면 다시 맞춰집니다"
             )
         }
+    }
+
+    /**
+     * **생존인데 사망연도가 적힌** 캐릭터를 모은다 — 행별 토글 창의 재료(요청 ⑤).
+     *
+     * 판정이 커밋 **전** 트랜잭션 안에 있는 근거: 이 판정에는 *이 행이 어느 구역의 어느
+     * 필드로 들어갔는가*가 필요하고, 그 대응은 분석 단계에 확정되지 않는다(필드 생성·역할
+     * 매칭·동명이인 해소가 반영 단계의 일이다). 분석에서 미리 맞히면 **빗나간 추측으로 창을
+     * 띄우는** 자리가 생긴다.
+     *
+     * **묻기는 커밋 뒤다** — 반영 구간은 취소를 제공하지 않으므로(반쪽 상태 금지) 그 한가운데
+     * 창을 세울 수 없다. 이 시점에 **잃는 것이 없다**는 것이 묻기를 미룰 수 있는 근거다:
+     * 값은 그대로 있고 이력은 섰으며, 해제는 뒤따르는 짧은 트랜잭션이 되돌린다.
+     *
+     * 연동을 끈 캐릭터는 모으지 않는다 — 이력이 서지 않았으므로 물을 것이 없다.
+     */
+    private suspend fun collectDeathWhileAlive(
+        characterId: Long,
+        fields: List<FieldDefinition>,
+        fieldValues: List<com.novelcharacter.app.data.model.CharacterFieldValue>,
+        result: ImportResult
+    ) {
+        if (!SemanticAlivePrecedence.chosenAlive(fields, fieldValues)) return
+        val changes = db.characterStateChangeDao().getChangesByCharacterList(characterId)
+        if (com.novelcharacter.app.util.DeathWhileAliveLink.isOffIn(changes)) return
+        // **자동 등록한 행만** 묻는다 — 사용자가 손으로 적어 둔 사망 이력은 이 창의 일이 아니다.
+        val autoYear = com.novelcharacter.app.util.DeathWhileAliveLink.autoYearIn(changes) ?: return
+        val character = db.characterDao().getCharacterById(characterId) ?: return
+        val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
+        val stdYear = novel?.standardYear
+        result.deathWhileAlive.add(
+            DeathWhileAliveRow(
+                characterId = characterId,
+                characterName = character.name,
+                novelTitle = novel?.title.orEmpty(),
+                deathYear = autoYear,
+                standardYear = stdYear,
+                pastDeath = stdYear != null && autoYear <= stdYear
+            )
+        )
+    }
+
+    /**
+     * 행별 토글 창에서 **해제한** 캐릭터의 처분 — 연동을 끄고 자동 등록분을 거둔다(요청 ⑤).
+     *
+     * 커밋 뒤의 **짧은 후속 트랜잭션**이다. 되돌리기 판정은 저장 경로와 같은 함수가 드므로
+     * ([com.novelcharacter.app.util.DeathWhileAliveLink.shouldRevert]) 사용자가 손으로 적은
+     * 사망 이력은 어느 경로에서도 거둬지지 않는다.
+     *
+     * @return 실제로 처분한 캐릭터 수.
+     */
+    suspend fun applyDeathWhileAliveOptOut(characterIds: Collection<Long>): Int {
+        if (characterIds.isEmpty()) return 0
+        val characterRepository = CharacterRepository(
+            db, db.characterDao(), db.characterFieldValueDao(),
+            db.characterStateChangeDao(), db.characterTagDao(),
+            db.characterRelationshipDao(), db.nameBankDao()
+        )
+        val universeRepository = UniverseRepository(
+            db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao()
+        )
+        val syncHelper = SemanticFieldSyncHelper(
+            characterRepository, universeRepository, NovelRepository(db, db.novelDao())
+        )
+        var done = 0
+        for (characterId in characterIds.distinct()) {
+            runCatching { syncHelper.setDeathWhileAliveLinked(characterId, false) }
+                .onSuccess { done++ }
+                .onFailure { android.util.Log.w("ExcelImport", "Death link opt-out failed for $characterId", it) }
+        }
+        return done
     }
 
     /**

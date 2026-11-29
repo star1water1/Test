@@ -71,6 +71,29 @@ object ConsistencyChecker {
     )
 
     /**
+     * **'생존'인데 사망연도가 표준연도 이전**인 경우 (2026.11.29 — [DeathWhileAliveLink] 신설과 함께).
+     *
+     * '생존' + 사망연도는 보통 모순이 아니다 — *표준연도에는 살아 있고 그 뒤에 죽는 인물*이고,
+     * [AliveAtYear]가 사망연도 이전 시점을 ALIVE로 판정하므로 둘이 함께 선다. 그래서 저장은
+     * 그 값을 지우지 않고 `__death`로 넘긴다([DeathWhileAliveLink]).
+     *
+     * **표준연도가 사망연도와 같거나 그보다 뒤면** 그 양립이 깨진다: 생존여부는 '생존'이라
+     * 적혀 있는데 사망연도는 *이미 지난 해*다. 그때 [AliveAtYear]는 `__alive`를 따라 ALIVE를
+     * 내므로 **적어 둔 사망연도가 판정에 쓰이지 않는다** — 조용히 무시되는 셈이라 말해야 한다.
+     *
+     * 형제 [DeathBeforeBirth]와 같이 *열기 전용* 카드다 — 생존여부가 틀렸는지 연도가 틀렸는지
+     * **앱은 모른다**. 연동을 **명시적으로 끈 캐릭터는 검사에서 뺀다**(`__death_link = none`) —
+     * `__std_year_link = none`이 [AgeMismatch]에서 빠지는 것과 같은 근거다(의도된 어긋남이다).
+     */
+    data class AliveWithPastDeathYear(
+        val characterId: Long,
+        val characterName: String,
+        val novelId: Long,
+        val deathYear: Int,
+        val standardYear: Int
+    )
+
+    /**
      * 연표의 **탄생·사망 사건 연도**가 그 캐릭터의 출생·사망연도와 다른 경우.
      *
      * 두 숫자는 같은 사실을 두 자리에 적은 것이라 갈리면 하나는 틀렸는데, **앱이 그것을 말하는
@@ -97,11 +120,12 @@ object ConsistencyChecker {
         val ageMismatches: List<AgeMismatch>,
         val deathBeforeBirth: List<DeathBeforeBirth>,
         val eventYearMismatches: List<EventYearMismatch> = emptyList(),
-        val deathAgeMismatches: List<DeathAgeMismatch> = emptyList()
+        val deathAgeMismatches: List<DeathAgeMismatch> = emptyList(),
+        val aliveWithPastDeathYear: List<AliveWithPastDeathYear> = emptyList()
     ) {
         val total: Int
             get() = ageMismatches.size + deathBeforeBirth.size + eventYearMismatches.size +
-                deathAgeMismatches.size
+                deathAgeMismatches.size + aliveWithPastDeathYear.size
     }
 
     fun check(s: StatsSnapshot): Result =
@@ -109,7 +133,8 @@ object ConsistencyChecker {
             ageMismatches = checkAgeMismatches(s),
             deathBeforeBirth = checkDeathBeforeBirth(s),
             eventYearMismatches = checkEventYearMismatches(s),
-            deathAgeMismatches = checkDeathAgeMismatches(s)
+            deathAgeMismatches = checkDeathAgeMismatches(s),
+            aliveWithPastDeathYear = checkAliveWithPastDeathYear(s)
         )
 
     /** 한 세계관에서 나이·출생연도 역할을 맡은 필드 정의. 둘 다 있어야 검사가 성립한다. */
@@ -265,6 +290,51 @@ object ConsistencyChecker {
                     deathYear = death ?: 0,
                     recordedAge = age,
                     expectedAge = expected
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * '생존' + 사망연도 ≤ 표준연도 — [AliveWithPastDeathYear]의 검사.
+     *
+     * **비용은 캐릭터 축이다.** 표준연도를 가진 작품이 하나도 없으면 바로 나가고, 접는 것은
+     * 전부 지연이다(형제 [checkAgeMismatches]가 2026.08.19에 재서 확인한 그 모양 —
+     * 쓰지 않을 맵을 미리 만들지 않는다).
+     *
+     * `__alive` 행만 보고 생존여부 **필드값**은 보지 않는다 — 그 둘을 맞추는 것은 저장 경로의
+     * 일이고([SemanticAlivePrecedence]), 여기서 또 읽으면 판정이 두 자리에 적힌다.
+     */
+    private fun checkAliveWithPastDeathYear(s: StatsSnapshot): List<AliveWithPastDeathYear> {
+        val novelsWithStdYear = s.novels.filter { it.standardYear != null }
+        if (novelsWithStdYear.isEmpty()) return emptyList()
+        val stdYearByNovel = novelsWithStdYear.associate { it.id to (it.standardYear ?: 0) }
+
+        val changesByChar = s.stateChanges.groupBy { it.characterId }
+        val result = mutableListOf<AliveWithPastDeathYear>()
+        for (char in s.characters) {
+            val novelId = char.novelId ?: continue
+            val stdYear = stdYearByNovel[novelId] ?: continue
+            val changes = changesByChar[char.id] ?: continue
+            // 연동을 명시적으로 끈 캐릭터의 어긋남은 의도된 것이다(위 KDoc).
+            if (DeathWhileAliveLink.isOffIn(changes)) continue
+            // 정본 한 행은 [SingletonStateChanges]가 고른다(형제들과 같은 술어 — R-51).
+            val alive = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_ALIVE)
+                ?.newValue ?: continue
+            if (alive != CharacterStateChange.ALIVE_MARKER_ALIVE) continue
+            val deathYear = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_DEATH)
+                ?.year ?: continue
+            // 연도 0은 *미상* 자리표시자다 — 형제 [checkDeathBeforeBirth]와 같은 갈래.
+            if (deathYear == 0) continue
+            if (deathYear > stdYear) continue
+            result.add(
+                AliveWithPastDeathYear(
+                    characterId = char.id,
+                    characterName = char.name,
+                    novelId = novelId,
+                    deathYear = deathYear,
+                    standardYear = stdYear
                 )
             )
         }

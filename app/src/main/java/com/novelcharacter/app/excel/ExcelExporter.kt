@@ -1380,6 +1380,8 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "  밑줄 두 개짜리 키는 앱이 출생연도·생일·사망연도·생존 여부에서 스스로 만드는 행입니다."),
             GuideLine("", styles.guideBody, "  ${CharacterStateChange.KEY_BIRTH}은 '연도'가 출생연도이고 '월'·'일'이 생일입니다(캐릭터당 한 행)."),
             GuideLine("", styles.guideBody, "  ${CharacterStateChange.KEY_ALIVE}은 '새 값'이 alive·dead·unknown 중 하나이고 '연도'는 쓰지 않아 0입니다."),
+            GuideLine("", styles.guideBody, "  ${com.novelcharacter.app.util.DeathWhileAliveLink.KEY}은 이력이 아니라 설정입니다 — 이 캐릭터의 사망 이력 연동 켬/끔이고, 켬이면"),
+            GuideLine("", styles.guideBody, "  앱이 자동으로 등록한 사망연도를 함께 적습니다(예: auto:1303). 끄려면 캐릭터 편집에서 바꾸세요."),
             GuideLine("", styles.guideBody, "• 이 밑줄 키들은 그대로 두세요 — 지우거나 고쳐 적으면 생일 알림·홈 화면·위젯이 그 캐릭터를"),
             GuideLine("", styles.guideBody, "  다르게 셉니다. 값을 바꾸려면 캐릭터 시트의 출생연도·생일·사망연도·생존 여부 칸을 고치세요."),
             GuideLine("", styles.guideBody, "  앱이 그 칸을 보고 이 행을 다시 맞춥니다."),

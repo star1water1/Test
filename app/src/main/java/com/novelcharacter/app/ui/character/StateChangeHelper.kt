@@ -120,7 +120,11 @@ class StateChangeHelper(
 
     /** 보이는 순서만 만든다 — 정렬을 바꿔도 DB를 다시 읽지 않는다(원칙 04). */
     private fun render() {
-        val sorted = currentChanges.sortedWith(DetailListSort.stateChanges(sortMode))
+        // 내부 연동 플래그는 **이력이 아니라 설정이다** — 목록에 섞이면 번역도 안 되는 행으로
+        // 보인다([StateChangeFieldNames.INTERNAL_FLAG_KEYS]가 그 명단의 단일 소스다).
+        val sorted = currentChanges
+            .filterNot { com.novelcharacter.app.util.StateChangeFieldNames.isInternalFlag(it.fieldKey) }
+            .sortedWith(DetailListSort.stateChanges(sortMode))
         stateChangeAdapter.submitList(sorted)
 
         if (sorted.isEmpty()) {

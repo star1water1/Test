@@ -142,6 +142,7 @@ $MAIN/util/CharacterFieldColumns.kt
 $MAIN/util/AiCheckState.kt
 $MAIN/util/SemanticClearPlan.kt
 $MAIN/util/SemanticAlivePrecedence.kt
+$MAIN/util/DeathWhileAliveLink.kt
 $MAIN/util/SemanticDeathAge.kt
 $MAIN/util/DeathAgeDefaultField.kt
 $MAIN/util/RelationshipLabels.kt
@@ -500,6 +501,7 @@ $TEST/util/CharacterFieldColumnsTest.kt
 $TEST/util/AiCheckStateTest.kt
 $TEST/util/SemanticClearPlanTest.kt
 $TEST/util/SemanticAlivePrecedenceTest.kt
+$TEST/util/DeathWhileAliveLinkTest.kt
 $TEST/util/SemanticDeathAgeTest.kt
 $TEST/util/RelationshipLabelsTest.kt
 $TEST/util/ColorHexTest.kt

@@ -4,6 +4,8 @@ import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.SemanticRole
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -139,5 +141,107 @@ class SemanticAlivePrecedenceTest {
                 listOf(value(10L, "무엇이든"), value(20L, "1000"))
             )
         )
+    }
+
+    // ── '생존'인데 사망연도가 적혔다 — 연동이 처분을 가른다 (2026.11.29) ──
+
+    /**
+     * **연동이 켜져 있으면 '생존'도 이력을 적는다** ([DeathWhileAliveLink]).
+     *
+     * 종전에는 이 조합이 언제나 [SemanticAlivePrecedence.DeathDerivation.SKIP]이었고,
+     * `ALIVE` 갈래가 사망연도 필드값까지 **말없이 지웠다.** 이 시험이 그 갈래가 돌아오는 것을 막는다.
+     */
+    @Test
+    fun `생존이어도 연동이 켜져 있으면 이력을 적는다`() {
+        assertEquals(
+            SemanticAlivePrecedence.DeathDerivation.HISTORY_ONLY,
+            SemanticAlivePrecedence.deathDerivation(
+                listOf(aliveField(), deathField()),
+                listOf(value(10L, "생존"), value(20L, "1000")),
+                deathWhileAliveEnabled = true
+            )
+        )
+    }
+
+    @Test
+    fun `생존이고 연동이 꺼져 있으면 아무것도 하지 않는다`() {
+        assertEquals(
+            SemanticAlivePrecedence.DeathDerivation.SKIP,
+            SemanticAlivePrecedence.deathDerivation(
+                listOf(aliveField(), deathField()),
+                listOf(value(10L, "생존"), value(20L, "1000")),
+                deathWhileAliveEnabled = false
+            )
+        )
+    }
+
+    /** 연동은 '생존'만 가른다 — '사망'·'불명'의 처분은 종전 그대로다. */
+    @Test
+    fun `연동은 사망과 불명의 처분을 바꾸지 않는다`() {
+        for (chosen in listOf("사망", "불명", "알 수 없음")) {
+            for (enabled in listOf(true, false)) {
+                assertEquals(
+                    "chosen=$chosen enabled=$enabled",
+                    SemanticAlivePrecedence.DeathDerivation.HISTORY_ONLY,
+                    SemanticAlivePrecedence.deathDerivation(
+                        listOf(aliveField(), deathField()),
+                        listOf(value(10L, chosen), value(20L, "1000")),
+                        deathWhileAliveEnabled = enabled
+                    )
+                )
+            }
+        }
+    }
+
+    /** 생존여부가 안 실려 온 저장은 연동과 무관하게 종전 그대로다. */
+    @Test
+    fun `생존여부가 없으면 연동과 무관하게 파생이 돈다`() {
+        for (enabled in listOf(true, false)) {
+            assertEquals(
+                SemanticAlivePrecedence.DeathDerivation.APPLY,
+                SemanticAlivePrecedence.deathDerivation(
+                    listOf(aliveField(), deathField()),
+                    listOf(value(20L, "1000")),
+                    deathWhileAliveEnabled = enabled
+                )
+            )
+        }
+    }
+
+    // ── chosenAlive — 자동 등록 표식이 붙는 자리를 가른다 ──
+
+    @Test
+    fun `생존을 고른 저장만 chosenAlive다`() {
+        val fields = listOf(aliveField(), deathField())
+        assertTrue(SemanticAlivePrecedence.chosenAlive(fields, listOf(value(10L, "생존"))))
+        assertFalse(SemanticAlivePrecedence.chosenAlive(fields, listOf(value(10L, "사망"))))
+        assertFalse(SemanticAlivePrecedence.chosenAlive(fields, listOf(value(10L, "불명"))))
+    }
+
+    @Test
+    fun `빈 값과 값 없음은 고르지 않은 것이다`() {
+        val fields = listOf(aliveField(), deathField())
+        assertFalse(SemanticAlivePrecedence.chosenAlive(fields, listOf(value(10L, "   "))))
+        assertFalse(SemanticAlivePrecedence.chosenAlive(fields, listOf(value(20L, "1000"))))
+        assertFalse(SemanticAlivePrecedence.chosenAlive(fields, emptyList()))
+    }
+
+    @Test
+    fun `생존여부 필드가 없으면 chosenAlive가 아니다`() {
+        assertFalse(SemanticAlivePrecedence.chosenAlive(listOf(deathField()), listOf(value(20L, "1000"))))
+    }
+
+    /** 두 판정이 **같은 규칙으로 값을 읽는다** — 갈리면 표식이 엉뚱한 행에 붙는다. */
+    @Test
+    fun `chosenAlive와 deathDerivation이 같은 값을 같게 읽는다`() {
+        val fields = listOf(aliveField(), deathField())
+        for (chosen in listOf("생존", "사망", "불명", "", "   ", "옛 값")) {
+            val values = listOf(value(10L, chosen), value(20L, "1000"))
+            val alive = SemanticAlivePrecedence.chosenAlive(fields, values)
+            val onEnabled = SemanticAlivePrecedence.deathDerivation(fields, values, true)
+            val onDisabled = SemanticAlivePrecedence.deathDerivation(fields, values, false)
+            // '생존'을 고른 저장만 연동 여부에 따라 처분이 갈린다.
+            assertEquals("chosen=$chosen", alive, onEnabled != onDisabled)
+        }
     }
 }

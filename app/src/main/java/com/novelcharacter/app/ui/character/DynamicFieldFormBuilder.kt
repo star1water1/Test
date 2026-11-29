@@ -117,6 +117,10 @@ class DynamicFieldFormBuilder(
     /** 회전 보존: 동적 필드 입력값을 Bundle에 기록한다 (onSaveInstanceState용) */
     fun saveStateTo(outState: Bundle) {
         outState.putString(STATE_FORMAT_KEY, FORMAT_SPINNER_VALUE.toString())
+        // 토글은 위젯 표에 없으므로 따로 담는다 — 담지 않으면 회전 한 번에 사용자가 끈 것이
+        // 켬으로 돌아가고, 그 저장이 이력을 다시 세운다. 키가 `__`로 시작해 필드 id와 부딪치지
+        // 않는다(R-40 — 같은 꾸러미의 다른 표식과 같은 관행).
+        deathWhileAliveLinked?.let { outState.putBoolean(STATE_DEATH_LINK_KEY, it) }
         for (field in fieldDefinitions) {
             val widget = fieldInputMap[field.id] ?: continue
             val fieldType = FieldType.fromName(field.type)
@@ -175,6 +179,63 @@ class DynamicFieldFormBuilder(
         createInlineActionButton(context, density, "🧍", action).apply {
             contentDescription = getString(R.string.silhouette_editor_open)
         }
+
+    /**
+     * **이 캐릭터의 사망 이력 연동** — 폼이 그린 토글의 현재 값. `null`이면 토글이 없다
+     * (사망연도 역할 필드가 폼에 없거나, 그 필드의 설정이 꺼져 있다).
+     *
+     * 값은 **저장과 함께** 쓰인다([CharacterSaveCoordinator]) — 신규 캐릭터는 저장 전까지
+     * id가 없어 즉시 쓰기를 할 자리가 없고, 폼 규약도 본체·필드·시맨틱 값을 한 저장으로 넘긴다.
+     */
+    var deathWhileAliveLinked: Boolean? = null
+        private set
+
+    /** 폼이 그린 토글 버튼 — 적재가 DB 값을 심을 때 체크 상태를 맞춘다. */
+    private val deathLinkButtons = mutableMapOf<Long, com.google.android.material.button.MaterialButton>()
+
+    /** 폼 적재가 DB의 현재 토글 값을 심는다(회전 복원도 이 문을 쓴다). */
+    fun setDeathWhileAliveLinked(linked: Boolean?) {
+        deathWhileAliveLinked = linked
+    }
+
+    /**
+     * 사망연도 필드 오른쪽의 **사망 이력 연동 토글** — 🎲·✨·ⓘ와 같은 인라인 문법(요청 ③).
+     *
+     * 필드 설정이 꺼져 있으면 버튼을 만들지 않는다(R-24 — 성립하지 않는 조합의 설정은 보이지
+     * 않는다). 켬/끔은 버튼의 체크 상태로 보이고, 누르면 바뀐 상태를 토스트로 말한다 —
+     * 인라인 버튼에는 목적문을 세울 자리가 없고, 그 설명은 필드 편집 창의 목적문이 든다.
+     */
+    private fun createDeathLinkButtonOrNull(
+        context: Context,
+        density: Float,
+        field: FieldDefinition
+    ): com.google.android.material.button.MaterialButton? {
+        if (SemanticRole.fromConfig(field.config) != SemanticRole.DEATH_YEAR) return null
+        if (!com.novelcharacter.app.util.DeathWhileAliveLink.enabledInConfig(field.config)) return null
+        // 폼이 아직 DB 값을 심지 않았으면 필드 설정을 따른다(= 켬).
+        if (deathWhileAliveLinked == null) deathWhileAliveLinked = true
+        val button = createInlineActionButton(context, density, "†") {}
+        deathLinkButtons[field.id] = button
+        button.isCheckable = true
+        button.isChecked = deathWhileAliveLinked == true
+        button.contentDescription = getString(R.string.death_while_alive_toggle_desc)
+        button.setOnClickListener {
+            val next = !(deathWhileAliveLinked ?: true)
+            deathWhileAliveLinked = next
+            button.isChecked = next
+            contextGetter()?.let { ctx ->
+                android.widget.Toast.makeText(
+                    ctx,
+                    ctx.getString(
+                        if (next) R.string.death_while_alive_toggle_on
+                        else R.string.death_while_alive_toggle_off
+                    ),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        return button
+    }
 
     /** 필드가 ✨ AI 추천 대상이면 버튼 생성 — CALCULATED·미지 타입·AI 추천 꺼짐(A-1)은 제외 */
     private fun createAiButtonOrNull(
@@ -643,6 +704,11 @@ class DynamicFieldFormBuilder(
         val generation = formGeneration
         val values = viewModel.getValuesByCharacterList(characterId)
         if (generation != formGeneration) return
+        // 이 캐릭터의 사망 이력 연동 — 토글 버튼이 **DB의 현재 값**으로 선다. 폼이 그 필드를
+        // 그리지 않았으면 버튼도 없으므로 쓰이지 않는다(저장도 null을 건너뛴다).
+        deathWhileAliveLinked = viewModel.deathWhileAliveLinkedFor(characterId, fieldDefinitions)
+        (fieldDefinitions.firstOrNull { SemanticRole.fromConfig(it.config) == SemanticRole.DEATH_YEAR })
+            ?.let { deathLinkButtons[it.id]?.isChecked = deathWhileAliveLinked == true }
         val valueMap = values.associateBy { it.fieldDefinitionId }
 
         for (field in fieldDefinitions) {
@@ -700,6 +766,11 @@ class DynamicFieldFormBuilder(
         // 표식이 없으면 **옛 드래프트**다 — 그 판은 스피너를 위치로 적었다(R-58: 옛 매직을
         // 읽는 길을 남긴다). 회전 번들은 언제나 같은 판이 적으므로 늘 표식이 있다.
         val spinnerByPosition = (saved.getString(STATE_FORMAT_KEY)?.toIntOrNull() ?: 0) < FORMAT_SPINNER_VALUE
+        if (saved.containsKey(STATE_DEATH_LINK_KEY)) {
+            val linked = saved.getBoolean(STATE_DEATH_LINK_KEY)
+            deathWhileAliveLinked = linked
+            for (button in deathLinkButtons.values) button.isChecked = linked
+        }
         for (field in fieldDefinitions) {
             val widget = fieldInputMap[field.id] ?: continue
             val fieldType = FieldType.fromName(field.type)
@@ -770,6 +841,7 @@ class DynamicFieldFormBuilder(
         val container = containerGetter()
         container.removeAllViews()
         fieldInputMap.clear()
+        deathLinkButtons.clear()
         spinnerGate.clear()
         formGeneration++
 
@@ -820,6 +892,7 @@ class DynamicFieldFormBuilder(
                         }
                         createAiButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
                         createInfoButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
+                        createDeathLinkButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
                         container.addView(labelRow)
 
                         val partsContainer = LinearLayout(context).apply {
@@ -904,6 +977,7 @@ class DynamicFieldFormBuilder(
                             if (unstructuredDiceAction != null) add(createDiceButton(context, density, unstructuredDiceAction))
                             createAiButtonOrNull(context, density, field)?.let { add(it) }
                             createInfoButtonOrNull(context, density, field)?.let { add(it) }
+                            createDeathLinkButtonOrNull(context, density, field)?.let { add(it) }
                         }
                         addInputRow(container, context, density, inputLayout, textButtons)
                         fieldInputMap[field.id] = editText
@@ -942,6 +1016,7 @@ class DynamicFieldFormBuilder(
                         }
                         createAiButtonOrNull(context, density, field)?.let { add(it) }
                         createInfoButtonOrNull(context, density, field)?.let { add(it) }
+                    createDeathLinkButtonOrNull(context, density, field)?.let { add(it) }
                     }
                     addInputRow(container, context, density, inputLayout, numberButtons)
                     fieldInputMap[field.id] = editText
@@ -966,6 +1041,7 @@ class DynamicFieldFormBuilder(
                     }
                     createAiButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
                     createInfoButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
+                        createDeathLinkButtonOrNull(context, density, field)?.let { labelRow.addView(it) }
                     container.addView(labelRow)
 
                     val options = parseSelectOptions(field.config)
@@ -1010,6 +1086,7 @@ class DynamicFieldFormBuilder(
                     }
                     createAiButtonOrNull(context, density, field)?.let { gradeLabelRow.addView(it) }
                     createInfoButtonOrNull(context, density, field)?.let { gradeLabelRow.addView(it) }
+                    createDeathLinkButtonOrNull(context, density, field)?.let { gradeLabelRow.addView(it) }
                     container.addView(gradeLabelRow)
 
                     val grades = parseGradeOptions(field.config)
@@ -1058,7 +1135,8 @@ class DynamicFieldFormBuilder(
                     addInputRow(container, context, density, inputLayout,
                         listOfNotNull(
                             createAiButtonOrNull(context, density, field),
-                            createInfoButtonOrNull(context, density, field)
+                            createInfoButtonOrNull(context, density, field),
+                            createDeathLinkButtonOrNull(context, density, field)
                         ))
                     fieldInputMap[field.id] = editText
                     // 자동완성은 폼 구성 후 배치 로드에서 일괄 장착 (라이브러리 제안 + 폴백)
@@ -1351,5 +1429,14 @@ class DynamicFieldFormBuilder(
 
         /** 스피너를 **값**으로 적는 형식. 표식이 없거나 이보다 작으면 옛 판(위치)이다. */
         const val FORMAT_SPINNER_VALUE = 1
+
+        /**
+         * 회전 번들의 **사망 이력 연동 토글** 자리.
+         *
+         * 영구 드래프트([widgetStateStrings])에는 담지 않는다 — 그쪽은 글자 표라 Boolean을
+         * 실을 자리가 없고, 드래프트를 되살리는 폼은 DB의 현재 값을 다시 심는다
+         * ([loadFieldValues]). 회전은 그 적재를 다시 돌리지 않으므로 여기서 들어야 한다.
+         */
+        const val STATE_DEATH_LINK_KEY = "__death_link_toggle"
     }
 }
