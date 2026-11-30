@@ -120,9 +120,42 @@ object BridgeForm {
             val stored = values[field.id].orEmpty()
             views.add(viewFor(field, stored, calculatedDisplays[field.id]))
         }
-        // 커버 집합은 **기술자를 만든 바로 이 목록**에서 낸다 (R-5).
-        // 앱 폼의 `coveredFieldDefinitionIds()`와 같은 모양이다 — CALCULATED도 포함한다.
-        return Described(views, fields.mapTo(HashSet()) { it.id })
+        // 커버 집합은 **기술자를 만든 바로 이 목록**에서 내되, **모르는 타입은 뺀다** (R-5).
+        //
+        // 커버의 뜻은 *"이 필드에 대해서는 폼이 전체 진실이다"*이고, 폼에 없는 커버 id의 기존
+        // 값은 `CharacterFieldValueMerge.merge`가 **지운다**(사용자가 비운 것으로 읽는다).
+        // 그런데 이 폼은 모르는 타입을 읽기 전용으로 그려 **고치는 길을 열지 않으므로**
+        // 그 필드의 진실이 아니다 — [collect]도 그 타입을 내지 않는다. 커버에 넣으면
+        // *"보존한다"고 적어 둔 값이 이름 한 칸만 고쳐 저장해도 지워진다*(PR #462 리뷰 P1).
+        //
+        // CALCULATED는 **그대로 넣는다** — 앱 폼도 커버에 넣고 수집에서 빼며(계산값은 저장하지
+        // 않는다), 그 처분이 곧 "식이 바뀌면 옛 계산값을 남기지 않는다"다. 앱과 갈라지면
+        // PC로 저장한 캐릭터만 옛 계산값을 들고 남는다.
+        //
+        // 앱 폼은 모르는 타입을 **편집 가능한 글 칸**으로 그려 값이 왕복하므로 커버에 넣어도
+        // 잃지 않는다(`DynamicFieldFormBuilder`의 `null ->` 갈래). 여기만 읽기 전용을 골랐으니
+        // 커버도 여기서 좁힌다.
+        return Described(views, fields.filter { it.fieldType != null }.mapTo(HashSet()) { it.id })
+    }
+
+    /**
+     * 이 값을 **숫자 입력칸에 담아도 잃지 않는가**.
+     *
+     * 브라우저의 `input[type=number]`는 숫자로 읽히지 않는 값을 넣으면 **빈 글자로 만든다.**
+     * 그러면 이름 한 칸만 고쳐 저장해도 그 필드가 빈 값으로 되돌아온다 — [Input.Numeric]의
+     * KDoc이 *"소수·빈 값·단위가 섞인 기존 값을 숫자로 접지 않는다"*고 적어 둔 바로 그 일이
+     * 웹 쪽에서 일어난다(PR #462 리뷰 P1).
+     *
+     * 실제로 들어오는 값이다: 엑셀에서 들여온 `twenty` 같은 타입 불일치 값(경고만 하고 값은
+     * 보존한다), 구조화 설정이 붙기 전의 옛 체형 자유 글(`보통 체형` — `splitValue`가 첫 파트로
+     * 몰아 준다. `BridgeFormTest`가 그 모양을 잠근다).
+     *
+     * 빈 값은 안전하다(숫자칸이 빈 값을 그대로 둔다). 그 밖에는 **숫자로 읽히는 것만** 숫자칸에
+     * 담고, 나머지는 글 칸으로 내려 값이 왕복하게 한다 — 숫자 키패드보다 값이 먼저다.
+     */
+    internal fun isNumberControlSafe(value: String): Boolean {
+        val v = value.trim()
+        return v.isEmpty() || v.toDoubleOrNull() != null
     }
 
     private fun viewFor(field: FieldDefinition, stored: String, calculated: String?): FieldView {
@@ -147,7 +180,8 @@ object BridgeForm {
                             Part(
                                 label = part.label,
                                 hint = if (part.suffix.isNotEmpty()) "${part.label} (${part.suffix})" else part.label,
-                                numeric = part.inputType == "number",
+                                numeric = part.inputType == "number" &&
+                                    isNumberControlSafe(split.getOrNull(idx)?.second.orEmpty()),
                                 value = split.getOrNull(idx)?.second.orEmpty()
                             )
                         }
@@ -160,7 +194,8 @@ object BridgeForm {
             }
 
             FieldType.NUMBER -> {
-                input = Input.Numeric(stored)
+                // 숫자로 그릴 수 없는 기존 값은 글 칸으로 낸다 — 아래 [isNumberControlSafe].
+                input = if (isNumberControlSafe(stored)) Input.Numeric(stored) else Input.Line(stored)
                 readOnly = false
                 notice = null
             }

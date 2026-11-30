@@ -1,7 +1,9 @@
 package com.novelcharacter.app.pcbridge
 
+import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.data.repository.CharacterFieldValueMerge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -164,19 +166,52 @@ class BridgeFormTest {
     // ───────── 커버 집합 (R-5) ─────────
 
     /**
-     * 커버 집합은 **기술자를 만든 목록 전체**이고 CALCULATED도 든다 —
-     * 앱 폼의 `coveredFieldDefinitionIds()`와 같은 모양이다.
+     * 커버 집합은 기술자를 만든 목록에서 내고 **CALCULATED는 들지만 모르는 타입은 빠진다**.
+     *
+     * CALCULATED를 넣는 것은 앱 폼과 같다 — 계산값은 저장하지 않으므로 커버에 들어 있는 것이
+     * 곧 "식이 바뀌면 옛 계산값을 남기지 않는다"다.
+     *
+     * 모르는 타입을 빼는 것은 이 폼이 그 필드를 **읽기 전용으로 그리기 때문**이다. 커버의 뜻이
+     * *"폼이 전체 진실"*이고 폼에 없는 커버 id는 지워지므로([CharacterFieldValueMerge]),
+     * 넣어 두면 *"보존한다"고 적어 둔 값이 이름 한 칸만 고쳐 저장해도 지워진다*(PR #462 리뷰 P1).
+     * 앱 폼은 같은 자리를 편집 가능한 글 칸으로 그려 값이 왕복하므로 넣어도 잃지 않는다.
      */
     @Test
-    fun coverSet_isEveryDescribedField_includingCalculated() {
+    fun coverSet_holdsCalculatedButNotUnknownTypes() {
         val fields = listOf(
             field(20, FieldType.TEXT.name),
             field(21, FieldType.CALCULATED.name),
             field(22, "WHO_KNOWS")
         )
         val d = BridgeForm.describe(fields, emptyMap())
-        assertEquals(setOf(20L, 21L, 22L), d.coveredFieldDefinitionIds)
+        assertEquals(setOf(20L, 21L), d.coveredFieldDefinitionIds)
+        // 기술자는 셋 다 낸다 — 보여 주기는 하고 고치는 길만 열지 않는다.
         assertEquals(3, d.fields.size)
+    }
+
+    /**
+     * 모르는 타입의 값은 **다른 칸을 저장해도 살아남는다** — ①의 계약을 수집·병합까지 이어서 본다.
+     *
+     * 이 시험이 보는 것이 PR #462 리뷰 P1의 실패 모양이다: 읽기 전용으로 그려 둔 값이
+     * 이름 한 칸을 고쳐 저장하는 것만으로 사라졌다.
+     */
+    @Test
+    fun unknownTypeValueSurvivesSavingAnotherField() {
+        val fields = listOf(field(30, FieldType.TEXT.name), field(31, "WHO_KNOWS"))
+        val stored = mapOf(30L to "옛 이름", 31L to "건드리면 안 되는 값")
+        val d = BridgeForm.describe(fields, stored)
+
+        // 웹은 모르는 타입 칸을 되돌려보내지 않는다(읽기 전용이라 입력칸이 없다).
+        val submitted = mapOf(30L to BridgeForm.Submitted.Text("새 이름"))
+        val collected = BridgeForm.collect(fields, submitted, characterId = 7L)
+        val existing = stored.map {
+            CharacterFieldValue(characterId = 7L, fieldDefinitionId = it.key, value = it.value)
+        }
+
+        val merged = CharacterFieldValueMerge.merge(collected, d.coveredFieldDefinitionIds, existing)
+        val byField = merged.associate { it.fieldDefinitionId to it.value }
+        assertEquals("새 이름", byField[30L])
+        assertEquals("건드리면 안 되는 값", byField[31L])
     }
 
     @Test
@@ -185,6 +220,51 @@ class BridgeFormTest {
         val d = BridgeForm.describe(emptyList(), emptyMap())
         assertTrue(d.coveredFieldDefinitionIds.isEmpty())
         assertTrue(d.fields.isEmpty())
+    }
+
+    // ───────── 숫자칸으로 그릴 수 없는 값 (PR #462 리뷰 P1) ─────────
+
+    /**
+     * 브라우저의 `input[type=number]`는 숫자로 읽히지 않는 값을 **빈 글자로 만든다.**
+     * 그래서 그런 값은 숫자칸으로 내지 않는다 — 숫자 키패드보다 값이 먼저다.
+     */
+    @Test
+    fun numberField_withNonNumericLegacyValue_fallsBackToTextLine() {
+        // 엑셀에서 들여온 타입 불일치 값 — 경고만 하고 값은 보존해 둔 자리다.
+        val v = viewOf(field(40, FieldType.NUMBER.name), "twenty")
+        assertEquals(BridgeForm.Input.Line("twenty"), v.input)
+        assertFalse(v.readOnly)
+    }
+
+    @Test
+    fun numberField_withNumericOrEmptyValue_staysNumeric() {
+        assertEquals(BridgeForm.Input.Numeric("173"), viewOf(field(41, FieldType.NUMBER.name), "173").input)
+        assertEquals(BridgeForm.Input.Numeric("52.5"), viewOf(field(42, FieldType.NUMBER.name), "52.5").input)
+        assertEquals(BridgeForm.Input.Numeric("-3"), viewOf(field(43, FieldType.NUMBER.name), "-3").input)
+        assertEquals(BridgeForm.Input.Numeric(""), viewOf(field(44, FieldType.NUMBER.name), "").input)
+    }
+
+    /**
+     * 구조화 파트도 같다 — 옛 체형 자유 글은 첫 파트로 몰리는데
+     * (`structured_legacyFreeTextGoesToFirstPart_matchingAppEditForm`), 그 파트를 숫자칸으로
+     * 그리면 저장이 값을 비운다. **그 파트만** 글 칸으로 내리고 나머지는 숫자칸을 지킨다.
+     */
+    @Test
+    fun structuredPart_withNonNumericValue_dropsNumericOnThatPartOnly() {
+        val v = viewOf(field(45, FieldType.BODY_SIZE.name), "보통 체형")
+        val parts = (v.input as BridgeForm.Input.Parts).parts
+        assertEquals(listOf("보통 체형", "", ""), parts.map { it.value })
+        assertFalse(parts[0].numeric)   // 값이 숫자가 아니다 — 글 칸으로 낸다
+        assertTrue(parts[1].numeric)    // 빈 값은 숫자칸이 안전하다
+        assertTrue(parts[2].numeric)
+    }
+
+    @Test
+    fun structuredPart_withNumericValues_staysNumeric() {
+        val v = viewOf(field(46, FieldType.BODY_SIZE.name), "88-60-90")
+        val parts = (v.input as BridgeForm.Input.Parts).parts
+        assertEquals(listOf("88", "60", "90"), parts.map { it.value })
+        assertTrue(parts.all { it.numeric })
     }
 
     // ───────── 값 수집 ─────────
