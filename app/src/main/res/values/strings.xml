@@ -2145,6 +2145,7 @@
     <string name="character_edit_linked_records">연결된 기록</string>
     <string name="character_edit_linked_records_note">소속 세력·관계·사건·명대사·상태변화입니다. 여기서 고친 것은 바로 저장되며 위 \'저장\' 버튼과 관계없습니다.</string>
     <string name="character_edit_linked_records_new">캐릭터를 한 번 저장하면 여기서 소속 세력·관계·사건·명대사·상태변화를 바로 편집할 수 있습니다.</string>
+    <string name="character_edit_life_fields_synced">방금 저장한 이력에 맞춰 폼의 %1$s 칸을 고쳤습니다</string>
     <string name="faction_delete_title">%s 삭제</string>
     <string name="faction_delete_with_relations">자동 관계도 함께 삭제</string>
     <string name="faction_delete_keep_relations">자동 관계 유지 (수동 전환)</string>

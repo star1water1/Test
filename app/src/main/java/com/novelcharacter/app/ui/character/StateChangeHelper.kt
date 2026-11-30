@@ -31,7 +31,14 @@ class StateChangeHelper(
     private val contextGetter: () -> Context,
     private val getString: (Int) -> String,
     private val cachedFieldsGetter: () -> List<FieldDefinition>,
-    private val onSliderUpdate: () -> Unit
+    private val onSliderUpdate: () -> Unit,
+    /**
+     * 출생·사망 이력의 저장이 **끝난 뒤** 불린다 — 그 저장은 출생연도·나이·사망연도 같은 필드값도
+     * 함께 바꾼다(`CharacterViewModel.syncStateChangeToField`). 캐릭터 편집 화면은 이것으로 열린 폼을
+     * 맞춘다 — 안 맞추면 이어서 누른 폼 저장이 옛 값으로 이력을 도로 덮는다(PR #469 리뷰).
+     * 상세 화면은 필드를 DB에서 다시 그리므로 넘기지 않는다.
+     */
+    private val onLifeHistorySaved: (() -> Unit)? = null
 ) {
     private lateinit var stateChangeAdapter: StateChangeAdapter
 
@@ -259,10 +266,16 @@ class StateChangeHelper(
                 createdAt = existingChange?.createdAt ?: System.currentTimeMillis()
             )
 
-            if (existingChange != null) {
+            val job = if (existingChange != null) {
                 viewModel.updateStateChange(change)
             } else {
                 viewModel.insertStateChange(change)
+            }
+            val lifeKeys = setOf(CharacterStateChange.KEY_BIRTH, CharacterStateChange.KEY_DEATH)
+            val callback = onLifeHistorySaved
+            if (callback != null && fieldKey in lifeKeys) {
+                // 저장·필드 동기화가 **끝난 뒤**에 맞춘다 — 먼저 맞추면 옛 값을 다시 읽는다.
+                viewLifecycleOwner.lifecycleScope.launch { job.join(); callback() }
             }
             // 결과는 viewModel.result 채널이 실제 완료 후 통보 (낙관적 오탐·중복 알림 방지)
             true

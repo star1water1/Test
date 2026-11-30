@@ -2981,15 +2981,45 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
     )
 
     /**
+     * '정렬순서' 칸의 날짜 묶음 단위 재배열 계획 — 미리보기와 가져오기가 **행을 적용하기 전에**
+     * 같은 함수로 만든다(R-33). 코드로 기존 사건에 맞춰지는 행만 싣는다 — 자연키로만 맞는 행은
+     * 코드 없는 옛 파일이고, 그 파일의 칸은 저장값 그대로라 행 단위 판정([TimelineSameDateRank.resolve])으로 충분하다.
+     * 근거는 [TimelineSameDateRank.planGroups] KDoc(PR #469 리뷰 — 묶음의 일부만 바꾸면 번호 체계가 섞였다).
+     */
+    private suspend fun timelineOrderPlan(sheet: Sheet, headerRow: Row, c: TimelineCols, existingEvents: List<TimelineEvent>): Map<Long, Int> {
+        if (c.displayOrder < 0) return emptyMap()
+        val requests = mutableListOf<com.novelcharacter.app.util.TimelineSameDateRank.Request>()
+        for (i in dataRows(sheet, headerRow)) {
+            val row = sheet.getRow(i) ?: continue
+            val r = readTimelineRow(row, c, "연표 행 ${excelRow(i)}", result = null)
+            val year = r.year ?: continue
+            if (r.description.isBlank() || r.fileCode.isBlank()) continue
+            val existing = eventByCode(r.fileCode) ?: continue
+            requests += com.novelcharacter.app.util.TimelineSameDateRank.Request(
+                existing.id,
+                com.novelcharacter.app.util.TimelineDisplayOrder.DateKey(
+                    year,
+                    if (r.hasMonthCol) r.month else existing.month,
+                    if (r.hasDayCol) r.day else existing.day
+                ),
+                r.displayOrder
+            )
+        }
+        return com.novelcharacter.app.util.TimelineSameDateRank.planGroups(existingEvents, requests)
+    }
+
+    /**
      * @param sameDateRanks 가져오기 **전** DB의 같은 날짜 안 차례([TimelineSameDateRank.of]) —
      *   미리보기와 가져오기가 같은 시점의 재료로 만든다(R-33). '정렬순서' 칸은 그 차례를 싣는다.
+     * @param orderPlan 차례를 바꾼 날짜 묶음의 새 번호([timelineOrderPlan]) — 있으면 그것이 이긴다
      */
     private fun mergeTimelineEvent(
         existing: TimelineEvent,
         r: TimelineRowValues,
         links: TimelineLinks,
         backfillCode: String,
-        sameDateRanks: Map<Long, Int>
+        sameDateRanks: Map<Long, Int>,
+        orderPlan: Map<Long, Int>
     ): TimelineEvent {
         // 코드 매칭 시 연도·설명은 편집 가능한 값 (자연키 매칭 시엔 동일값이라 무해)
         val year = r.year ?: existing.year
@@ -3005,7 +3035,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             eventType = if (r.hasEventTypeCol) r.eventType else existing.eventType,
             universeId = links.universeId ?: existing.universeId,
             // 안 고친 왕복이 '수정'을 만들지 않게 — 근거는 [TimelineSameDateRank.resolve].
-            displayOrder = com.novelcharacter.app.util.TimelineSameDateRank.resolve(
+            displayOrder = orderPlan[existing.id] ?: com.novelcharacter.app.util.TimelineSameDateRank.resolve(
                 existing.displayOrder, sameDateRanks[existing.id], r.displayOrder, dateChanged
             ),
             isTemporary = if (r.hasTemporaryCol) r.isTemporary else existing.isTemporary,
@@ -5119,6 +5149,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val descColIndex = TimelineCols.descColumn(cols)
             ?: return CategoryAnalysis("timeline", "사건 연표", 0, 0, 0, 0, existingTotal)
         val c = TimelineCols(cols, descColIndex)
+        // 날짜 묶음 재배열 계획 — 가져오기와 같은 함수·같은 시점(행을 셈하기 전)이다.
+        val orderPlan = timelineOrderPlan(sheet, headerRow, c, existingEvents)
         val now = System.currentTimeMillis()
         // 가져오기와 **같은 재료·같은 판정**의 제목 색인이다(규약 R-33).
         val novelTitles = NovelTitleIndex(analysisNovels())
@@ -5177,7 +5209,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             }
             // 종전에는 **자연키로 매칭된 행을 무조건 '동일'**로 셌다 — 월·일·역법·유형·세계관·
             // 정렬순서·임시배치를 고쳐도 미리보기가 '변경 없음'이라 말했다.
-            val merged = mergeTimelineEvent(existing, r, links, CODE_BACKFILL_PREVIEW, sameDateRanks)
+            val merged = mergeTimelineEvent(existing, r, links, CODE_BACKFILL_PREVIEW, sameDateRanks, orderPlan)
             if (merged != existing) updateCount++ else unchangedCount++
             // 구역은 가져오기와 같은 식으로 고른다 — 이번 행이 옮긴 소속이 우선이고 없으면 기존 소속이다.
             countEntityFieldColumns(
@@ -9039,7 +9071,11 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val novelTitles = NovelTitleIndex(db.novelDao().getAllNovelsList())
         // '정렬순서' 칸의 뜻(같은 날짜 안 차례)을 되짚는 재료 — 미리보기와 같은 시점(시트를 읽기 전)이다.
         // 행을 적용하는 동안 다시 뜨면 앞 행이 옮긴 사건 때문에 뒤 행의 차례가 갈린다.
-        val sameDateRanks = com.novelcharacter.app.util.TimelineSameDateRank.of(db.timelineDao().getAllEventsList())
+        val preImportEvents = db.timelineDao().getAllEventsList()
+        val sameDateRanks = com.novelcharacter.app.util.TimelineSameDateRank.of(preImportEvents)
+        // 차례를 바꾼 날짜 묶음은 통째로 다시 매긴다 — 미리보기와 같은 함수다(PR #469 리뷰).
+        val orderPlan = timelineOrderPlan(sheet, headerRow, tc, preImportEvents)
+        val orderPlanTouched = mutableSetOf<Long>()
         // 사건 정체성 색인은 **가져오기 수명**이다(위 [eventCodes] 문단) — 이 시트가 만든 사건을
         // '사건 필드값'·'관계 변화' 시트가 곧이어 코드로 찾는다.
         //
@@ -9122,7 +9158,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 if (existingEvent != null) {
                     eventId = existingEvent.id
                     // 적용도 미리보기와 **같은 함수**다(규약 R-33).
-                    val mergedEvent = mergeTimelineEvent(existingEvent, r, links, generateEntityCode(), sameDateRanks)
+                    val mergedEvent = mergeTimelineEvent(existingEvent, r, links, generateEntityCode(), sameDateRanks, orderPlan)
+                    orderPlanTouched += existingEvent.id
                     db.timelineDao().update(mergedEvent)
                     // 연도·설명·코드가 바뀌었을 수 있다 — 색인이 옛 키를 계속 가리키면 뒤 행이
                     // **이미 옮겨 간 사건을 옛 이름으로** 다시 잡는다(B-210).
@@ -9384,6 +9421,14 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 result.skippedRows++
                 result.errors.add("연표 행 ${excelRow(i)}: ${e.message}")
             }
+        }
+        // 차례를 바꾼 날짜 묶음 중 **이 파일에 없는** 같은 날짜 사건도 새 번호를 받는다 — 안 그러면
+        // 그 사건만 옛 저장값을 들어 번호 체계가 다시 섞인다([TimelineSameDateRank.planGroups]).
+        // 그 사건의 상대 순서는 그대로 두는 번호 바꿈이라 따로 세지 않는다(뜻이 바뀐 행이 아니다).
+        for ((eventId, order) in orderPlan) {
+            if (eventId in orderPlanTouched) continue
+            val event = db.timelineDao().getEventById(eventId) ?: continue
+            if (event.displayOrder != order) db.timelineDao().update(event.copy(displayOrder = order))
         }
         reportProgress(onProgress, "사건 연표", sheet.lastRowNum)
     }

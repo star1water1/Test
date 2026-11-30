@@ -1535,8 +1535,50 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             contextGetter = { requireContext() },
             getString = { id -> getString(id) },
             cachedFieldsGetter = { formBuilder.fieldDefinitions },
-            onSliderUpdate = {}
+            onSliderUpdate = {},
+            onLifeHistorySaved = { reconcileLifeFieldsWithForm() }
         ).also { it.setup(); it.observe() }
+    }
+
+    /**
+     * 출생·사망 이력 저장이 바꾼 필드값을 열린 폼에 맞춘다(PR #469 리뷰).
+     *
+     * 그 저장은 출생연도·나이·생일·사망연도·사망 기준 나이·생존 여부를 DB에서 함께 고친다. 폼이 옛 값을
+     * 든 채로 '저장'을 누르면 필드 → 이력 동기화가 방금 저장한 이력을 **조용히 되돌린다**. 그래서 그 여섯
+     * 역할의 칸만 DB 값으로 다시 채우고, 다른 칸의 미저장 입력은 그대로 둔다. 화면의 값이 실제로 바뀐
+     * 칸이 있으면 어느 칸인지 알린다 — 사용자가 그 칸에 적어 두었던 미저장 값이 있었다면 그 사실을 알아야
+     * 한다(원칙 04: 일일이 확인하지 않으면 알 수 없는 변화를 남기지 않는다).
+     */
+    private fun reconcileLifeFieldsWithForm() {
+        if (_binding == null || characterId == -1L) return
+        val roles = setOf(
+            com.novelcharacter.app.data.model.SemanticRole.BIRTH_YEAR,
+            com.novelcharacter.app.data.model.SemanticRole.AGE,
+            com.novelcharacter.app.data.model.SemanticRole.BIRTH_DATE,
+            com.novelcharacter.app.data.model.SemanticRole.DEATH_YEAR,
+            com.novelcharacter.app.data.model.SemanticRole.DEATH_AGE,
+            com.novelcharacter.app.data.model.SemanticRole.ALIVE
+        )
+        val ids = formBuilder.fieldDefinitions
+            .filter { com.novelcharacter.app.data.model.SemanticRole.fromConfig(it.config) in roles }
+            .map { it.id }.toSet()
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 폼에 미저장 입력이 없었으면 이 되채움도 사용자 변경이 아니다 — 미저장 경고를 세우지 않는다.
+            val wasClean = !hasUnsavedChanges
+            if (wasClean) suppressFieldDirty = true
+            val changed = try {
+                formBuilder.reloadFieldValues(characterId, ids)
+            } finally {
+                if (wasClean) suppressFieldDirty = false
+            }
+            if (changed.isNotEmpty() && isAdded) {
+                Toast.makeText(
+                    requireContext(),
+                    getString(R.string.character_edit_life_fields_synced, changed.joinToString(", ") { it.name }),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     /** 사건 편집 창의 재료 — 상세 화면과 같은 것을 쓴다([CharacterEventsSection.dataProvider]). */

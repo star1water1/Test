@@ -57,6 +57,58 @@ object TimelineSameDateRank {
      * @param dateChanged 이 행이 사건의 연·월·일을 바꿨는가 — 바뀌었으면 옛 날짜의 차례는
      *   새 날짜에서 뜻이 없다
      */
+    /**
+     * 파일의 한 행이 기존 사건에 대해 요청하는 것 — 그 행이 둔 날짜와 '정렬순서' 칸.
+     * 코드로 기존 사건에 맞춰진 행만 싣는다(가져오기와 미리보기가 같은 판정으로 모은다).
+     */
+    data class Request(val eventId: Long, val date: TimelineDisplayOrder.DateKey, val fileValue: Int?)
+
+    /**
+     * 차례를 바꾸라는 요청이 든 **날짜 묶음 전체**를 다시 매긴다 (PR #469 리뷰).
+     *
+     * [resolve]는 한 행만 본다. 같은 날짜의 A·B·C가 옛 저장값 57·70·80을 들고 1·2·3으로 나간 뒤
+     * 엑셀에서 B·C만 맞바꿔(1·3·2) 들이면, 바뀐 B·C에는 3·2가 적히고 안 바뀐 A는 57로 남아
+     * **두 번호 체계가 섞인다** — DAO는 C·B·A로 읽어 손대지 않은 A까지 맨 뒤로 간다.
+     * 그래서 요청이 하나라도 든 묶음은 구성원 전부에 1부터 새 번호를 준다.
+     *
+     * 묶음의 차례는 이렇게 정한다: 바꾸라고 한 사건은 파일의 차례, 나머지는 지금 차례를 쓰고,
+     * 같으면 **바꾸라고 한 사건이 앞**이다(C를 1로 옮기면 원래 1이던 A가 뒤로 밀린다). 그다음은
+     * 지금 차례, id 순이다.
+     *
+     * @param chronological 가져오기 **전** DB의 시간순 목록(DAO 술어 그대로)
+     * @return 다시 매긴 사건 id → 새 `displayOrder`. 요청이 든 묶음의 구성원만 담긴다 —
+     *   파일에 없는 같은 날짜 사건도 담기므로 부르는 쪽이 그 행까지 적어야 번호가 섞이지 않는다.
+     */
+    fun planGroups(chronological: List<TimelineEvent>, requests: List<Request>): Map<Long, Int> {
+        if (requests.isEmpty()) return emptyMap()
+        val ranks = of(chronological)
+        val requestById = requests.associateBy { it.eventId }
+        fun isReorder(event: TimelineEvent): Boolean {
+            val request = requestById[event.id] ?: return false
+            val value = request.fileValue ?: return false
+            if (value == event.displayOrder) return false          // 옛 파일의 저장값 그대로
+            val sameDate = request.date == TimelineDisplayOrder.dateKeyOf(event)
+            return !sameDate || value != ranks[event.id]
+        }
+        val effectiveDate = { event: TimelineEvent ->
+            requestById[event.id]?.date ?: TimelineDisplayOrder.dateKeyOf(event)
+        }
+        val result = HashMap<Long, Int>()
+        for ((_, members) in chronological.groupBy(effectiveDate)) {
+            if (members.none(::isReorder)) continue
+            val ordered = members.sortedWith(
+                compareBy<TimelineEvent>(
+                    { if (isReorder(it)) requestById.getValue(it.id).fileValue!! else ranks[it.id] ?: Int.MAX_VALUE },
+                    { if (isReorder(it)) 0 else 1 },
+                    { ranks[it.id] ?: Int.MAX_VALUE },
+                    { it.id }
+                )
+            )
+            ordered.forEachIndexed { index, event -> result[event.id] = index + 1 }
+        }
+        return result
+    }
+
     fun resolve(existingDisplayOrder: Int, existingRank: Int?, fileValue: Int?, dateChanged: Boolean): Int = when {
         fileValue == null -> existingDisplayOrder
         // 옛 내보내기는 저장값을 그대로 적었다 — 그 파일은 안 고쳤으면 같은 숫자를 든다.

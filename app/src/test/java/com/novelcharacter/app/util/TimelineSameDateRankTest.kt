@@ -60,6 +60,55 @@ class TimelineSameDateRankTest {
         assertEquals(1, TimelineSameDateRank.resolve(57, 1, 1, dateChanged = true))
     }
 
+    private fun req(id: Long, year: Int, value: Int?, month: Int? = null, day: Int? = null) =
+        TimelineSameDateRank.Request(id, TimelineDisplayOrder.DateKey(year, month, day), value)
+
+    /** 리뷰가 든 예 그대로 — 옛 저장값 57·70·80에서 B·C만 맞바꾸면 A·C·B여야 한다. */
+    @Test
+    fun `묶음의 일부만 바꿔도 번호 체계가 섞이지 않는다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 100, order = 80)
+        val plan = TimelineSameDateRank.planGroups(
+            listOf(a, b, c),
+            listOf(req(1, 100, 1), req(2, 100, 3), req(3, 100, 2))
+        )
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3), plan)
+    }
+
+    @Test
+    fun `안 고친 파일은 아무 묶음도 다시 매기지 않는다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70)
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 2))))
+        // 옛 파일 — 저장값 그대로
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 57), req(2, 100, 70))))
+    }
+
+    @Test
+    fun `하나를 맨 앞으로 옮기면 원래 앞이던 사건이 밀린다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 100, order = 80)
+        val plan = TimelineSameDateRank.planGroups(
+            listOf(a, b, c),
+            listOf(req(1, 100, 1), req(2, 100, 2), req(3, 100, 1))
+        )
+        assertEquals(mapOf(3L to 1, 1L to 2, 2L to 3), plan)
+    }
+
+    @Test
+    fun `파일에 없는 같은 날짜 사건도 새 번호를 받는다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 100, order = 80)
+        // A는 파일에 없다(부분 파일) — 그래도 섞이지 않게 번호를 받아야 한다.
+        val plan = TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(2, 100, 3), req(3, 100, 2)))
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3), plan)
+    }
+
+    @Test
+    fun `다른 날짜로 옮긴 사건은 새 묶음에서 자리를 잡는다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 200, order = 90); val c = event(3, 200, order = 95)
+        val plan = TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(1, 200, 1)))
+        assertEquals(mapOf(1L to 1, 2L to 2, 3L to 3), plan)
+    }
+
     @Test
     fun `이 시트가 방금 만든 사건은 차례가 없어 파일 값을 쓴다`() {
         assertEquals(2, TimelineSameDateRank.resolve(0, null, 2, dateChanged = false))
