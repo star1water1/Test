@@ -141,6 +141,27 @@ object ImageFilterHelper {
         BaseFilter.TRASH -> f.status == StatusKind.TRASH
     }
 
+    /**
+     * 카드가 적을 **배지** — 칩의 배타성과 **같은 규칙**을 쓴다(단일 소스).
+     *
+     * 종전에는 어댑터가 [StatusKind]만 보고 "미배정"이라 적었는데, 그 자리의 칩은
+     * *뗀 것을 뺀* 미배정이다([matchesBase]의 `detachedAt == null`). 그래서 **뗀 이미지의
+     * 카드가 "미배정"이라 적혀 있는데 '미배정' 칩으로는 걸리지 않았다** — 카드와 칩이
+     * 서로 다른 말을 하는 자리였다(B-107이 가르려던 그 섞임이 배지에 남아 있었다).
+     *
+     * 소유자가 남아 있는 뗀 이미지는 종전대로 [NONE]이다 — `REFERENCED`에 배지를 두지 않는
+     * 것은 설계이고, 뗀 사실은 칩과 소유자 줄이 싣는다.
+     */
+    enum class BadgeKind { NONE, UNASSIGNED, DETACHED, ORPHAN, TRASH }
+
+    /** @param detachedAt 뗀 시각(null=뗀 적 없음). */
+    fun badgeKind(status: StatusKind, detachedAt: Long?): BadgeKind = when (status) {
+        StatusKind.REFERENCED -> BadgeKind.NONE
+        StatusKind.ORPHAN -> BadgeKind.ORPHAN
+        StatusKind.TRASH -> BadgeKind.TRASH
+        StatusKind.UNASSIGNED -> if (detachedAt != null) BadgeKind.DETACHED else BadgeKind.UNASSIGNED
+    }
+
     private fun matchesTagPresence(f: Facts, presence: TagFilter): Boolean = when (presence) {
         TagFilter.ANY -> true
         // 공백만 든 태그는 태그가 아니다 — 편집 경로가 막지만 옛 데이터·엑셀 들이기가 남긴다.

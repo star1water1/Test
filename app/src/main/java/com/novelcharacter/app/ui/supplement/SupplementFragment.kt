@@ -261,6 +261,14 @@ class SupplementFragment : Fragment() {
             suppressSpinnerEvents = false
         }
         val selectedUniverse = if (position == 0) null else univs[position - 1]
+        // **세계관을 고르면 '작품 미배정' 선택은 거둔다** — 그 범위는 *그 세계관의 작품들*이라
+        // 작품이 없는 캐릭터는 어차피 걸리지 않는다. 남겨 두면 목록이 빈 채로 서고, 그 이유를
+        // 말해 주는 자리가 없다(아래 스피너도 그 상태에서는 그 항목을 내지 않는다).
+        if (selectedUniverse != null &&
+            viewModel.selectedNovelId == com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID
+        ) {
+            viewModel.setNovelFilter(null)
+        }
         viewModel.setUniverseFilter(selectedUniverse?.id)
 
         // 작품 스피너 갱신
@@ -272,8 +280,19 @@ class SupplementFragment : Fragment() {
         setupNovelSpinner(filteredNovels)
     }
 
+    /**
+     * 작품 필터 스피너. 0=전체 · 1='작품 미배정' · 2부터 실제 작품.
+     *
+     * **'작품 미배정'이 있어야 하는 이유**는 이 탭의 일이 *빈 데이터를 채우는 것*이라서다 —
+     * 작품에 배정되지 않은 캐릭터가 바로 손볼 거리인데, 종전에는 그들만 모아 볼 길이 없어
+     * 전체 목록에서 눈으로 찾아야 했다(원칙 04). 캐릭터 목록은 같은 선택을 이미 제공하고
+     * 있었고, sentinel·술어도 그쪽과 **같은 단일 소스**를 쓴다([UnassignedFilter]).
+     */
     private fun setupNovelSpinner(novels: List<Novel>) {
+        // 세계관을 고른 상태에서는 내지 않는다 — 그 범위에서는 늘 빈 결과인 죽은 선택지다.
+        novelSpinnerHasUnassigned = viewModel.selectedUniverseId == null
         val items = mutableListOf(getString(R.string.supplement_filter_all_novels))
+        if (novelSpinnerHasUnassigned) items.add(getString(R.string.stats_no_novel_assigned))
         // 동명 작품은 세계관으로 구별한다(NovelPickerLabels) — 이름 재료는 이미 든 세계관 목록이다.
         items.addAll(
             com.novelcharacter.app.util.NovelPickerLabels.forNovels(
@@ -289,10 +308,15 @@ class SupplementFragment : Fragment() {
 
         // 저장된 작품 필터 복원
         val savedNovelId = viewModel.selectedNovelId
-        val restoredNovelPos = if (savedNovelId != null) {
-            val idx = novels.indexOfFirst { it.id == savedNovelId }
-            if (idx >= 0) idx + 1 else 0
-        } else 0
+        val restoredNovelPos = when {
+            savedNovelId == null -> 0
+            savedNovelId == com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID ->
+                if (novelSpinnerHasUnassigned) 1 else 0
+            else -> {
+                val idx = novels.indexOfFirst { it.id == savedNovelId }
+                if (idx >= 0) idx + novelItemOffset() else 0
+            }
+        }
         binding.spinnerNovel.setSelection(restoredNovelPos)
         lastNovelPos = restoredNovelPos
         suppressSpinnerEvents = false
@@ -323,8 +347,14 @@ class SupplementFragment : Fragment() {
             b.spinnerNovel.setSelection(position)
             suppressSpinnerEvents = false
         }
-        val selectedNovel = if (position == 0) null else novels[position - 1]
-        viewModel.setNovelFilter(selectedNovel?.id)
+        val selectedId = when {
+            position == 0 -> null
+            position == 1 && novelSpinnerHasUnassigned ->
+                com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID
+            // 목록이 줄어든 사이에 옛 위치가 들어오면 '전체'로 떨어진다(빈 목록으로 서지 않는다).
+            else -> novels.getOrNull(position - novelItemOffset())?.id
+        }
+        viewModel.setNovelFilter(selectedId)
         updateFilterSummary()
     }
 
@@ -332,6 +362,12 @@ class SupplementFragment : Fragment() {
         super.onDestroyView()
         _binding = null
     }
+
+    /** 지금 작품 스피너가 '작품 미배정' 항목을 들고 있는가 — 위치 계산의 단일 소스. */
+    private var novelSpinnerHasUnassigned: Boolean = true
+
+    /** 스피너에서 실제 작품이 시작하는 위치. */
+    private fun novelItemOffset(): Int = if (novelSpinnerHasUnassigned) 2 else 1
 
     private inner class SupplementPagerAdapter(fragment: Fragment) : FragmentStateAdapter(fragment) {
         override fun getItemCount(): Int = 2

@@ -105,6 +105,24 @@ object DuelGradeRef {
     )
 
     /**
+     * **이 축으로 등급을 산정하던 필드의 이름** — 축 삭제가 무엇을 멈추는지 미리 알리는 자리가 쓴다(R-4).
+     *
+     * 축을 지워도 필드와 써 넣은 값은 남는다. 멈추는 것은 *산정*이고, 필드 편집 창이 그때
+     * "가리키던 축이 지워졌다"는 사유 줄을 세운다(B-134). 그러니 유실 고지가 아니라 **무엇이
+     * 멈추는지의 고지**이며, 이것이 없으면 사용자는 필드를 하나씩 열어야 그 사실을 안다.
+     *
+     * 축 code는 전역 유니크라(`DuelAxis`의 `code` 유니크 인덱스) 세계관을 가리지 않는다 —
+     * 세계관 필드와 전역 필드를 함께 넘겨도 남의 축을 잘못 세지 않는다.
+     *
+     * 순서는 **받은 순서 그대로**다(호출부가 `displayOrder`로 읽어 온다). 순수 로직이라
+     * `DuelGradeRefTest`가 잠근다.
+     */
+    fun boundFieldNames(axisCode: String, fields: List<FieldDefinition>): List<String> {
+        if (axisCode.isBlank()) return emptyList()
+        return fields.filter { fromConfig(it.config)?.axisCode == axisCode }.map { it.name }
+    }
+
+    /**
      * config의 대결 등급 산정 속성. 키 없음·손상 JSON·축 code 없음 = null(이 필드는 대결과 무관).
      *
      * **축 code가 비면 통째로 없는 것으로 읽는다** — 컷만 있고 축이 없는 약속은 어느 순위를
