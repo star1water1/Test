@@ -344,6 +344,11 @@
     <string name="auto_calculated">%s: (자동 계산)</string>
     <string name="image_rotate_desc">시계 방향으로 90도 돌리기</string>
     <string name="image_rotate_failed">이미지를 돌리지 못했습니다</string>
+    <!-- GIF 회전 사전 고지(R-4) — 돌린 GIF는 다른 형식·다른 이름이 되고 원본은 남지 않는다. -->
+    <string name="image_rotate_gif_title">GIF 회전</string>
+    <string name="image_rotate_gif_confirm">이 GIF를 돌리시겠습니까?\nGIF 형식으로는 다시 쓸 수 없어, 돌린 그림은 다른 형식·다른 이름의 파일이 됩니다. 원본 GIF는 남지 않으며, 세 번 더 돌려도 GIF로 돌아오지 않습니다.</string>
+    <string name="image_rotate_gif_confirm_frames">이 GIF를 돌리시겠습니까?\n여러 장면이 담긴 GIF라 첫 장면만 남고 나머지 장면은 사라집니다. GIF 형식으로는 다시 쓸 수 없어 돌린 그림은 다른 형식·다른 이름의 파일이 되며, 원본 GIF는 남지 않습니다. 세 번 더 돌려도 GIF로 돌아오지 않습니다.</string>
+    <string name="image_rotate_gif_proceed">돌리기</string>
     <string name="image_save_failed">이미지 저장에 실패했습니다</string>
     <string name="confirm_delete_field">\"%s\" 필드를 삭제하시겠습니까?</string>
     <!-- 삭제 영향 고지 (R-4) — 무엇이 함께 사라지는지 먼저 말한다. 셋 중 있는 줄만 붙는다. -->
