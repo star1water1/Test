@@ -156,4 +156,64 @@ class AliveAtYearTest {
             assertEquals("targetYear=$y", AliveAtYear.resolve(two, y), AliveAtYear.resolve(withAlive, y))
         }
     }
+
+    // ── 2026.12.01: 표준연도 뒤의 사망 ──
+
+    /**
+     * '생존' + 사망 이력 = 표준연도에는 살아 있고 **그 뒤에 죽는 인물**이다(사망 이력 연동 설계 1-2 표).
+     * 종전에는 `__alive = alive`만 보고 끝내 ALIVE를 내, 그 뒤 해에도 관계도 †가 뜨지 않았다.
+     */
+    @Test
+    fun `생존 표식이어도 사망연도부터는 죽어 있다`() {
+        val changes = listOf(change(ALIVE, 0, "alive"), change(BIRTH, 1256, ""), change(DEATH, 1371, "1371"))
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 1283))
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 1370))
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 1371))
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 1500))
+    }
+
+    private val aliveField = AliveAtYear.AliveField("alive", aliveValue = "생존", deadValue = "사망")
+
+    /** 엑셀 안내가 말하는 보통의 표기 — 생존 여부 필드키로 적은 사망 행(사용자 데이터의 쉐도우 모양). */
+    @Test
+    fun `생존 여부 필드키로 적은 사망 행도 그 해부터 죽어 있다`() {
+        val changes = listOf(
+            change(ALIVE, 0, "alive"), change(BIRTH, 1256, ""),
+            change("alive", 1371, "사망")
+        )
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 1370, aliveField))
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 1371, aliveField))
+        // 필드를 모르면 종전 판정 그대로(필드 정의를 못 구한 화면) — 그 행은 읽히지 않는다.
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 1371))
+    }
+
+    @Test
+    fun `필드 이력으로 되살아나면 그 해부터 살아 있다`() {
+        val changes = listOf(
+            change(ALIVE, 0, "dead"), change(DEATH, 100, "100"),
+            change("alive", 150, "생존")
+        )
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 120, aliveField))
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 150, aliveField))
+    }
+
+    @Test
+    fun `더 나중에 일어난 일이 이긴다`() {
+        // 필드 이력 '생존'(1300) 뒤에 사망 이력(1400) — 1400부터는 사망이다.
+        val changes = listOf(change("alive", 1300, "생존"), change(DEATH, 1400, "1400"))
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(changes, 1350, aliveField))
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 1400, aliveField))
+    }
+
+    @Test
+    fun `필드 이력의 다른 값은 모른다로 읽는다`() {
+        val changes = listOf(change(ALIVE, 0, "alive"), change("alive", 1300, "행방불명"))
+        assertEquals(AliveAtYear.Verdict.UNKNOWN, AliveAtYear.resolve(changes, 1300, aliveField))
+    }
+
+    @Test
+    fun `태어나기 전이면 필드 이력이 있어도 UNSET이다`() {
+        val changes = listOf(change(BIRTH, 500, ""), change("alive", 400, "사망"))
+        assertEquals(AliveAtYear.Verdict.UNSET, AliveAtYear.resolve(changes, 450, aliveField))
+    }
 }

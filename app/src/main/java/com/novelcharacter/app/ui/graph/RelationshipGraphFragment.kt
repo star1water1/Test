@@ -75,6 +75,13 @@ class RelationshipGraphViewModel(application: android.app.Application) : Android
     private val _stateChanges = MutableLiveData<List<com.novelcharacter.app.data.model.CharacterStateChange>>()
     val stateChanges: LiveData<List<com.novelcharacter.app.data.model.CharacterStateChange>> = _stateChanges
 
+    /**
+     * 캐릭터별 생존 여부 필드 — 그 필드키로 적은 사망 행(예: alive · 1371 · 사망)도 †를 받게 한다
+     * ([com.novelcharacter.app.util.AliveAtYear.resolve]의 `aliveField`). 세계관마다 필드가 달라
+     * 세계관당 한 번 읽어 캐릭터에 붙인다.
+     */
+    private var aliveFieldByCharacter: Map<Long, com.novelcharacter.app.util.AliveAtYear.AliveField> = emptyMap()
+
     fun loadData() {
         viewModelScope.launch {
             _characters.value = characterRepository.getAllCharactersList()
@@ -84,7 +91,9 @@ class RelationshipGraphViewModel(application: android.app.Application) : Android
 
             val universeList = universeRepository.getAllUniversesList()
             _universes.value = universeList
-            _novels.value = novelRepository.getAllNovelsList()
+            val novelList = novelRepository.getAllNovelsList()
+            _novels.value = novelList
+            aliveFieldByCharacter = loadAliveFields(_characters.value.orEmpty(), novelList)
 
             val mergedColors = mutableMapOf<String, String>()
             for (universe in universeList) {
@@ -158,11 +167,31 @@ class RelationshipGraphViewModel(application: android.app.Application) : Android
     fun deceasedCharacterIdsAtYear(year: Int): Set<Long> {
         val changes = _stateChanges.value ?: return emptySet()
         return changes.groupBy { it.characterId }
-            .filterValues {
-                com.novelcharacter.app.util.AliveAtYear.resolve(it, year) ==
+            .filter { (characterId, rows) ->
+                com.novelcharacter.app.util.AliveAtYear.resolve(rows, year, aliveFieldByCharacter[characterId]) ==
                     com.novelcharacter.app.util.AliveAtYear.Verdict.DEAD
             }
             .keys
+    }
+
+    /** 세계관(무소속은 전역 구역)마다 필드를 한 번 읽어 캐릭터에 생존 여부 필드를 붙인다. */
+    private suspend fun loadAliveFields(
+        characters: List<Character>,
+        novels: List<com.novelcharacter.app.data.model.Novel>
+    ): Map<Long, com.novelcharacter.app.util.AliveAtYear.AliveField> {
+        val universeOfNovel = novels.associate { it.id to it.universeId }
+        val byScope = HashMap<Long?, com.novelcharacter.app.util.AliveAtYear.AliveField?>()
+        val result = HashMap<Long, com.novelcharacter.app.util.AliveAtYear.AliveField>()
+        for (character in characters) {
+            val scope = character.novelId?.let { universeOfNovel[it] }
+            // getOrPut은 null 값을 '없음'으로 보아 다시 읽는다 — 생존 필드가 없는 세계관도 한 번만 읽게 한다.
+            val field = if (byScope.containsKey(scope)) byScope[scope] else
+                com.novelcharacter.app.util.SemanticAlivePrecedence.aliveFieldOf(
+                    universeRepository.getFieldsForCharacterScope(scope)
+                ).also { byScope[scope] = it }
+            if (field != null) result[character.id] = field
+        }
+        return result
     }
 
     /**

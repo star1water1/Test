@@ -31,10 +31,20 @@ object AliveAtYear {
     enum class Verdict { DEAD, ALIVE, UNKNOWN, UNSET }
 
     /**
+     * 그 캐릭터 세계관의 **생존 여부 필드** — 필드키와 '생존'·'사망' 값의 글자.
+     * [SemanticAlivePrecedence.aliveFieldOf]가 필드 정의에서 만든다(설정 JSON 읽기는 그쪽 몫이다).
+     */
+    data class AliveField(val key: String, val aliveValue: String, val deadValue: String)
+
+    /**
      * @param changes 한 캐릭터의 상태변화 전량(연도 필터는 이 함수가 한다)
      * @param targetYear 판정할 해
+     * @param aliveField 그 캐릭터의 생존 여부 필드. 주면 **그 필드키로 적은 상태변화 행**도
+     *   판정에 든다 — 표준연도 뒤의 사망을 "필드키 alive · 1371 · 사망"처럼 적는 것이 엑셀 안내가
+     *   말하는 보통의 표기다(사용자 확인 2026.12.01). 종전에는 이 행을 아무 판정도 읽지 않아,
+     *   시점 보기의 필드 칸만 '사망'이고 관계도 †는 끝내 뜨지 않았다.
      */
-    fun resolve(changes: List<CharacterStateChange>, targetYear: Int): Verdict {
+    fun resolve(changes: List<CharacterStateChange>, targetYear: Int, aliveField: AliveField? = null): Verdict {
         val ordered = changes
             .sortedWith(compareBy({ it.year }, { it.month ?: 0 }, { it.day ?: 0 }, { it.id }))
         val relevant = ordered.filter { it.year <= targetYear }
@@ -68,11 +78,32 @@ object AliveAtYear {
         // 위 문단이 적은 대로 일부러다.
         val declaredBirthYear = yearOf(SingletonStateChanges.pick(ordered, CharacterStateChange.KEY_BIRTH))
 
+        // 태어나기 전이면 판정할 것이 없다 — 어느 갈래든 **같은 답**이다.
+        if (declaredBirthYear != null && targetYear < declaredBirthYear) return Verdict.UNSET
+
+        // 생존 여부 필드키로 적은 이력 중 이 해까지의 마지막 것 — 그 해부터의 상태다.
+        // 같은 해에 `__death`가 더 늦게 오면 그쪽이 이긴다(아래 비교) — 더 나중에 일어난 일이 이긴다.
+        val fieldChange = aliveField?.let { f ->
+            ordered.lastOrNull { it.fieldKey == f.key && it.year <= targetYear }
+        }
+        if (aliveField != null && fieldChange != null &&
+            (deathYear == null || deathYear > targetYear || fieldChange.year >= deathYear)
+        ) {
+            return when (SemanticAlivePrecedence.aliveMarker(fieldChange.newValue, aliveField.aliveValue, aliveField.deadValue)) {
+                CharacterStateChange.ALIVE_MARKER_DEAD -> Verdict.DEAD
+                CharacterStateChange.ALIVE_MARKER_ALIVE -> Verdict.ALIVE
+                else -> Verdict.UNKNOWN
+            }
+        }
+
         if (aliveChange != null) {
-            // 태어나기 전이면 판정할 것이 없다 — 아래 하위호환 갈래와 **같은 답**이다.
-            if (declaredBirthYear != null && targetYear < declaredBirthYear) return Verdict.UNSET
-            // 사망연도 기반 보정 — 사망 이전 시점이면 살아 있다(적힌 것보다 시점이 이긴다).
-            if (deathYear != null && targetYear < deathYear) return Verdict.ALIVE
+            // 적힌 것보다 **시점이 이긴다** — 양쪽으로 같다(2026.12.01).
+            // ⓐ '사망'이라 적혀 있어도 사망연도 이전이면 살아 있다(종전부터).
+            // ⓑ '생존'이라 적혀 있어도 사망연도부터는 죽어 있다. `__alive`는 **표준연도 시점**의 상태이고
+            //    `__death`는 그 뒤에 일어난 일이다 — '생존' + 사망연도를 사망 이력으로 넘기는 설계
+            //    (`death_while_alive_plan_2026-11.md` 1-2 표: "사망연도 이후면 사망")가 이 갈래를 전제로 섰는데,
+            //    종전 판정은 `__alive = alive`만 보고 끝내 ALIVE를 내 관계도 †가 뜨지 않았다.
+            if (deathYear != null) return if (targetYear < deathYear) Verdict.ALIVE else Verdict.DEAD
             return when (aliveChange.newValue) {
                 CharacterStateChange.ALIVE_MARKER_DEAD -> Verdict.DEAD
                 CharacterStateChange.ALIVE_MARKER_ALIVE -> Verdict.ALIVE

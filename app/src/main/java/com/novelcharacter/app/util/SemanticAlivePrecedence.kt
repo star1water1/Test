@@ -65,6 +65,21 @@ object SemanticAlivePrecedence {
         }
     }
 
+    /**
+     * 필드 목록에서 **생존 여부 필드**를 찾아 [AliveAtYear.resolve]가 읽을 꼴로 만든다 —
+     * 그 필드키로 적은 상태변화 행(예: alive · 1371 · 사망)을 시점 판정에 넣기 위해서다.
+     * 생존·사망 값의 글자는 저장 경로와 **같은 설정 키**에서 읽는다(빈 값이면 그 쪽 표식이 서지 않는다).
+     */
+    fun aliveFieldOf(fields: List<FieldDefinition>): AliveAtYear.AliveField? {
+        val field = fields.firstOrNull { SemanticRole.fromConfig(it.config) == SemanticRole.ALIVE } ?: return null
+        val config = JSONObject(field.config)
+        return AliveAtYear.AliveField(
+            key = field.key,
+            aliveValue = config.stringOr("aliveValue", ""),
+            deadValue = config.stringOr("deadValue", "")
+        )
+    }
+
     /** 사망연도 갈래가 이번 저장에서 어디까지 할 것인가. */
     enum class DeathDerivation {
         /** 종전 그대로 — 이력을 적고 생존여부 필드값도 파생시킨다. 생존여부가 안 실려 온 저장이다 */
