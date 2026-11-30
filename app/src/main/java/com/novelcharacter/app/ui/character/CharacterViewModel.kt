@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.novelcharacter.app.data.model.CharacterRelationship
+import com.novelcharacter.app.util.RelationshipLabels
 import com.novelcharacter.app.data.model.CharacterRelationshipChange
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.CharacterTag
@@ -2134,6 +2135,43 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    /**
+     * 이 캐릭터의 **사망 이력 연동** 현재 값 — 폼이 토글 버튼을 세울 때 읽는다.
+     *
+     * 캐릭터별 행이 없으면 사망연도 필드 설정을 따른다([DeathWhileAliveLink.enabled]).
+     */
+    suspend fun deathWhileAliveLinkedFor(
+        characterId: Long,
+        fields: List<com.novelcharacter.app.data.model.FieldDefinition>
+    ): Boolean = semanticSyncHelper.isDeathWhileAliveLinked(characterId, fields)
+
+    /**
+     * 폼이 그린 토글을 **저장 뒤에** 반영한다 (요청 ③④).
+     *
+     * **저장 뒤인 근거는 [CharacterSaveCoordinator.syncNameBankLink]와 같다** — 신규 캐릭터는
+     * 그 전까지 id가 없어 걸 자리가 없다. 그래서 값·본체가 들어간 다음 토글을 적고, 켬이면
+     * 동기화를 한 번 더 돌려 그 자리에서 이력이 서게 한다.
+     *
+     * **값이 그대로면 아무것도 하지 않는다** — 흔한 경로가 그쪽이고(토글을 건드리지 않은
+     * 저장), 그때 동기화를 또 돌리면 모든 저장이 질의를 두 벌 친다.
+     *
+     * @param linked 폼의 토글 값. `null`이면 토글이 없었다(사망연도 필드가 폼에 없거나 설정이 끔).
+     */
+    suspend fun applyDeathWhileAliveLink(characterId: Long, linked: Boolean?) {
+        if (linked == null || characterId <= 0) return
+        val universeId = getUniverseIdForCharacter(characterId)
+        val fields = universeRepository.getFieldsForCharacterScope(universeId)
+        if (semanticSyncHelper.isDeathWhileAliveLinked(characterId, fields) == linked) return
+        semanticSyncHelper.setDeathWhileAliveLinked(characterId, linked)
+        if (linked) {
+            // 켬은 **다음 동기화가** 이력을 세운다 — 여기서 그 한 번을 돌린다.
+            // (끔은 [SemanticFieldSyncHelper.setDeathWhileAliveLinked]가 이미 자동 등록분을 거뒀다.)
+            semanticSyncHelper.syncFieldToStateChange(
+                characterId, fields, characterRepository.getValuesByCharacterList(characterId)
+            )
+        }
+    }
+
     /** restricted 필드의 허용 값 미리보기 (다이얼로그 안내용) */
     suspend fun allowedValuesPreview(fieldDefId: Long, limit: Int = 10): List<String> =
         app.database.fieldValueEntryDao().getByField(fieldDefId).map { it.value }.take(limit)
@@ -2515,6 +2553,20 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun getRelationshipById(id: Long): CharacterRelationship? =
         characterRepository.getRelationshipById(id)
+
+    /**
+     * 관계 등록 창의 **호칭 추천 재료** — 이미 쓰고 있는 짝(많이 쓴 것 먼저).
+     *
+     * 실패하면 빈 목록이다 — 추천은 편의이고, 그것이 없다고 관계를 못 적게 만들지 않는다.
+     */
+    suspend fun getRelationshipLabelPairsInUse(): List<RelationshipLabels.Pair> = try {
+        characterRepository.getRelationshipLabelPairsInUse().map {
+            RelationshipLabels.Pair(it.labelA.orEmpty(), it.labelB.orEmpty())
+        }
+    } catch (e: Exception) {
+        Log.e("CharacterViewModel", "Failed to load relationship label pairs", e)
+        emptyList()
+    }
 
     fun updateRelationshipOrders(relationships: List<CharacterRelationship>) = viewModelScope.launch {
         try {

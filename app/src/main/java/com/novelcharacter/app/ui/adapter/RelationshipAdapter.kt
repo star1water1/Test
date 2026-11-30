@@ -16,7 +16,15 @@ data class RelationshipDisplayItem(
     val relationshipType: String,
     val description: String,
     val intensity: Int = 5,
-    val isBidirectional: Boolean = true
+    val isBidirectional: Boolean = true,
+    /**
+     * 호칭 한 줄 — `외사촌 ⇄ 고종사촌`. **보고 있는 캐릭터 축으로 돌려 둔 글자**이고,
+     * 돌리는 판정은 [com.novelcharacter.app.util.RelationshipLabels]가 든다(여기서 다시
+     * 뒤집지 않는다 — 뒤집힘은 아무 신호도 내지 않는 부류의 사고다).
+     *
+     * null이면 양쪽 다 비어 있다는 뜻이고 줄 자체를 감춘다.
+     */
+    val labelSummary: String? = null
 )
 
 class RelationshipAdapter(
@@ -38,6 +46,7 @@ class RelationshipAdapter(
         private val characterName: TextView = itemView.findViewById(R.id.relationCharacterName)
         private val relationType: TextView = itemView.findViewById(R.id.relationType)
         private val relationDescription: TextView = itemView.findViewById(R.id.relationDescription)
+        private val relationLabels: TextView = itemView.findViewById(R.id.relationLabels)
         private val directionIcon: TextView = itemView.findViewById(R.id.relationDirectionIcon)
         private val intensityBar: View = itemView.findViewById(R.id.relationIntensityBar)
 
@@ -58,6 +67,15 @@ class RelationshipAdapter(
                 relationDescription.text = item.description
             } else {
                 relationDescription.visibility = View.GONE
+            }
+
+            // 호칭은 **열어 보지 않아도 보여야 한다**(원칙 04 — 일일이 확인해야 알 수 있는
+            // 데이터를 두지 않는다). 둘 다 비면 줄을 감춘다.
+            if (item.labelSummary != null) {
+                relationLabels.visibility = View.VISIBLE
+                relationLabels.text = item.labelSummary
+            } else {
+                relationLabels.visibility = View.GONE
             }
             itemView.setOnClickListener { onClick(item) }
             itemView.setOnLongClickListener {

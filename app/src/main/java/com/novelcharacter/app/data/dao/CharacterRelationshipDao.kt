@@ -3,6 +3,7 @@ package com.novelcharacter.app.data.dao
 import androidx.lifecycle.LiveData
 import androidx.room.*
 import com.novelcharacter.app.data.model.CharacterRelationship
+import com.novelcharacter.app.data.model.RelationshipLabelPairRow
 
 @Dao
 interface CharacterRelationshipDao {
@@ -11,6 +12,27 @@ interface CharacterRelationshipDao {
 
     @Query("SELECT * FROM character_relationships WHERE characterId1 = :characterId OR characterId2 = :characterId ORDER BY displayOrder ASC, createdAt DESC")
     suspend fun getRelationshipsForCharacterList(characterId: Long): List<CharacterRelationship>
+
+    /**
+     * **쓰고 있는 호칭 짝** — 관계 등록 창의 추천이 자기 세계관의 어휘를 먼저 세우는 재료다
+     * (2026.11.29. 판정·차례는 [com.novelcharacter.app.util.RelationshipLabels.pairsFor]가 든다).
+     *
+     * **행을 다 읽지 않는다.** 목표 규모의 관계 4,050건을 창 열 때마다 들고 오는 대신 짝으로
+     * 접어 센다(R-54와 같은 판단 — 고지·목록 한 줄을 위해 표를 통째로 읽지 않는다).
+     * 많이 쓴 짝이 먼저 서고, 같은 수는 글자 차례로 갈라 **출력이 실행마다 흔들리지 않게** 한다.
+     *
+     * 세계관으로 좁히지 않는 것은 일부러다 — 호칭 어휘는 작품을 넘어 재사용되는 쪽이 쓸모 있고
+     * (원칙 05), 좁히면 새 작품의 첫 관계에서 추천이 늘 비어 있다.
+     */
+    @Query("""
+        SELECT labelFrom1 AS labelA, labelFrom2 AS labelB, COUNT(*) AS useCount
+        FROM character_relationships
+        WHERE (labelFrom1 IS NOT NULL AND labelFrom1 != '')
+           OR (labelFrom2 IS NOT NULL AND labelFrom2 != '')
+        GROUP BY labelFrom1, labelFrom2
+        ORDER BY useCount DESC, labelA ASC, labelB ASC
+    """)
+    suspend fun getLabelPairsInUse(): List<RelationshipLabelPairRow>
 
     /** 안정 식별자 조회 — 엑셀 왕복에서 '관계 유형'이 편집돼도 같은 관계로 인식하기 위한 기준 */
     @Query("SELECT * FROM character_relationships WHERE code = :code LIMIT 1")

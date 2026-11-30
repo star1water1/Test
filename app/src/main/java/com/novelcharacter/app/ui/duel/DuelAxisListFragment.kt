@@ -890,13 +890,40 @@ class DuelAxisListFragment : Fragment() {
             .map { it.label }
     }
 
+    /**
+     * 축 삭제의 사전 고지(R-4) — **판 수만으로는 모자랐다.**
+     *
+     * 이 축으로 등급을 산정하던 필드는 축이 사라지면 산정이 멈춘다. 필드와 써 넣은 값은 남지만,
+     * 그 사실을 말하지 않으면 사용자는 필드를 하나씩 열어야 안다(원칙 04). 이름은 셋까지 적고
+     * 나머지는 수로 접는다 — 전부 늘어놓으면 정작 처분이 묻히는 자리다.
+     */
+    private fun gradeFieldNotice(names: List<String>): String {
+        if (names.isEmpty()) return ""
+        val shown = names.take(GRADE_FIELD_NAMES_SHOWN).joinToString(", ")
+        val label =
+            if (names.size > GRADE_FIELD_NAMES_SHOWN) {
+                getString(
+                    R.string.duel_axis_delete_grade_fields_more,
+                    shown,
+                    names.size - GRADE_FIELD_NAMES_SHOWN
+                )
+            } else {
+                shown
+            }
+        return getString(R.string.duel_axis_delete_grade_fields, names.size, label)
+    }
+
     private fun confirmDelete(axis: DuelAxis) {
         viewLifecycleOwner.lifecycleScope.launch {
             val matches = viewModel.matchCount(axis.id)
+            val gradeFields = viewModel.gradeFieldsBoundTo(axis)
             if (!isAdded) return@launch
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.duel_axis_delete_title)
-                .setMessage(getString(R.string.duel_axis_delete_message, axis.name, matches))
+                .setMessage(
+                    getString(R.string.duel_axis_delete_message, axis.name, matches) +
+                        gradeFieldNotice(gradeFields)
+                )
                 .setPositiveButton(R.string.yes) { _, _ ->
                     viewLifecycleOwner.lifecycleScope.launch {
                         viewModel.deleteAxis(axis)
@@ -918,5 +945,10 @@ class DuelAxisListFragment : Fragment() {
             adapter.itemTouchHelper = null
         }
         _binding = null
+    }
+
+    private companion object {
+        /** 확인창에 이름으로 적는 등급 필드 수 — 그 뒤는 수로 접는다. */
+        const val GRADE_FIELD_NAMES_SHOWN = 3
     }
 }

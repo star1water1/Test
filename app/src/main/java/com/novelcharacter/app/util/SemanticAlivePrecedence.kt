@@ -70,10 +70,21 @@ object SemanticAlivePrecedence {
         /** 종전 그대로 — 이력을 적고 생존여부 필드값도 파생시킨다. 생존여부가 안 실려 온 저장이다 */
         APPLY,
 
-        /** `__death` 이력만 적는다 — 생존여부 필드값과 `__alive`는 `ALIVE` 갈래의 몫이다('사망'·'불명') */
+        /**
+         * `__death` 이력만 적는다 — 생존여부 필드값과 `__alive`는 `ALIVE` 갈래의 몫이다.
+         *
+         * '사망'·'불명'이 이 몫이고, **'생존' + 연동 켬도 여기 온다**
+         * ([DeathWhileAliveLink] — 지우는 대신 넘긴다). 둘의 차이는 `ALIVE` 갈래가
+         * 자동 등록 표식을 적는가뿐이다.
+         */
         HISTORY_ONLY,
 
-        /** 아무것도 하지 않는다 — '생존'을 골랐으므로 `ALIVE` 갈래가 사망연도와 `__death`를 지운다 */
+        /**
+         * 아무것도 하지 않는다 — '생존'을 골랐고 **사망 이력 연동이 꺼져 있다.**
+         *
+         * 종전에는 '생존'이면 언제나 여기였고, `ALIVE` 갈래가 사망연도 필드값까지 지웠다.
+         * 지금은 값을 지우지 않으므로 이 갈래의 뜻은 *"이력을 만들지 않는다"*뿐이다.
+         */
         SKIP
     }
 
@@ -83,10 +94,18 @@ object SemanticAlivePrecedence {
      * @param fields 이 세계관의 필드 정의
      * @param values 지금 저장되는 값. **빈 값은 고르지 않은 것으로 본다** — 저장 규약이
      *   빈 값을 값 없음으로 읽으므로 여기서도 같게 읽는다(자리마다 갈리지 않게).
+     * @param deathWhileAliveEnabled **'생존'을 골랐을 때 사망연도를 이력으로 넘기는가**
+     *   ([DeathWhileAliveLink.enabled]가 정한다 — 필드 설정 + 캐릭터별 토글). 켜져 있으면
+     *   '생존'도 [DeathDerivation.HISTORY_ONLY]다. 끄면 종전처럼 [DeathDerivation.SKIP]이고,
+     *   그때도 **필드값은 지우지 않는다**(사용자 확정 2026.11.29).
+     *
+     *   이 인자가 여기 오는 것이 요점이다 — 판정을 루프 안에서 다시 하면 *"같은 저장에
+     *   생존여부가 함께 실려 왔는가"*를 모르는 자리로 되돌아간다(위 「처방」).
      */
     fun deathDerivation(
         fields: List<FieldDefinition>,
-        values: List<CharacterFieldValue>
+        values: List<CharacterFieldValue>,
+        deathWhileAliveEnabled: Boolean = false
     ): DeathDerivation {
         val aliveField = fields.firstOrNull {
             SemanticRole.fromConfig(it.config) == SemanticRole.ALIVE
@@ -106,8 +125,51 @@ object SemanticAlivePrecedence {
         // 그래서 이 자리에 try/catch를 한 벌 더 두지 않는다(닿지 않는 갈래는 시험도 못 잰다).
         val aliveValue = JSONObject(aliveField.config).stringOr("aliveValue", "")
 
-        // '생존'은 사망연도 자체를 지우는 선택이다 — 파생이 그것을 되살리면 안 된다.
-        return if (aliveValue.isNotEmpty() && chosen == aliveValue) DeathDerivation.SKIP
-        else DeathDerivation.HISTORY_ONLY
+        // '생존'을 골랐다 — 사망연도를 **이력으로 넘기는가**가 여기서 갈린다.
+        // 연동 켬이면 `__death`를 적고(표준연도에는 살아 있고 그 뒤에 죽는 인물),
+        // 끔이면 이력을 만들지 않는다. 어느 쪽이든 **필드값은 남는다.**
+        //
+        // 판정은 [aliveMarker]가 든다 — `__alive` 행에 적히는 표식과 **같은 술어**다.
+        // 종전에는 이 자리가 `chosen == aliveValue`를 따로 적어, `aliveValue`와 `deadValue`를
+        // 같게 설정한 파일에서 **표식은 '사망'인데 이 판정만 '생존'**이었다(그쪽은 사망이
+        // 이긴다 — [aliveMarker]의 KDoc). 그 갈림은 자동 등록 표식을 **사용자가 고른 사망**에
+        // 붙이고, 나중에 연동을 끌 때 그 이력을 거둬 간다.
+        val deadValue = JSONObject(aliveField.config).stringOr("deadValue", "")
+        val chosenAlive =
+            aliveMarker(chosen, aliveValue, deadValue) == CharacterStateChange.ALIVE_MARKER_ALIVE
+        return when {
+            chosenAlive && deathWhileAliveEnabled -> DeathDerivation.HISTORY_ONLY
+            chosenAlive -> DeathDerivation.SKIP
+            else -> DeathDerivation.HISTORY_ONLY
+        }
+    }
+
+    /**
+     * 이 저장이 **'생존'을 명시로 실어 왔는가.**
+     *
+     * [deathDerivation]만으로는 분간이 안 된다 — 연동이 켜져 있으면 '생존'도 '사망'·'불명'과
+     * 같은 [DeathDerivation.HISTORY_ONLY]이기 때문이다. 그런데 **자동 등록 표식은 '생존'에만
+     * 붙는다**(사용자가 사망을 고른 이력은 사용자의 것이다 — [DeathWhileAliveLink]). 그 하나를
+     * 가르는 술어다.
+     *
+     * 값 읽기는 [deathDerivation]과 **같은 규칙**을 쓴다(빈 값은 고르지 않은 것).
+     */
+    fun chosenAlive(
+        fields: List<FieldDefinition>,
+        values: List<CharacterFieldValue>
+    ): Boolean {
+        val aliveField = fields.firstOrNull {
+            SemanticRole.fromConfig(it.config) == SemanticRole.ALIVE
+        } ?: return false
+        val chosen = values
+            .firstOrNull { it.fieldDefinitionId == aliveField.id }
+            ?.value?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return false
+        val config = JSONObject(aliveField.config)
+        // [deathDerivation]과 **같은 술어**다 — 표식이 그 판정의 단일 소스다.
+        return aliveMarker(
+            chosen, config.stringOr("aliveValue", ""), config.stringOr("deadValue", "")
+        ) == CharacterStateChange.ALIVE_MARKER_ALIVE
     }
 }

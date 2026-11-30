@@ -139,6 +139,19 @@ class ExcelImporter(context: Context) {
     private var importLauncher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
     private var currentActivityRef: java.lang.ref.WeakReference<Activity>? = null
 
+    /**
+     * 행별 토글 창이 **답을 기다리는 중**이면 그 기다림을 끝낼 문 — 화면이 사라질 때 쓴다.
+     *
+     * 형제 창 셋(옵션·미리보기·동명이인)에는 이것이 필요 없다. 그쪽은 취소 가능한 스코프에서
+     * 기다리므로 [onScreenGone]의 `supervisorJob.cancel()`이 기다림을 풀어 준다.
+     *
+     * **이 창은 커밋 뒤, `NonCancellable` 안에서 선다**(근거는 [applyDeathWhileAliveChoices]).
+     * 그래서 스코프 취소가 닿지 않고, 액티비티가 파괴될 때 `AlertDialog`의 취소 리스너도
+     * 불리지 않는다 — 그대로 두면 **커밋이 끝난 가져오기가 영영 멈춘 채** 결과 창도,
+     * 못 물었다는 고지도, 워크북 닫기도, [ActiveTransfers] 퇴장도 못 한다.
+     */
+    private var pendingDeathLinkAsk: ((Set<Long>?) -> Unit)? = null
+
     fun registerLauncher(fragment: Fragment) {
         currentActivityRef = java.lang.ref.WeakReference(fragment.activity)
         try {
@@ -185,6 +198,10 @@ class ExcelImporter(context: Context) {
     @Synchronized
     fun onScreenGone(screenReturns: Boolean = false) {
         reportAbort(screenReturns)
+        // **기다리는 창을 먼저 풀어 준다** — 취소가 닿지 않는 자리라(위 KDoc), 여기서
+        // 풀지 않으면 커밋이 끝난 회차가 멈춘 채 남는다. 답이 없으므로 '못 물었다'로 끝낸다.
+        pendingDeathLinkAsk?.invoke(null)
+        pendingDeathLinkAsk = null
         supervisorJob.cancel()
         importLauncher = null
         currentActivityRef = null
@@ -1608,6 +1625,10 @@ class ExcelImporter(context: Context) {
                 // 여기까지 왔으면 트랜잭션이 커밋됐다 — 되살린 이미지는 이제 가리킬 행이 있다.
                 restoredImagePaths = emptyList()
 
+                // **결과 창보다 먼저 묻는다** — 요약이 처분을 말할 수 있어야 한다(요청 ⑤).
+                // 커밋 뒤이므로 이 시점에 값은 이미 보존되어 있고 이력도 서 있다.
+                applyDeathWhileAliveChoices(result)
+
                 val message = buildResultMessage(result)
                 withContext(Dispatchers.Main) {
                     stageProgress?.dismiss()
@@ -2179,6 +2200,170 @@ class ExcelImporter(context: Context) {
                     .setOnCancelListener {
                         cont.resume(null, null)
                     }
+                    .show()
+            }
+        }
+    }
+
+    // ── 생존인데 사망연도가 적힌 행의 행별 토글 (요청 ⑤ · 2026.11.29) ──
+
+    /**
+     * **생존인데 사망연도가 적힌** 캐릭터의 처분을 묻고 적용한다.
+     *
+     * 기본은 **전체 선택**(= 사망 이력으로 등록)이고, 해제한 캐릭터만 연동을 끄고 자동
+     * 등록분을 거둔다. 묻는 자리가 커밋 **뒤**인 근거는
+     * [ExcelImportService.collectDeathWhileAlive]의 KDoc에 있다.
+     *
+     * **못 물었을 때의 처분은 형제 창 셋과 다르다**(사용자 확정 Q3) — 그쪽은 아직 아무것도
+     * 반영하지 않은 자리라 멈추는 것이 맞지만, 여기는 이미 커밋됐고 **등록해 둔 상태가 아무
+     * 값도 잃지 않는 쪽**이다. 그래서 그대로 두고 건수와 바로잡을 경로를 고지한다
+     * (결과 상세·보관함이 그 줄을 싣는다).
+     */
+    private suspend fun applyDeathWhileAliveChoices(result: ImportResult) {
+        val rows = result.deathWhileAlive.toList()
+        if (rows.isEmpty()) return
+        val keep = showDeathWhileAliveDialog(rows)
+        if (keep == null) {
+            result.warnings.add(
+                appContext.getString(
+                    com.novelcharacter.app.R.string.death_while_alive_import_unanswered, rows.size
+                )
+            )
+            return
+        }
+        val optOut = rows.map { it.characterId }.filter { it !in keep }
+        if (optOut.isNotEmpty()) {
+            runCatching { importService.applyDeathWhileAliveOptOut(optOut) }
+                .onFailure { android.util.Log.w("ExcelImporter", "Death link opt-out failed", it) }
+        }
+        result.warnings.add(
+            appContext.getString(
+                com.novelcharacter.app.R.string.death_while_alive_import_applied,
+                keep.size, optOut.size
+            )
+        )
+    }
+
+    /**
+     * @return 사망 이력으로 **등록해 둘** 캐릭터 id. `null`이면 **묻지 못했다**(화면 없음·취소) —
+     *   부르는 쪽이 고지로 가른다(위 KDoc. 형제 창들의 [reportAskUnanswered]와 처분이 다르다).
+     */
+    private suspend fun showDeathWhileAliveDialog(
+        rows: List<com.novelcharacter.app.excel.DeathWhileAliveRow>
+    ): Set<Long>? {
+        val activity = currentActivityRef?.get()
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return null
+
+        return withContext(Dispatchers.Main) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                val act = currentActivityRef?.get()
+                if (act == null || act.isFinishing || act.isDestroyed) {
+                    // 위에서 살아 있었는데 메인으로 건너오는 사이 사라졌다 — 형제 창들과 같은 처분.
+                    cont.resume(null, null)
+                    return@suspendCancellableCoroutine
+                }
+                val dp = act.resources.displayMetrics.density
+                val dp8 = (8 * dp).toInt()
+                val dp16 = (16 * dp).toInt()
+
+                // 행이 캐릭터 수만큼 쌓인다 — 상한 없이는 뒤쪽 행과 버튼이 잘린다(B-91).
+                val scrollView = cappedScrollView(act).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                val container = LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp16, dp8, dp16, dp8)
+                }
+                scrollView.addView(container)
+
+                container.addView(TextView(act).apply {
+                    text = appContext.getString(
+                        com.novelcharacter.app.R.string.death_while_alive_import_message
+                    )
+                    textSize = 13f
+                    setPadding(0, 0, 0, dp8)
+                })
+
+                // **재개는 한 번만, 모든 경로에서.** 버튼·취소·닫힘·화면 파괴가 모두 이 문을
+                // 지난다 — 닫힘 리스너는 버튼 처리 뒤에도 불리므로 멱등이어야 한다.
+                val answered = java.util.concurrent.atomic.AtomicBoolean(false)
+                fun finish(answer: Set<Long>?) {
+                    if (!answered.compareAndSet(false, true)) return
+                    pendingDeathLinkAsk = null
+                    cont.resume(answer, null)
+                }
+                pendingDeathLinkAsk = { finish(null) }
+
+                val boxes = mutableMapOf<Long, CheckBox>()
+                // 전체 선택 — 행이 많을 때 한 번에 되돌릴 자리가 없으면 해제가 편도가 된다(원칙 04).
+                val selectAll = CheckBox(act).apply {
+                    text = appContext.getString(
+                        com.novelcharacter.app.R.string.death_while_alive_import_select_all
+                    )
+                    isChecked = true
+                    minHeight = (48 * dp).toInt()
+                }
+                container.addView(selectAll)
+
+                for (row in rows) {
+                    val label = buildString {
+                        append(
+                            if (row.novelTitle.isBlank()) {
+                                appContext.getString(
+                                    com.novelcharacter.app.R.string.death_while_alive_import_row,
+                                    row.characterName, row.deathYear
+                                )
+                            } else {
+                                appContext.getString(
+                                    com.novelcharacter.app.R.string.death_while_alive_import_row_novel,
+                                    row.characterName, row.novelTitle, row.deathYear
+                                )
+                            }
+                        )
+                        // 표준연도 기준으로 이미 죽어 있는 행은 그 사실을 꼬리에 적는다 —
+                        // 같은 조합이지만 뜻이 다르다(그쪽은 정합성 카드가 뒤따른다).
+                        if (row.pastDeath && row.standardYear != null) {
+                            append('\n')
+                            append(
+                                appContext.getString(
+                                    com.novelcharacter.app.R.string.death_while_alive_import_row_past,
+                                    row.standardYear
+                                )
+                            )
+                        }
+                    }
+                    val box = CheckBox(act).apply {
+                        text = label
+                        isChecked = true
+                        minHeight = (48 * dp).toInt()
+                    }
+                    boxes[row.characterId] = box
+                    container.addView(box)
+                }
+
+                selectAll.setOnCheckedChangeListener { _, checked ->
+                    boxes.values.forEach { it.isChecked = checked }
+                }
+
+                MaterialAlertDialogBuilder(act)
+                    .setTitle(
+                        appContext.getString(
+                            com.novelcharacter.app.R.string.death_while_alive_import_title, rows.size
+                        )
+                    )
+                    .setView(scrollView)
+                    .setPositiveButton(com.novelcharacter.app.R.string.import_conflict_confirm) { _, _ ->
+                        finish(boxes.filterValues { it.isChecked }.keys.toSet())
+                    }
+                    .setNegativeButton(com.novelcharacter.app.R.string.duplicate_action_cancel) { _, _ ->
+                        finish(null)
+                    }
+                    .setOnCancelListener { finish(null) }
+                    // 뒤로·바깥 터치·명시적 닫기까지 **같은 문**을 지난다(위 `finish`).
+                    .setOnDismissListener { finish(null) }
                     .show()
             }
         }

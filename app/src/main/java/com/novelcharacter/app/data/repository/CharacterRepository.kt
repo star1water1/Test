@@ -451,6 +451,10 @@ class CharacterRepository(
     suspend fun getRelationshipById(id: Long): CharacterRelationship? =
         characterRelationshipDao.getById(id)
 
+    /** 쓰고 있는 호칭 짝 — 관계 등록 창의 추천 재료(그쪽 DAO의 KDoc이 차례와 비용을 든다). */
+    suspend fun getRelationshipLabelPairsInUse(): List<RelationshipLabelPairRow> =
+        characterRelationshipDao.getLabelPairsInUse()
+
     suspend fun getAllRelationships(): List<CharacterRelationship> =
         characterRelationshipDao.getAllRelationships()
 

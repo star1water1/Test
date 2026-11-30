@@ -27,6 +27,7 @@ import com.novelcharacter.app.backup.BackupStatusStore
 import com.novelcharacter.app.notification.BirthdayWorker
 import com.novelcharacter.app.data.maintenance.LegacyValueFormats
 import com.novelcharacter.app.util.AppLogger
+import com.novelcharacter.app.util.DeathAgeDefaultField
 import com.novelcharacter.app.util.ThemeHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -165,6 +166,54 @@ class NovelCharacterApp : Application() {
         seedFieldValueLibraryIfNeeded()
         // 캐릭터 자동 링크 최초 정리 (1회)
         seedCharacterAutoLinkIfNeeded()
+        // 사망 기준 나이 기본 필드 심기 (1회)
+        seedDeathAgeDefaultFieldIfNeeded()
+    }
+
+    /**
+     * **사망 기준 나이 기본 필드 심기** (1회, 2026.11.29 — 사용자 요청).
+     *
+     * 내장 프리셋에만 넣으면 *새로 만드는* 세계관에만 생긴다. 사용자 확정(Q3)은 **이미 쓰고
+     * 있는 세계관에도 생기는 것**이므로, 전역 기본 필드(B-119)의 템플릿으로 세워 전 세계관과
+     * 전역 구역에 심는다 — 그 경로가 이미 심기·연결·되돌리기의 계약을 들고 있다.
+     *
+     * **아무것도 덮지 않는다.** `DefaultFieldPlan.planPlant`는 그 구역에 같은 key가 이미 있으면
+     * 새로 심지 않고 **연결만** 한다([DefaultFieldPlan.Placement.LINK]), 그래서 사용자가 손으로
+     * 만들어 둔 `death_age` 필드도 값을 잃지 않는다. 같은 자리의 템플릿이 이미 있으면
+     * (사용자가 직접 승격해 둔 경우) 아무것도 만들지 않고 플래그만 세운다 — 그 사용자의
+     * 이름·타입·설명을 우리 것으로 바꾸지 않는다(자율성).
+     *
+     * 성공해야만 플래그를 세운다 — 중단되면 다음 실행이 다시 돈다(심기는 멱등이다).
+     * **말없이 심지 않는다**: 몇 곳에 심고 몇 곳을 이었는지 로그에 남긴다(개발 의도 2번).
+     */
+    private fun seedDeathAgeDefaultFieldIfNeeded() {
+        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+        if (prefs.getBoolean("death_age_default_field_seeded", false)) return
+
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val existing = defaultFieldTemplateRepository.getBySlot(
+                    com.novelcharacter.app.data.model.FieldDefinition.ENTITY_CHARACTER,
+                    DeathAgeDefaultField.KEY
+                )
+                if (existing == null) {
+                    val result = defaultFieldTemplateRepository
+                        .createAndPlant(DeathAgeDefaultField.template())
+                    AppLogger.warn(
+                        "DeathAgeSeed",
+                        "'사망 기준 나이' 기본 필드를 세계관 ${result.planted}곳에 심고 " +
+                            "같은 이름의 기존 필드 ${result.linked}곳에 이었습니다 " +
+                            "— 적어 둔 값은 그대로이고, 필드 관리에서 이름·타입을 고칠 수 있습니다"
+                    )
+                }
+                prefs.edit().putBoolean("death_age_default_field_seeded", true).apply()
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "NovelCharacterApp",
+                    "Death-age default field seed failed — will retry on next launch", e
+                )
+            }
+        }
     }
 
     /**

@@ -28,4 +28,20 @@ object StateChangeFieldNames {
 
     /** `CharacterStateChange.KEY_*`가 모두 이 머리로 시작한다(그쪽은 Room 엔티티라 여기서 잇지 않는다). */
     private const val SPECIAL_PREFIX = "__"
+
+    /**
+     * **사용자에게 보이지 않는 내부 연동 플래그** 키 — 상태변화 목록·집계에서 뺀다.
+     *
+     * 이 둘은 캐릭터의 *이력*이 아니라 **설정**이다(연동 켬/끔, 자동 등록 표식). 상태변화 표에
+     * 사는 것은 저장 자리를 공유하기 때문이고, 그래서 목록에 섞이면 사용자에게 번역도 안 되는
+     * 행(`__std_year_link → auto`)으로 보인다. `CharacterStateChangeDao.countByCharacterIds`가
+     * 집계에서 같은 둘을 빼는 것과 **같은 근거**이고, 그 둘이 갈리지 않게 여기 하나로 둔다.
+     *
+     * (`__std_year_link`는 이 판 이전부터 목록에 새어 나오고 있었다 — `__death_link`를 더하면서
+     * 같은 자리를 함께 막는다.)
+     */
+    val INTERNAL_FLAG_KEYS: Set<String> = setOf(StandardYearLink.KEY, DeathWhileAliveLink.KEY)
+
+    /** [INTERNAL_FLAG_KEYS]에 드는가 — 읽는 쪽이 집합을 직접 뒤지지 않게 둔다. */
+    fun isInternalFlag(fieldKey: String): Boolean = fieldKey in INTERNAL_FLAG_KEYS
 }

@@ -203,6 +203,90 @@ class ConsistencyProvider : InsightProvider {
             )
         }
 
+        // 적어 둔 사망 기준 나이 ↔ 출생·사망연도. 셋 중 어느 것이 오타인지 알 수 없어
+        // 형제(사망<출생)와 같이 **열기 전용**이다 — 자동으로 맞추면 사용자가 적은 쪽을
+        // 우리가 고르는 것이 된다(저장 경로도 같은 이유로 둘 다 적힌 값을 파생시키지 않는다).
+        val deathAges = ctx.consistency.deathAgeMismatches
+        if (deathAges.isNotEmpty()) {
+            val first = deathAges.first()
+            val detail = if (deathAges.size == 1) {
+                res.getString(
+                    R.string.assistant_death_age_detail_one,
+                    first.characterName, first.recordedAge,
+                    first.birthYear, first.deathYear, first.expectedAge
+                )
+            } else {
+                res.getString(R.string.assistant_death_age_detail_many, first.characterName, deathAges.size - 1)
+            }
+            val affected = deathAges.sortedBy { it.characterName }.map {
+                AffectedRow(
+                    characterId = it.characterId,
+                    name = it.characterName,
+                    subtitle = res.getString(
+                        R.string.assistant_affected_death_age_subtitle,
+                        it.recordedAge, it.expectedAge, it.birthYear, it.deathYear
+                    ),
+                    imagePath = rowImage(charById[it.characterId], ctx.imageSeed),
+                    updatedAt = charById[it.characterId]?.updatedAt
+                )
+            }
+            out.add(
+                aggregateCard(
+                    res, "consistency_death_age", category, InsightSeverity.CONSISTENCY,
+                    res.getString(R.string.assistant_death_age_title, deathAges.size), detail, affected,
+                    singlePrimary = InsightAction.Navigate(
+                        R.id.characterDetailFragment, first.characterId,
+                        res.getString(R.string.assistant_action_check)
+                    ),
+                    resurfaceValue = affectedSignature(affected), resurfaceExact = true
+                )
+            )
+        }
+
+        // '생존'인데 사망연도가 표준연도 이전이다 — 그 사망연도는 판정에 쓰이지 않으므로
+        // (`AliveAtYear`가 `__alive`를 따른다) **조용히 무시되는 값**이 된다. 생존여부가
+        // 틀렸는지 연도가 틀렸는지 알 수 없어 형제들과 같이 **열기 전용**이다.
+        // 연동을 끈 캐릭터는 검사 자체에서 빠진다(`ConsistencyChecker`).
+        val pastDeaths = ctx.consistency.aliveWithPastDeathYear
+        if (pastDeaths.isNotEmpty()) {
+            val first = pastDeaths.first()
+            val detail = if (pastDeaths.size == 1) {
+                res.getString(
+                    R.string.assistant_alive_past_death_detail_one,
+                    first.characterName, first.deathYear, first.standardYear
+                )
+            } else {
+                res.getString(
+                    R.string.assistant_alive_past_death_detail_many,
+                    first.characterName, pastDeaths.size - 1
+                )
+            }
+            val affected = pastDeaths.sortedBy { it.characterName }.map {
+                AffectedRow(
+                    characterId = it.characterId,
+                    name = it.characterName,
+                    subtitle = res.getString(
+                        R.string.assistant_affected_alive_past_death_subtitle,
+                        it.deathYear, it.standardYear
+                    ),
+                    imagePath = rowImage(charById[it.characterId], ctx.imageSeed),
+                    updatedAt = charById[it.characterId]?.updatedAt
+                )
+            }
+            out.add(
+                aggregateCard(
+                    res, "consistency_alive_past_death", category, InsightSeverity.CONSISTENCY,
+                    res.getString(R.string.assistant_alive_past_death_title, pastDeaths.size),
+                    detail, affected,
+                    singlePrimary = InsightAction.Navigate(
+                        R.id.characterDetailFragment, first.characterId,
+                        res.getString(R.string.assistant_action_check)
+                    ),
+                    resurfaceValue = affectedSignature(affected), resurfaceExact = true
+                )
+            )
+        }
+
         return out
     }
 }

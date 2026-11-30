@@ -658,6 +658,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
                     }
                 }
                 override fun requestedNameBankEntryId() = pendingNameBankEntryId
+                override fun deathWhileAliveLinked() = formBuilder.deathWhileAliveLinked
                 override fun onNameBankLinkApplied() {
                     // 한 저장이 한 번만 쓴다 — 남겨 두면 다음 저장이 옛 선택을 다시 걸려 든다.
                     pendingNameBankEntryId = null

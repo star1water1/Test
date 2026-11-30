@@ -28,6 +28,22 @@ object UnassignedFilter {
     fun matchesNovel(charNovelId: Long?, selected: Set<Long>): Boolean =
         charNovelId in selected || (NO_NOVEL_ID in selected && charNovelId == null)
 
+    /**
+     * **범위 술어 — 세계관과 작품을 함께 본다**(보충 탭).
+     *
+     * 한 화면이 같은 범위를 두 집합에 적용하는 자리가 있다(감사 목록과 뽑기 풀 · 완료율의
+     * 분자와 분모). 술어를 두 벌로 두면 **한쪽만 고치게 된다** — 실제로 '작품 미배정'
+     * sentinel이 풀 쪽에서 빠져 분모가 0이 되는 결함이 그렇게 났다(PR #465 리뷰).
+     *
+     * @param universeNovelIds 그 세계관에 속한 작품 id. **null이면 세계관 필터가 없다**
+     *   (빈 집합은 "그 세계관에 작품이 없다"로, 아무도 통과하지 못하는 것이 맞다).
+     * @param selectedNovelId 고른 작품 id, [NO_NOVEL_ID]면 미배정만. null이면 작품 필터 없음.
+     */
+    fun inScope(charNovelId: Long?, universeNovelIds: Set<Long>?, selectedNovelId: Long?): Boolean {
+        if (universeNovelIds != null && charNovelId !in universeNovelIds) return false
+        return selectedNovelId == null || matchesNovel(charNovelId, setOf(selectedNovelId))
+    }
+
     /** 세력 필터 매칭: 활성 소속 중 선택 세력 or (sentinel 포함 시) 소속 없음 */
     fun matchesFaction(factionIds: Collection<Long>?, selected: Set<Long>): Boolean =
         (factionIds?.any { it in selected } == true) ||

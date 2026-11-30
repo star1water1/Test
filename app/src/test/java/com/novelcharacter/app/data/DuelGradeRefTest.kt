@@ -1,6 +1,7 @@
 package com.novelcharacter.app.data
 
 import com.novelcharacter.app.data.model.DuelGradeRef
+import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.excel.EXCEL_CELL_TEXT_LIMIT
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -231,5 +232,55 @@ class DuelGradeRefTest {
         val config = DuelGradeRef.write("{}", DuelGradeRef.Spec("axOther", cuts))
         val moved = DuelGradeRef.remapCodes(config, mapOf("ax1" to "ax9"), emptyMap())
         assertEquals("axOther", DuelGradeRef.fromConfig(moved)!!.axisCode)
+    }
+
+    // ── 축에 매인 필드 (축 삭제의 사전 고지) ──
+
+    private fun gradeField(name: String, axisCode: String?, extra: String = ""): FieldDefinition {
+        val config = when {
+            axisCode == null -> "{$extra}".replace("{,", "{")
+            else -> """{"duelGrade":{"axisCode":"$axisCode"}$extra}"""
+        }
+        return FieldDefinition(universeId = 1L, key = name, name = name, type = "GRADE", config = config)
+    }
+
+    @Test fun boundFieldNamesPicksOnlyTheGivenAxis() {
+        val fields = listOf(
+            gradeField("전투력", "AX-1"),
+            gradeField("미모", "AX-2"),
+            gradeField("담력", "AX-1"),
+            gradeField("출신", null)
+        )
+        // 받은 순서 그대로 — 호출부가 displayOrder로 읽어 온다.
+        assertEquals(listOf("전투력", "담력"), DuelGradeRef.boundFieldNames("AX-1", fields))
+        assertEquals(listOf("미모"), DuelGradeRef.boundFieldNames("AX-2", fields))
+        assertEquals(emptyList<String>(), DuelGradeRef.boundFieldNames("AX-3", fields))
+    }
+
+    @Test fun boundFieldNamesIgnoresHalfLivingAndBrokenConfigs() {
+        val fields = listOf(
+            // 축 code 없는 약속은 통째로 없는 것으로 읽는다(위 1번 계약).
+            FieldDefinition(universeId = 1L, key = "a", name = "컷만", type = "GRADE",
+                config = """{"duelGrade":{"cuts":[{"label":"S","topPercent":5.0}]}}"""),
+            FieldDefinition(universeId = 1L, key = "b", name = "빈축", type = "GRADE",
+                config = """{"duelGrade":{"axisCode":""}}"""),
+            FieldDefinition(universeId = 1L, key = "c", name = "깨진JSON", type = "GRADE",
+                config = """{"duelGrade":{"axisCode":"AX-1"""),
+            FieldDefinition(universeId = 1L, key = "d", name = "정상", type = "GRADE",
+                config = """{"duelGrade":{"axisCode":"AX-1"}}""")
+        )
+        assertEquals(listOf("정상"), DuelGradeRef.boundFieldNames("AX-1", fields))
+        // 빈 축 code로는 아무도 걸리지 않는다 — 빈 값끼리 맞아떨어지면 무관한 필드가 전부 뜬다.
+        assertEquals(emptyList<String>(), DuelGradeRef.boundFieldNames("", fields))
+    }
+
+    @Test fun boundFieldNamesSeesGlobalFieldsToo() {
+        // 전역 필드(universeId = null)도 config에 축을 담을 수 있고, 축 code는 전역 유니크다.
+        val fields = listOf(
+            FieldDefinition(universeId = null, key = "g", name = "전역등급", type = "GRADE",
+                config = """{"duelGrade":{"axisCode":"AX-9"}}"""),
+            gradeField("세계관등급", "AX-9")
+        )
+        assertEquals(listOf("전역등급", "세계관등급"), DuelGradeRef.boundFieldNames("AX-9", fields))
     }
 }

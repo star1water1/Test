@@ -227,6 +227,11 @@ object PresetTemplates {
             FieldDefinition(universeId = 0, key = "weight", name = "체중", type = FieldType.TEXT.name, config = """{"semanticRole":"weight"}""", groupName = "기본 정보"),
             FieldDefinition(universeId = 0, key = "body_type", name = "체형", type = FieldType.BODY_SIZE.name, config = """{"separator":"-","inputReplace":{" ":"-"},"semanticRole":"body_size","structuredInput":{"enabled":true,"separator":"-","parts":[{"label":"B","suffix":"cm","inputType":"number"},{"label":"W","suffix":"cm","inputType":"number"},{"label":"H","suffix":"cm","inputType":"number"}]}}""", groupName = "기본 정보"),
             FieldDefinition(universeId = 0, key = "alive", name = "생존 여부", type = FieldType.SELECT.name, config = """{"options":["생존","사망","불명"],"semanticRole":"alive","aliveValue":"생존","deadValue":"사망"}""", groupName = "기본 정보"),
+            // 사망 기준 나이 — 죽은 시점의 나이. `age`는 표준연도 기준이라 죽은 뒤에도 함께
+            // 올라가므로 이 수를 담을 자리가 없었다. **선언은 [DeathAgeDefaultField]가 단일
+            // 소스다** — 같은 필드가 전역 기본 필드 템플릿으로도 심기므로(사용자 확정 Q3),
+            // 두 자리가 각자 적으면 같은 필드가 경로에 따라 다른 모양으로 생긴다.
+            DeathAgeDefaultField.presetField(),
             FieldDefinition(universeId = 0, key = "job_title", name = "직업/직위", type = FieldType.TEXT.name, groupName = "직업/소속"),
             FieldDefinition(universeId = 0, key = "affiliation", name = "소속", type = FieldType.TEXT.name, groupName = "직업/소속"),
             FieldDefinition(universeId = 0, key = "residence", name = "거주지", type = FieldType.TEXT.name, groupName = "직업/소속"),
@@ -262,6 +267,11 @@ object PresetTemplates {
             FieldDefinition(universeId = 0, key = "weight", name = "체중", type = FieldType.TEXT.name, config = """{"semanticRole":"weight"}""", groupName = "기본 정보"),
             FieldDefinition(universeId = 0, key = "body_size", name = "신체 사이즈", type = FieldType.BODY_SIZE.name, config = """{"separator":"-","inputReplace":{" ":"-"},"semanticRole":"body_size","structuredInput":{"enabled":true,"separator":"-","parts":[{"label":"B","suffix":"cm","inputType":"number"},{"label":"W","suffix":"cm","inputType":"number"},{"label":"H","suffix":"cm","inputType":"number"}]}}""", groupName = "기본 정보"),
             FieldDefinition(universeId = 0, key = "alive", name = "생존 여부", type = FieldType.SELECT.name, config = """{"options":["생존","사망","불명"],"semanticRole":"alive","aliveValue":"생존","deadValue":"사망"}""", groupName = "기본 정보"),
+            // 사망 기준 나이 — 죽은 시점의 나이. `age`는 표준연도 기준이라 죽은 뒤에도 함께
+            // 올라가므로 이 수를 담을 자리가 없었다. **선언은 [DeathAgeDefaultField]가 단일
+            // 소스다** — 같은 필드가 전역 기본 필드 템플릿으로도 심기므로(사용자 확정 Q3),
+            // 두 자리가 각자 적으면 같은 필드가 경로에 따라 다른 모양으로 생긴다.
+            DeathAgeDefaultField.presetField(),
             FieldDefinition(universeId = 0, key = "job_title", name = "직업/직위", type = FieldType.TEXT.name, groupName = "직업/소속"),
             FieldDefinition(universeId = 0, key = "affiliation", name = "소속", type = FieldType.TEXT.name, groupName = "직업/소속"),
             FieldDefinition(universeId = 0, key = "residence", name = "거주지", type = FieldType.TEXT.name, groupName = "직업/소속"),

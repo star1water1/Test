@@ -1497,6 +1497,13 @@ fun relationshipSpec(
         ColumnSpec("캐릭터1", required = true, width = 6000),
         ColumnSpec("캐릭터2", required = true, width = 6000),
         ColumnSpec("관계 유형", required = true, dropdownOptions = relationshipTypes, width = 5000),
+        // 양방향 관계 호칭 (2026.11.29 사용자 요청) — **말하는 쪽을 헤더에 담는다.**
+        // '캐릭터1 호칭'으로 두면 *"캐릭터1을 부르는 말"*로도 읽혀, 한 번 뒤집히면 왕복 양쪽이
+        // 서로의 호칭을 바꿔 쓴 채 남는다(그 어긋남은 아무 신호도 내지 않는다).
+        // **드롭다운을 달지 않는다**: 호칭은 자유 입력이 본질이고, 유효성 검사는 목록 밖 값에
+        // 경고 상자를 띄운다 — 새 호칭을 적을 때마다 상자가 뜨면 그것이 마찰이다(원칙 04).
+        ColumnSpec("캐릭터1이 부르는 호칭", width = 5000),
+        ColumnSpec("캐릭터2가 부르는 호칭", width = 5000),
         ColumnSpec("설명", width = 10000, wrap = true),
         ColumnSpec("강도", width = 3000),
         ColumnSpec("양방향", dropdownOptions = listOf("Y", "N"), width = 3000),

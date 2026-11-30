@@ -77,4 +77,38 @@ class UnassignedFilterTest {
         // Room autoGenerate 기본키는 양수다 — sentinel은 음수라 실제 세계관 id와 절대 안 겹친다.
         assertTrue(UnassignedFilter.UNASSIGNED_UNIVERSE_FILTER < 0L)
     }
+
+    // ── 범위 술어 (목록과 뽑기 풀이 같은 것을 본다 — PR #465 리뷰) ──
+
+    @Test fun inScopeWithoutFiltersAcceptsEveryone() {
+        assertTrue(UnassignedFilter.inScope(7L, null, null))
+        assertTrue(UnassignedFilter.inScope(null, null, null))
+    }
+
+    @Test fun inScopeKeepsTheUnassignedSentinelMeaningInBothSets() {
+        val unassigned = UnassignedFilter.NO_NOVEL_ID
+        // sentinel은 '작품 없는 캐릭터'를 고른다 — 그 값과 같은 novelId를 찾는 것이 아니다.
+        assertTrue(UnassignedFilter.inScope(null, null, unassigned))
+        assertFalse(UnassignedFilter.inScope(7L, null, unassigned))
+        // 실제 작품 선택은 종전대로다.
+        assertTrue(UnassignedFilter.inScope(7L, null, 7L))
+        assertFalse(UnassignedFilter.inScope(null, null, 7L))
+    }
+
+    @Test fun inScopeTreatsNullUniverseSetAsNoUniverseFilter() {
+        // null = 세계관 필터 없음. 빈 집합은 '그 세계관에 작품이 없다'라 아무도 통과하지 못한다.
+        assertTrue(UnassignedFilter.inScope(null, null, null))
+        assertFalse(UnassignedFilter.inScope(null, emptySet(), null))
+        assertFalse(UnassignedFilter.inScope(7L, emptySet(), null))
+        assertTrue(UnassignedFilter.inScope(7L, setOf(7L, 8L), null))
+        assertFalse(UnassignedFilter.inScope(9L, setOf(7L, 8L), null))
+    }
+
+    @Test fun inScopeRequiresBothAxes() {
+        // 세계관 범위 안의 작품이면서 고른 작품이어야 통과한다.
+        assertTrue(UnassignedFilter.inScope(7L, setOf(7L, 8L), 7L))
+        assertFalse(UnassignedFilter.inScope(8L, setOf(7L, 8L), 7L))
+        // 세계관을 고른 채 '미배정'을 고르면 통과하는 캐릭터가 없다 — 모순된 범위다.
+        assertFalse(UnassignedFilter.inScope(null, setOf(7L), UnassignedFilter.NO_NOVEL_ID))
+    }
 }
