@@ -315,7 +315,12 @@ class SupplementViewModel(application: Application) : AndroidViewModel(applicati
                         selectedUniverseId = null
                         prefs.edit().remove("universe_id").apply()
                     }
-                    if (selectedNovelId != null && novels.none { it.id == selectedNovelId }) {
+                    // **'작품 미배정' sentinel은 정리에서 보존한다** — 실제 작품이 아니므로
+                    // `novels`에 없는 것이 정상이고, 빼면 그 선택이 매번 '전체'로 풀린다.
+                    if (selectedNovelId != null &&
+                        selectedNovelId != com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID &&
+                        novels.none { it.id == selectedNovelId }
+                    ) {
                         selectedNovelId = null
                         prefs.edit().remove("novel_id").apply()
                     }
@@ -380,10 +385,12 @@ class SupplementViewModel(application: Application) : AndroidViewModel(applicati
             filtered = filtered.filter { it.character.novelId in novelIds }
         }
 
-        // 작품 필터
+        // 작품 필터 — sentinel('작품 미배정')의 뜻은 캐릭터 목록과 **같은 술어**가 정한다.
         val nId = selectedNovelId
         if (nId != null) {
-            filtered = filtered.filter { it.character.novelId == nId }
+            filtered = filtered.filter {
+                com.novelcharacter.app.util.UnassignedFilter.matchesNovel(it.character.novelId, setOf(nId))
+            }
         }
 
         // **완료율의 분자는 여기까지다** — 이슈 필터는 목록을 좁혀 보는 것이지 범위가 아니다.

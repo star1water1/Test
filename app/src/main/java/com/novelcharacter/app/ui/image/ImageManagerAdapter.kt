@@ -142,23 +142,34 @@ class ImageManagerAdapter(
             val ctx = binding.root.context
             binding.sizeText.text = StorageAnalyzer.formatBytes(item.sizeBytes)
 
-            when (item.status) {
-                ImageManagerViewModel.Status.ORPHAN -> {
+            // 배지가 적을 말은 **칩과 같은 규칙**으로 고른다(`ImageFilterHelper.badgeKind`) —
+            // '미배정' 칩이 뗀 것을 빼므로 카드도 뗀 것을 미배정이라 적지 않는다(B-107).
+            when (com.novelcharacter.app.util.ImageFilterHelper.badgeKind(
+                ImageManagerViewModel.filterKindOf(item.status), item.meta?.detachedAt
+            )) {
+                com.novelcharacter.app.util.ImageFilterHelper.BadgeKind.ORPHAN -> {
                     binding.statusBadge.visibility = View.VISIBLE
                     binding.statusBadge.setBackgroundColor(0xCC000000.toInt())
                     binding.statusBadge.text = ctx.getString(R.string.image_manager_status_orphan)
                 }
-                ImageManagerViewModel.Status.TRASH_HELD -> {
+                com.novelcharacter.app.util.ImageFilterHelper.BadgeKind.TRASH -> {
                     binding.statusBadge.visibility = View.VISIBLE
                     binding.statusBadge.setBackgroundColor(0xCC000000.toInt())
                     binding.statusBadge.text = ctx.getString(R.string.image_manager_status_trash)
                 }
-                ImageManagerViewModel.Status.UNASSIGNED -> {
+                com.novelcharacter.app.util.ImageFilterHelper.BadgeKind.UNASSIGNED -> {
                     binding.statusBadge.visibility = View.VISIBLE
                     binding.statusBadge.setBackgroundColor(0xCC2E7D32.toInt())  // 초록 계열 — 고아(회색)와 구분
                     binding.statusBadge.text = ctx.getString(R.string.image_manager_status_unassigned)
                 }
-                ImageManagerViewModel.Status.REFERENCED -> binding.statusBadge.visibility = View.GONE
+                com.novelcharacter.app.util.ImageFilterHelper.BadgeKind.DETACHED -> {
+                    binding.statusBadge.visibility = View.VISIBLE
+                    // 미배정(초록)과 가르되 고아·휴지통(검정)과도 갈라야 해 남은 축은 색조다.
+                    binding.statusBadge.setBackgroundColor(0xCC6A1B9A.toInt())
+                    binding.statusBadge.text = ctx.getString(R.string.image_manager_status_detached)
+                }
+                com.novelcharacter.app.util.ImageFilterHelper.BadgeKind.NONE ->
+                    binding.statusBadge.visibility = View.GONE
             }
 
             val linked = item.meta?.linkGroupId != null

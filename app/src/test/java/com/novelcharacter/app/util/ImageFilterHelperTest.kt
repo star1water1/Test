@@ -1,5 +1,6 @@
 package com.novelcharacter.app.util
 
+import com.novelcharacter.app.util.ImageFilterHelper.BadgeKind
 import com.novelcharacter.app.util.ImageFilterHelper.BaseFilter
 import com.novelcharacter.app.util.ImageFilterHelper.Criteria
 import com.novelcharacter.app.util.ImageFilterHelper.Facts
@@ -195,5 +196,20 @@ class ImageFilterHelperTest {
             Criteria(base = BaseFilter.DETACHED, tags = setOf("배경"))
         ) { it.facts }.map { it.name }
         assertEquals(listOf("t.jpg"), out)
+    }
+
+    // ── 배지가 칩과 같은 말을 하는가 (B-107) ──
+
+    @Test fun badgeCallsDetachedWhatTheUnassignedChipExcludes() {
+        // 뗀 적 없는 미배정은 그대로 '미배정'이다.
+        assertEquals(BadgeKind.UNASSIGNED, ImageFilterHelper.badgeKind(StatusKind.UNASSIGNED, null))
+        // 뗀 것은 '미배정'이라 적지 않는다 — 그 칩이 이것을 빼기 때문이다.
+        assertEquals(BadgeKind.DETACHED, ImageFilterHelper.badgeKind(StatusKind.UNASSIGNED, 1_700_000_000_000L))
+        // 나머지 상태는 뗀 시각에 좌우되지 않는다.
+        assertEquals(BadgeKind.ORPHAN, ImageFilterHelper.badgeKind(StatusKind.ORPHAN, 1L))
+        assertEquals(BadgeKind.TRASH, ImageFilterHelper.badgeKind(StatusKind.TRASH, 1L))
+        // 소유자가 남은 뗀 이미지는 종전대로 배지가 없다(설계 유지).
+        assertEquals(BadgeKind.NONE, ImageFilterHelper.badgeKind(StatusKind.REFERENCED, 1L))
+        assertEquals(BadgeKind.NONE, ImageFilterHelper.badgeKind(StatusKind.REFERENCED, null))
     }
 }
