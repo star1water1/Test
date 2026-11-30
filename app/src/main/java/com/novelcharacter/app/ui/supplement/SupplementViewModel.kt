@@ -315,7 +315,12 @@ class SupplementViewModel(application: Application) : AndroidViewModel(applicati
                         selectedUniverseId = null
                         prefs.edit().remove("universe_id").apply()
                     }
-                    if (selectedNovelId != null && novels.none { it.id == selectedNovelId }) {
+                    // **'작품 미배정' sentinel은 정리에서 보존한다** — 실제 작품이 아니므로
+                    // `novels`에 없는 것이 정상이고, 빼면 그 선택이 매번 '전체'로 풀린다.
+                    if (selectedNovelId != null &&
+                        selectedNovelId != com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID &&
+                        novels.none { it.id == selectedNovelId }
+                    ) {
                         selectedNovelId = null
                         prefs.edit().remove("novel_id").apply()
                     }
@@ -368,23 +373,20 @@ class SupplementViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun applyFiltersInternal() {
-        var filtered = allTargets.toList()
-
-        // 세계관 필터
+        // **범위(세계관·작품)는 한 술어로 한 번만 정한다** — 이 함수는 같은 범위를 두 집합에
+        // 적용한다(감사 목록과 뽑기 풀 = 완료율의 분자와 분모). 두 벌로 적으면 한쪽만 고치게
+        // 되고, 실제로 '작품 미배정' sentinel이 풀 쪽에서 빠져 분모가 0이 됐다(PR #465 리뷰).
         val uId = selectedUniverseId
-        if (uId != null) {
-            val novelIds = _novelList.value
-                ?.filter { it.universeId == uId }
-                ?.map { it.id }
-                ?.toSet() ?: emptySet()
-            filtered = filtered.filter { it.character.novelId in novelIds }
-        }
-
-        // 작품 필터
         val nId = selectedNovelId
-        if (nId != null) {
-            filtered = filtered.filter { it.character.novelId == nId }
+        val universeNovelIds = if (uId == null) {
+            null
+        } else {
+            _novelList.value?.filter { it.universeId == uId }?.map { it.id }?.toSet() ?: emptySet()
         }
+        fun inScope(novelId: Long?): Boolean =
+            com.novelcharacter.app.util.UnassignedFilter.inScope(novelId, universeNovelIds, nId)
+
+        var filtered = allTargets.filter { inScope(it.character.novelId) }
 
         // **완료율의 분자는 여기까지다** — 이슈 필터는 목록을 좁혀 보는 것이지 범위가 아니다.
         _scopedTargetCount.value = filtered.size
@@ -406,18 +408,8 @@ class SupplementViewModel(application: Application) : AndroidViewModel(applicati
 
         _targets.value = filtered
 
-        // 랜덤 탭 뽑기 풀 갱신 — 세계관/작품 필터만 적용
-        var pool = allCharacters.toList()
-        if (uId != null) {
-            val novelIds = _novelList.value
-                ?.filter { it.universeId == uId }
-                ?.map { it.id }
-                ?.toSet() ?: emptySet()
-            pool = pool.filter { it.novelId in novelIds }
-        }
-        if (nId != null) {
-            pool = pool.filter { it.novelId == nId }
-        }
+        // 랜덤 탭 뽑기 풀 갱신 — 목록과 **같은 범위 술어**를 쓴다(위 주석).
+        val pool = allCharacters.filter { inScope(it.novelId) }
         // 완료율의 **분모** — 목록과 같은 범위(세계관·작품)로 좁힌 캐릭터 수다.
         // 뽑기 풀과 같은 집합이라 여기서 함께 낸다(같은 필터를 두 번 적지 않는다).
         _scopedTotal.value = pool.size

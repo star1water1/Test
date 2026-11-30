@@ -129,6 +129,18 @@ class DuelViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun matchCount(axisId: Long): Int = app.database.duelMatchDao().countByAxis(axisId)
 
     /**
+     * **이 축으로 등급을 산정하던 필드의 이름** — 삭제를 묻기 전에 무엇이 멈추는지 알린다(R-4).
+     *
+     * 세계관 필드와 전역 필드를 함께 본다. 전역 필드도 config에 축을 담을 수 있고, 축 code는
+     * 전역 유니크라 남의 축을 잘못 세지 않는다. 판정은 [DuelGradeRef.boundFieldNames]가 단일 소스다.
+     */
+    suspend fun gradeFieldsBoundTo(axis: DuelAxis): List<String> {
+        val dao = app.database.fieldDefinitionDao()
+        val fields = dao.getFieldsByUniverseList(axis.universeId) + dao.getGlobalFieldsList()
+        return com.novelcharacter.app.data.model.DuelGradeRef.boundFieldNames(axis.code, fields)
+    }
+
+    /**
      * 축을 지운다. 판·처분이 FK CASCADE로 함께 죽으므로 저장소가 **지우기 전에** 휴지통에 담는다.
      * @return 함께 들어간 판 수.
      */

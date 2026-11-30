@@ -565,12 +565,7 @@ class ImageManagerFragment : Fragment() {
                         ImageManagerViewModel.OwnerType.UNIVERSE -> com.novelcharacter.app.util.ImageFilterHelper.OwnerKind.UNIVERSE
                     }
                 },
-                status = when (item.status) {
-                    ImageManagerViewModel.Status.REFERENCED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.REFERENCED
-                    ImageManagerViewModel.Status.ORPHAN -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.ORPHAN
-                    ImageManagerViewModel.Status.TRASH_HELD -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.TRASH
-                    ImageManagerViewModel.Status.UNASSIGNED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.UNASSIGNED
-                },
+                status = ImageManagerViewModel.filterKindOf(item.status),
                 linkGroupId = item.meta?.linkGroupId,
                 detachedAt = item.meta?.detachedAt,
                 // 계산은 VM이 이미 해 뒀다 — 여기서는 명단 조회 하나다. **정규 경로도 VM이
