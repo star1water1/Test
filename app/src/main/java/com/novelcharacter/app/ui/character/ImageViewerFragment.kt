@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.navigation.fragment.findNavController
 import androidx.viewpager2.widget.ViewPager2
@@ -20,7 +21,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
 class ImageViewerFragment : Fragment() {
 
@@ -244,6 +247,10 @@ class ImageViewerFragment : Fragment() {
      *
      * 되돌리기는 **회전 버튼 자신이다** — 세 번 더 누르면 제자리다. 그래서 확인창을 두지 않는다
      * (R-4가 요구하는 것은 *되돌릴 수 없는* 처분의 사전 고지다).
+     *
+     * **GIF는 그 예외라 먼저 묻는다**([RotationFormatLoss]) — GIF로는 다시 쓸 수 없어 다른 형식·다른
+     * 이름이 되고 옛 파일은 지워지므로, 세 번 더 돌려도 GIF로 돌아오지 않는다. 여러 장면이 담겼으면
+     * 첫 장면만 남는다는 것까지 적어 알린다. 취소하면 **파일을 한 바이트도 건드리지 않는다.**
      */
     private fun rotateCurrent() {
         if (rotating) return
@@ -259,6 +266,18 @@ class ImageViewerFragment : Fragment() {
             // 백스택에서 다시 서면 **버튼은 멀쩡해 보이는데 눌러도 아무 일이 없다**
             // (새 뷰의 버튼은 enabled인데 빗장은 옛 값 그대로다).
             val outcome = try {
+                // 사전 고지가 필요한 장이면 먼저 묻는다 — 파일을 열어 보므로 IO에서 판정한다.
+                val notice = withContext(Dispatchers.IO) {
+                    com.novelcharacter.app.util.RotationFormatLoss.forFile(java.io.File(path))
+                }
+                if (notice != null) {
+                    if (!isAdded || view == null) return@launch
+                    // 취소면 아무 일도 하지 않는다 — 빗장은 아래 `finally`가 푼다.
+                    if (!confirmFormatLoss(notice)) {
+                        rotateButton?.isEnabled = true
+                        return@launch
+                    }
+                }
                 withContext(Dispatchers.IO) {
                     com.novelcharacter.app.util.ImageRotation.rotate(appContext, path, 90)
                 }
@@ -289,6 +308,33 @@ class ImageViewerFragment : Fragment() {
                 ).show()
             }
         }
+    }
+
+    /**
+     * GIF 회전의 사전 고지 — 사용자가 답할 때까지 기다린다. 돌리겠다고 답하면 true.
+     *
+     * **답하지 않은 모든 길은 false다**(바깥 눌러 닫기·뒤로 가기 포함) — 되돌릴 수 없는 처분이라
+     * 모호한 닫기를 동의로 읽지 않는다. 기다리는 동안 뷰가 죽으면 창을 거둔다(코루틴이 취소된다).
+     */
+    private suspend fun confirmFormatLoss(
+        notice: com.novelcharacter.app.util.RotationFormatLoss.Notice
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        val message =
+            if (notice.framesLost) R.string.image_rotate_gif_confirm_frames
+            else R.string.image_rotate_gif_confirm
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.image_rotate_gif_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.image_rotate_gif_proceed) { _, _ ->
+                if (cont.isActive) cont.resume(true)
+            }
+            .setNegativeButton(R.string.cancel) { _, _ ->
+                if (cont.isActive) cont.resume(false)
+            }
+            .setOnCancelListener { if (cont.isActive) cont.resume(false) }
+            .create()
+        cont.invokeOnCancellation { runCatching { dialog.dismiss() } }
+        dialog.show()
     }
 
     override fun onDestroyView() {
