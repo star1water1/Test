@@ -396,6 +396,7 @@ $MAIN/excel/ImportSource.kt
 $MAIN/util/ResetPlan.kt
 $MAIN/util/MembershipTimeline.kt
 $MAIN/util/TimelineDisplayOrder.kt
+$MAIN/util/TimelineSameDateRank.kt
 $MAIN/data/model/UserPresetTemplate.kt
 $MAIN/util/PresetTemplates.kt
 $MAIN/util/PresetMerge.kt
@@ -693,6 +694,7 @@ $TEST/excel/SheetResolverTest.kt
 $TEST/util/ResetPlanTest.kt
 $TEST/util/MembershipTimelineTest.kt
 $TEST/util/TimelineDisplayOrderTest.kt
+$TEST/util/TimelineSameDateRankTest.kt
 $TEST/util/FactionMembershipMatcherTest.kt
 $TEST/util/FactionRelationshipMatcherTest.kt
 $TEST/util/EventFieldRecommendationTest.kt

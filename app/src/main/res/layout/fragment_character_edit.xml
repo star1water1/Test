@@ -280,15 +280,6 @@
 
             </com.google.android.material.textfield.TextInputLayout>
 
-            <!-- 사건 추가 버튼 -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnAddEvent"
-                style="@style/Widget.App.Button.Tonal"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/add_event" />
-
             <!-- Save button -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSave"
@@ -321,6 +312,59 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="@string/supplement_skip" />
+            </LinearLayout>
+
+            <!--
+              연결된 기록 — 캐릭터 상세와 **같은 카드·같은 도우미**다(사용자 요청 2026.12.01:
+              캐릭터 편집이 두 곳에 나뉘어 불편하다). 이 구역은 누르는 즉시 저장되고 위 '저장'과
+              무관하다 — 그 사실을 머리 문구가 말한다. 아직 저장하지 않은 새 캐릭터는 붙일 자리
+              (id)가 없어 카드 대신 안내 한 줄만 보인다.
+            -->
+            <TextView
+                android:id="@+id/linkedRecordsTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp"
+                android:text="@string/character_edit_linked_records"
+                android:textAppearance="@style/TextAppearance.App.Title"
+                android:textColor="@color/primary" />
+
+            <TextView
+                android:id="@+id/linkedRecordsNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/character_edit_linked_records_note"
+                android:textAppearance="@style/TextAppearance.App.BodySmall"
+                android:textColor="@color/text_secondary" />
+
+            <LinearLayout
+                android:id="@+id/linkedRecordsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:orientation="vertical">
+
+                <include
+                    android:id="@+id/factionSection"
+                    layout="@layout/section_character_factions" />
+
+                <include
+                    android:id="@+id/relationshipsSection"
+                    layout="@layout/section_character_relationships" />
+
+                <include
+                    android:id="@+id/eventsSection"
+                    layout="@layout/section_character_events" />
+
+                <include
+                    android:id="@+id/quotesSection"
+                    layout="@layout/section_character_quotes" />
+
+                <include
+                    android:id="@+id/stateChangesSection"
+                    layout="@layout/section_character_state_changes" />
+
             </LinearLayout>
 
             </LinearLayout>

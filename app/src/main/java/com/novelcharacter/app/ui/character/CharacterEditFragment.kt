@@ -63,6 +63,13 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
     private var _binding: FragmentCharacterEditBinding? = null
     private val binding get() = _binding!!
     private val viewModel: CharacterViewModel by viewModels()
+
+    /** 연결된 기록 구역의 소속 세력 저장 — 세력 화면·캐릭터 상세와 같은 뷰모델·같은 경로다. */
+    private val factionViewModel: com.novelcharacter.app.ui.faction.FactionViewModel by viewModels()
+
+    /** 연결된 기록 구역의 도우미 중 화면이 사라질 때 정리할 것 — 기존 캐릭터일 때만 선다. */
+    private var relationshipHelper: RelationshipHelper? = null
+    private var quoteHelper: QuoteHelper? = null
     private val gson = Gson()
 
     private var characterId: Long = -1L
@@ -718,7 +725,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         setupSaveButton()
         setupNameBankButton()
         setupNameSuggestButton()
-        setupEventButton()
+        setupLinkedRecords()
         // 적재 판정기는 뷰 수명 단위다 (B-268) — 위젯도 워처도 새것이고 적재도 처음부터
         // 다시 도는데, 지난 뷰에서 만져진 칸 목록을 물려받으면 이번 적재가 통째로 막힌다.
         // **워처를 달기 전에** 세운다. 뒤에 두면 그 사이에 뜬 신호가 지난 뷰의 판정기
@@ -1446,55 +1453,137 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         )
     }
 
-    private fun setupEventButton() {
-        binding.btnAddEvent.setOnClickListener {
-            // 새 캐릭터(아직 저장 안 됨)면 사건 추가 불가
-            if (characterId == -1L) {
-                Toast.makeText(requireContext(), R.string.save_character_first, Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
+    /**
+     * 연결된 기록 구역 — 소속 세력·관계·사건·명대사·상태변화 (사용자 요청 2026.12.01).
+     *
+     * 종전에는 이 다섯을 캐릭터 **상세**에서만 고칠 수 있어, 캐릭터 하나를 손보려면 편집과 상세를
+     * 오가야 했다. 여기에 상세와 **같은 카드·같은 도우미**를 세운다 — 저장 경로·검증·고지가 두
+     * 화면에서 갈리지 않는다(R-46).
+     *
+     * 이 구역은 폼과 달리 **누르는 즉시 저장된다**(상세에서와 같다). 폼의 '저장'·'나가기'와 묶지
+     * 않는 이유: 관계·사건은 상대 캐릭터·다른 사건과 엮인 별도 행이라, 폼 취소로 함께 되돌리려면
+     * 그 행들의 되돌리기를 따로 짜야 하고 그 사이 다른 화면이 같은 행을 고칠 수 있다. 대신 머리
+     * 문구가 그 사실을 말한다(일일이 확인하지 않으면 알 수 없는 동작을 남기지 않는다 — 원칙 04).
+     *
+     * 아직 저장하지 않은 새 캐릭터는 붙일 자리(id)가 없다 — 카드 대신 안내 한 줄만 보인다.
+     */
+    private fun setupLinkedRecords() {
+        // 보충 모드는 필드 값을 차례로 채우는 흐름이다 — 종전에도 '사건 추가'를 감췄고 같은 판단을 잇는다.
+        if (supplementMode) {
+            binding.linkedRecordsTitle.visibility = View.GONE
+            binding.linkedRecordsNote.visibility = View.GONE
+            binding.linkedRecordsContainer.visibility = View.GONE
+            return
+        }
+        if (characterId == -1L) {
+            binding.linkedRecordsContainer.visibility = View.GONE
+            binding.linkedRecordsNote.setText(R.string.character_edit_linked_records_new)
+            return
+        }
+        binding.linkedRecordsContainer.visibility = View.VISIBLE
+        binding.linkedRecordsNote.setText(R.string.character_edit_linked_records_note)
+
+        CharacterFactionSection(
+            fragment = this,
+            section = binding.factionSection,
+            characterViewModel = viewModel,
+            factionViewModel = factionViewModel,
+            factionRepository = (requireActivity().application as com.novelcharacter.app.NovelCharacterApp).factionRepository,
+            characterId = characterId,
+            isBindingAlive = { _binding != null }
+        ).setupAndObserve()
+
+        relationshipHelper = RelationshipHelper(
+            binding = binding.relationshipsSection,
+            viewModel = viewModel,
+            viewLifecycleOwner = viewLifecycleOwner,
+            characterId = characterId,
+            contextGetter = { requireContext() },
+            getString = { id -> getString(id) },
+            getFormattedString = { id, args -> getString(id, *args) },
+            navController = { findNavController() },
+            isBindingAlive = { _binding != null },
+            // 편집 중에는 상대 캐릭터로 넘어가지 않는다 — 저장 안 한 폼을 두고 떠나게 된다.
+            openOtherOnTap = false
+        ).also { it.setup(); it.observe() }
+
+        // 새 사건 창의 작품은 **폼에서 고른 작품**이다 — 종전 '사건 추가' 버튼과 같은 판단.
+        CharacterEventsSection(
+            fragment = this,
+            section = binding.eventsSection,
+            viewModel = viewModel,
+            characterId = characterId,
+            novelIdForNewEvent = { selectedNovelId() }
+        ).setupAndObserve()
+
+        quoteHelper = QuoteHelper(
+            binding = binding.quotesSection,
+            viewModel = viewModel,
+            viewLifecycleOwner = viewLifecycleOwner,
+            characterId = characterId,
+            contextGetter = { requireContext() },
+            getString = { id -> getString(id) }
+        ).also { it.setup(); it.observe() }
+
+        // 상태 변화 창의 '필드' 선택지는 지금 폼이 그린 필드 목록이다 — 상세가 `fieldsForNovel`로
+        // 고르는 것과 같은 목록이다(R-33). 이 화면에는 시점 슬라이더가 없어 범위 갱신은 할 일이 없다.
+        StateChangeHelper(
+            binding = binding.stateChangesSection,
+            viewModel = viewModel,
+            viewLifecycleOwner = viewLifecycleOwner,
+            characterId = characterId,
+            contextGetter = { requireContext() },
+            getString = { id -> getString(id) },
+            cachedFieldsGetter = { formBuilder.fieldDefinitions },
+            onSliderUpdate = {},
+            onLifeHistorySaved = { reconcileLifeFieldsWithForm() }
+        ).also { it.setup(); it.observe() }
+    }
+
+    /**
+     * 출생·사망 이력 저장이 바꾼 필드값을 열린 폼에 맞춘다(PR #469 리뷰).
+     *
+     * 그 저장은 출생연도·나이·생일·사망연도·사망 기준 나이·생존 여부를 DB에서 함께 고친다. 폼이 옛 값을
+     * 든 채로 '저장'을 누르면 필드 → 이력 동기화가 방금 저장한 이력을 **조용히 되돌린다**. 그래서 그 여섯
+     * 역할의 칸만 DB 값으로 다시 채우고, 다른 칸의 미저장 입력은 그대로 둔다. 화면의 값이 실제로 바뀐
+     * 칸이 있으면 어느 칸인지 알린다 — 사용자가 그 칸에 적어 두었던 미저장 값이 있었다면 그 사실을 알아야
+     * 한다(원칙 04: 일일이 확인하지 않으면 알 수 없는 변화를 남기지 않는다).
+     */
+    private fun reconcileLifeFieldsWithForm() {
+        if (_binding == null || characterId == -1L) return
+        val roles = setOf(
+            com.novelcharacter.app.data.model.SemanticRole.BIRTH_YEAR,
+            com.novelcharacter.app.data.model.SemanticRole.AGE,
+            com.novelcharacter.app.data.model.SemanticRole.BIRTH_DATE,
+            com.novelcharacter.app.data.model.SemanticRole.DEATH_YEAR,
+            com.novelcharacter.app.data.model.SemanticRole.DEATH_AGE,
+            com.novelcharacter.app.data.model.SemanticRole.ALIVE
+        )
+        val ids = formBuilder.fieldDefinitions
+            .filter { com.novelcharacter.app.data.model.SemanticRole.fromConfig(it.config) in roles }
+            .map { it.id }.toSet()
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 폼에 미저장 입력이 없었으면 이 되채움도 사용자 변경이 아니다 — 미저장 경고를 세우지 않는다.
+            val wasClean = !hasUnsavedChanges
+            if (wasClean) suppressFieldDirty = true
+            val changed = try {
+                formBuilder.reloadFieldValues(characterId, ids)
+            } finally {
+                if (wasClean) suppressFieldDirty = false
             }
-            val selectedNovelId = selectedNovelId()
-            EventEditDialogFragment.show(
-                childFragmentManager,
-                preSelectedCharacterIds = setOf(characterId),
-                preSelectedNovelIds = listOfNotNull(selectedNovelId)
-            )
+            if (changed.isNotEmpty() && isAdded) {
+                Toast.makeText(
+                    requireContext(),
+                    getString(R.string.character_edit_life_fields_synced, changed.joinToString(", ") { it.name }),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
+    /** 사건 편집 창의 재료 — 상세 화면과 같은 것을 쓴다([CharacterEventsSection.dataProvider]). */
     override fun eventDialogDataProvider(): EventEditDialogFragment.DataProvider =
-        object : EventEditDialogFragment.DataProvider {
-            override suspend fun getAllNovelsList(): List<Novel> = viewModel.getAllNovelsList()
-            override suspend fun getAllCharactersList(): List<com.novelcharacter.app.data.model.Character> = viewModel.getAllCharactersList()
-            override suspend fun getCharacterIdsForEvent(eventId: Long): List<Long> = viewModel.getCharacterIdsForEvent(eventId)
-            override suspend fun getNovelIdsForEvent(eventId: Long): List<Long> = viewModel.getNovelIdsForEvent(eventId)
-            override suspend fun getEventFieldsForUniverse(universeId: Long?) = viewModel.getEventFieldsForUniverse(universeId)
-            override suspend fun getEventFieldValuesForEvent(eventId: Long) = viewModel.getEventFieldValuesForEvent(eventId)
-            override suspend fun insertEventField(field: com.novelcharacter.app.data.model.FieldDefinition) =
-                viewModel.insertEventField(field)
-            override fun insertEvent(event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) {
-                viewModel.insertEvent(event, characterIds, novelIds, fieldSubmission)
-            }
-            override fun updateEvent(event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) {
-                viewModel.updateEvent(event, characterIds, novelIds, fieldSubmission)
-            }
-            override suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<com.novelcharacter.app.data.model.TimelineEvent> {
-                return when {
-                    novelIds.isNotEmpty() ->
-                        novelIds.flatMap { viewModel.getEventsByNovelList(it) }.distinctBy { it.id }
-                    universeId != null -> viewModel.getEventsByUniverseList(universeId)
-                    else -> viewModel.getAllEventsList()
-                }
-            }
-            override fun updateEventAndShiftOthers(
-                event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>,
-                shiftDirection: EventEditDialogFragment.ShiftDirection,
-                delta: Int, originalNovelIds: List<Long>, originalUniverseId: Long?,
-                fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission
-            ) {
-                viewModel.updateEventAndShiftOthers(event, characterIds, novelIds, shiftDirection, delta, originalNovelIds, originalUniverseId, fieldSubmission)
-            }
-        }
+        CharacterEventsSection.dataProvider(viewModel)
 
     private fun handleBackPress() {
         if (hasUnsavedChanges) {
@@ -1586,9 +1675,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             binding.supplementIssueText.text = ""
         }
 
-        // 기존 저장/사건 버튼 숨기기, 보충 버튼 표시
+        // 기존 저장 버튼 숨기기, 보충 버튼 표시 (연결된 기록 구역은 [setupLinkedRecords]가 보충 모드에서 감춘다)
         binding.btnSave.visibility = View.GONE
-        binding.btnAddEvent.visibility = View.GONE
         binding.supplementButtonLayout.visibility = View.VISIBLE
 
         // 저장 & 다음 — 공용 코디네이터 사용 (중복 검사 생략은 checkDuplicates=false로 유지)
@@ -1645,6 +1733,12 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         imageStrip.detach()
         binding.recommendationRecyclerView.adapter = null
         recMatchJob?.cancel()
+        // 연결된 기록 구역 — 상세 화면의 정리와 같다(구역이 섰을 때만).
+        relationshipHelper?.cancelJob()
+        quoteHelper?.teardown()
+        binding.eventsSection.eventsRecyclerView.adapter = null
+        relationshipHelper = null
+        quoteHelper = null
         super.onDestroyView()
         recommendedAdapter = null
         _binding = null

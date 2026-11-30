@@ -714,26 +714,58 @@ class DynamicFieldFormBuilder(
         for (field in fieldDefinitions) {
             val savedValue = valueMap[field.id]?.value ?: ""
             val widget = fieldInputMap[field.id] ?: continue
+            bindSavedValue(widget, savedValue)
+        }
+    }
 
-            when (widget) {
-                is MaterialAutoCompleteTextView -> widget.setText(savedValue, false)
-                is TextInputEditText -> widget.setText(savedValue)
-                is LinearLayout -> {
-                    // 구조화 입력: 저장된 값을 파트별로 분리하여 채움
-                    val config = widget.tag as? StructuredInputConfig
-                    if (config != null && savedValue.isNotEmpty()) {
-                        val parts = config.splitValue(savedValue)
-                        for (i in 0 until minOf(widget.childCount, parts.size)) {
-                            val partLayout = widget.getChildAt(i) as? TextInputLayout
-                            partLayout?.editText?.setText(parts[i].second)
-                        }
+    /** 저장된 값 한 칸을 위젯에 얹는다 — 전체 적재와 [reloadFieldValues]가 같은 규칙을 쓴다. */
+    private fun bindSavedValue(widget: Any, savedValue: String) {
+        when (widget) {
+            is MaterialAutoCompleteTextView -> widget.setText(savedValue, false)
+            is TextInputEditText -> widget.setText(savedValue)
+            is LinearLayout -> {
+                // 구조화 입력: 저장된 값을 파트별로 분리하여 채움
+                val config = widget.tag as? StructuredInputConfig
+                if (config != null && savedValue.isNotEmpty()) {
+                    val parts = config.splitValue(savedValue)
+                    for (i in 0 until minOf(widget.childCount, parts.size)) {
+                        val partLayout = widget.getChildAt(i) as? TextInputLayout
+                        partLayout?.editText?.setText(parts[i].second)
                     }
                 }
-                // 적재와 되살리기가 **같은 함수**를 쓴다 — 두 벌로 적힌 동안 되살리기 쪽만
-                // 고아 값을 잃었다(그 유실은 화면에 아무 흔적도 남기지 않는다).
-                is Spinner -> selectSpinnerValue(widget, savedValue)
             }
+            // 적재와 되살리기가 **같은 함수**를 쓴다 — 두 벌로 적힌 동안 되살리기 쪽만
+            // 고아 값을 잃었다(그 유실은 화면에 아무 흔적도 남기지 않는다).
+            is Spinner -> selectSpinnerValue(widget, savedValue)
         }
+    }
+
+    /**
+     * **폼 밖에서 저장된 값으로 고른 칸만** 다시 채운다 — 나머지 칸의 미저장 입력은 건드리지 않는다.
+     *
+     * 캐릭터 편집의 '연결된 기록'에서 출생·사망 이력을 고치면 그 저장이 출생연도·나이·사망연도 같은
+     * 필드값까지 함께 바꾼다(`SemanticFieldSyncHelper.syncStateChangeToField`). 폼이 옛 값을 든 채
+     * 남아 있으면 이어서 누른 '저장'이 그 옛 값으로 이력을 **도로 덮는다**(PR #469 리뷰). 그래서
+     * 이력 저장이 끝나면 그 동기화가 손대는 칸만 DB 값으로 맞춘다.
+     *
+     * @return 화면의 값이 실제로 바뀐 필드 — 부르는 쪽이 사용자에게 알린다(조용히 칸을 바꾸지 않는다)
+     */
+    suspend fun reloadFieldValues(characterId: Long, fieldIds: Set<Long>): List<FieldDefinition> {
+        if (fieldIds.isEmpty()) return emptyList()
+        val generation = formGeneration
+        val values = viewModel.getValuesByCharacterList(characterId).associateBy { it.fieldDefinitionId }
+        if (generation != formGeneration) return emptyList()
+        val before = collectFieldValues(characterId).associateBy({ it.fieldDefinitionId }, { it.value })
+        val changed = mutableListOf<FieldDefinition>()
+        for (field in fieldDefinitions) {
+            if (field.id !in fieldIds) continue
+            val widget = fieldInputMap[field.id] ?: continue
+            val saved = values[field.id]?.value ?: ""
+            if ((before[field.id] ?: "") == saved) continue
+            bindSavedValue(widget, saved)
+            changed += field
+        }
+        return changed
     }
 
     /**
