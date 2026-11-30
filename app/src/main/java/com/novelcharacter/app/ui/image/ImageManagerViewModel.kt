@@ -64,6 +64,21 @@ class ImageManagerViewModel(
         private const val TAG = "ImageManagerViewModel"
 
         /**
+         * 화면 상태를 **순수 계층의 어휘**로 옮긴다 — 칩(`ImageFilterHelper.apply`)과
+         * 배지(`ImageFilterHelper.badgeKind`)가 같은 것을 본다.
+         *
+         * 두 벌로 두면 어긋난다: 배지가 뗀 이미지를 "미배정"이라 적는 동안 '미배정' 칩은
+         * 그것을 빼고 있었던 자리가 그 증거다(B-107).
+         */
+        fun filterKindOf(status: Status): com.novelcharacter.app.util.ImageFilterHelper.StatusKind =
+            when (status) {
+                Status.REFERENCED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.REFERENCED
+                Status.ORPHAN -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.ORPHAN
+                Status.TRASH_HELD -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.TRASH
+                Status.UNASSIGNED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.UNASSIGNED
+            }
+
+        /**
          * 기준마다의 기본 방향 — 방향 축이 생기기 전의 **고정 방향과 같다**(크기·날짜는
          * 큰/새 것부터, 이름은 가나다). 기준을 바꿀 때 컨트롤 시트가 이 값을 제안한다
          * (캐릭터 목록 시트의 `defaultAscending`과 같은 관행).
@@ -230,23 +245,6 @@ class ImageManagerViewModel(
     data class Owner(val type: OwnerType, val name: String, val id: Long)
     /** UNASSIGNED = 라이브러리(image_meta) 관리 중이나 아직 어떤 엔티티에도 배정되지 않은 이미지(고아 아님·보호됨). */
     enum class Status { REFERENCED, ORPHAN, TRASH_HELD, UNASSIGNED }
-
-    companion object StatusVocabulary {
-        /**
-         * 화면 상태를 **순수 계층의 어휘**로 옮긴다 — 칩(`ImageFilterHelper.apply`)과
-         * 배지(`ImageFilterHelper.badgeKind`)가 같은 것을 본다.
-         *
-         * 두 벌로 두면 어긋난다: 배지가 뗀 이미지를 "미배정"이라 적는 동안 '미배정' 칩은
-         * 그것을 빼고 있었던 자리가 그 증거다(B-107).
-         */
-        fun filterKindOf(status: Status): com.novelcharacter.app.util.ImageFilterHelper.StatusKind =
-            when (status) {
-                Status.REFERENCED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.REFERENCED
-                Status.ORPHAN -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.ORPHAN
-                Status.TRASH_HELD -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.TRASH
-                Status.UNASSIGNED -> com.novelcharacter.app.util.ImageFilterHelper.StatusKind.UNASSIGNED
-            }
-    }
     /** 라이브러리 메타(있으면 라이브러리 관리 이미지): 태그·링크 그룹. */
     /**
      * @param detachedAt 캐릭터에서 뗀 시각. null=뗀 적 없음(B-107 D1).
