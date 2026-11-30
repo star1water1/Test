@@ -32,6 +32,18 @@
             android:textAppearance="@style/TextAppearance.App.Subtitle"
             android:textColor="@color/on_surface" />
 
+        <!-- 호칭 한 줄 (2026.11.29) — 보고 있는 캐릭터 기준 «내가 부르는 말 ⇄ 상대가 부르는 말» -->
+        <TextView
+            android:id="@+id/relationLabels"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textAppearance="@style/TextAppearance.App.Caption"
+            android:textColor="?attr/colorOnSurface"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/relationDescription"
             android:layout_width="wrap_content"

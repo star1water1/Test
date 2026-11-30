@@ -16,11 +16,14 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.novelcharacter.app.R
 import com.novelcharacter.app.util.DetailListSort
+import com.novelcharacter.app.util.RelationshipLabels
 import com.novelcharacter.app.util.navigateSafe
 import com.novelcharacter.app.util.dismissSafely
 import com.novelcharacter.app.util.setValidatedPositiveButton
@@ -198,7 +201,15 @@ class RelationshipHelper(
                             relationshipType = rel.relationshipType,
                             description = rel.description,
                             intensity = rel.intensity,
-                            isBidirectional = rel.isBidirectional
+                            isBidirectional = rel.isBidirectional,
+                            // **방향을 돌리는 자리는 여기 하나다** — 저장은 캐릭터1/캐릭터2
+                            // 축이고 목록은 보고 있는 캐릭터 축이다(`RelationshipLabels`).
+                            labelSummary = RelationshipLabels.summary(
+                                RelationshipLabels.orient(
+                                    rel.labelFrom1, rel.labelFrom2,
+                                    viewerIsFirst = rel.characterId1 == characterId
+                                )
+                            )
                         )
                     } else null
                 }
@@ -212,6 +223,109 @@ class RelationshipHelper(
     fun cancelJob() {
         relationshipJob?.cancel()
         relationshipJob = null
+    }
+
+    /**
+     * **호칭 구역 한 벌** (2026.11.29) — 추가 창과 편집 창이 **같은 배선**을 쓴다.
+     *
+     * 두 창이 각자 배선하면 한쪽에만 추천이 붙거나 방향이 한쪽에서만 뒤집히는데,
+     * 그 어긋남은 **아무 신호도 내지 않는다**(`RelationshipLabels`의 KDoc). 그래서 창이
+     * 보는 축(나/상대)과 저장 축(캐릭터1/캐릭터2)을 잇는 일을 이 클래스 하나가 든다.
+     *
+     * @param viewerIsFirst 보고 있는 캐릭터가 이 관계의 캐릭터1인가. **추가 창에서는 늘 참이다**
+     *   (새 관계의 캐릭터1이 곧 보고 있는 캐릭터다 — `insertRelationship`이 그렇게 넣는다).
+     */
+    private inner class LabelSection(
+        view: View,
+        private val viewerIsFirst: Boolean,
+        private val viewerName: String,
+        private val pairsInUse: List<RelationshipLabels.Pair>
+    ) {
+        private val scroll: View = view.findViewById(R.id.scrollLabelSuggestions)
+        private val chips: ChipGroup = view.findViewById(R.id.chipsLabelPairs)
+        private val layoutMine: TextInputLayout = view.findViewById(R.id.layoutLabelMine)
+        private val layoutTheirs: TextInputLayout = view.findViewById(R.id.layoutLabelTheirs)
+        private val editMine: AutoCompleteTextView = view.findViewById(R.id.autoCompleteLabelMine)
+        private val editTheirs: AutoCompleteTextView = view.findViewById(R.id.autoCompleteLabelTheirs)
+        private val swap: View = view.findViewById(R.id.buttonSwapLabels)
+
+        /** 상대 이름 — 추가 창에서는 고르기 전까지 모른다(그때는 '상대'로 둔다). */
+        private var otherName: String = getString(R.string.relationship_label_other_placeholder)
+
+        init {
+            swap.setOnClickListener {
+                val mine = editMine.text?.toString().orEmpty()
+                editMine.setText(editTheirs.text?.toString().orEmpty(), false)
+                editTheirs.setText(mine, false)
+            }
+            renderHints()
+        }
+
+        /** 저장된 값을 싣는다(편집 창). 추가 창은 부르지 않는다. */
+        fun load(relationship: CharacterRelationship) {
+            val oriented = RelationshipLabels.orient(
+                relationship.labelFrom1, relationship.labelFrom2, viewerIsFirst
+            )
+            // **filter = false** — `setText(CharSequence)`는 어댑터가 붙은 칸에서 필터를 돌려
+            // 드롭다운을 열어 버린다. 창을 열자마자(그리고 칩을 누를 때마다) 목록이 덮이면
+            // 그것이 마찰이다(원칙 04). 아래 두 자리도 같은 이유로 같은 모양을 쓴다.
+            editMine.setText(oriented.mine, false)
+            editTheirs.setText(oriented.theirs, false)
+        }
+
+        /** 상대가 정해졌을 때 칸 라벨을 그 이름으로 바꾼다(추가 창의 캐릭터 선택). */
+        fun setOtherName(name: String) {
+            otherName = name.ifBlank { getString(R.string.relationship_label_other_placeholder) }
+            renderHints()
+        }
+
+        /**
+         * 관계 유형이 정해졌을 때 추천을 다시 짓는다. 칩 한 번 = 양쪽 완성(마찰 1탭).
+         *
+         * 자동완성 후보도 함께 갈아 끼운다 — 칩에 없는 말은 드롭다운이 든다.
+         */
+        fun applyType(relationshipType: String?) {
+            val context = editMine.context
+            val pairs = RelationshipLabels.pairsFor(relationshipType, pairsInUse)
+            chips.removeAllViews()
+            for (pair in pairs) {
+                val chip = Chip(context).apply {
+                    text = getFormattedString(
+                        R.string.relationship_label_pair_chip, arrayOf(pair.from1, pair.from2)
+                    )
+                    isCheckable = false
+                    setOnClickListener {
+                        // 보는 축으로 돌려 넣는다 — 칩의 짝은 저장 축(캐릭터1→2)으로 적혀 있다.
+                        val oriented = RelationshipLabels.orient(pair.from1, pair.from2, viewerIsFirst)
+                        editMine.setText(oriented.mine, false)
+                        editTheirs.setText(oriented.theirs, false)
+                    }
+                }
+                chips.addView(chip)
+            }
+            scroll.visibility = if (pairs.isEmpty()) View.GONE else View.VISIBLE
+
+            val candidates = RelationshipLabels.candidates(
+                relationshipType,
+                pairsInUse.flatMap { listOf(it.from1, it.from2) }
+            )
+            for (field in listOf(editMine, editTheirs)) {
+                field.setAdapter(
+                    ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, candidates)
+                )
+                field.threshold = 1
+            }
+        }
+
+        /** 지금 적힌 것을 **저장 축**으로 돌려 준다. */
+        fun toStorage(): RelationshipLabels.Pair = RelationshipLabels.toStorage(
+            editMine.text?.toString(), editTheirs.text?.toString(), viewerIsFirst
+        )
+
+        private fun renderHints() {
+            layoutMine.hint = getFormattedString(R.string.relationship_label_mine_hint, arrayOf(viewerName))
+            layoutTheirs.hint = getFormattedString(R.string.relationship_label_theirs_hint, arrayOf(otherName))
+        }
     }
 
     private fun showAddRelationshipDialog() {
@@ -240,6 +354,7 @@ class RelationshipHelper(
                 else char.name
             }
             val typeNames = viewModel.getRelationshipTypesForCharacter(characterId).toTypedArray()
+            val labelPairsInUse = viewModel.getRelationshipLabelPairsInUse()
             val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_relationship_edit, null)
 
             // AutoCompleteTextView 설정
@@ -260,6 +375,22 @@ class RelationshipHelper(
             autoComplete.setAdapter(charAdapter)
             autoComplete.threshold = 1
 
+            // 호칭 — 추가 창의 새 관계는 보고 있는 캐릭터가 캐릭터1이다(아래 insert가 그렇게 넣는다).
+            val labels = LabelSection(
+                dialogView, viewerIsFirst = true,
+                viewerName = currentChar?.name.orEmpty()
+                    .ifBlank { getString(R.string.relationship_label_other_placeholder) },
+                pairsInUse = labelPairsInUse
+            )
+            labels.applyType(typeNames.firstOrNull())
+            // 유형을 고르면 추천이 그 유형의 어휘로 바뀐다.
+            spinnerType.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    labels.applyType(typeNames.getOrNull(position))
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+
             spinnerType.adapter = ArrayAdapter(
                 context, android.R.layout.simple_spinner_item, typeNames
             ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
@@ -273,6 +404,9 @@ class RelationshipHelper(
                 // position은 필터링된 어댑터 내 위치 → 원본 리스트에서 인덱스를 찾아야 함
                 val selectedName = charAdapter.getItem(position) ?: return@setOnItemClickListener
                 selectedCharIndex = charDisplayNames.indexOf(selectedName)
+                // 호칭 칸의 라벨이 '상대'가 아니라 그 사람 이름을 말하게 한다(방향을 읽는 데
+                // 생각이 들지 않게 — 뒤집히면 신호가 없는 자리라 이름이 곧 검산이다).
+                sorted.getOrNull(selectedCharIndex)?.let { labels.setOtherName(it.name) }
             }
             // 텍스트 변경 시 이전 선택을 무효화하여, 직접 입력 시 올바른 매칭이 이루어지도록 함
             autoComplete.addTextChangedListener(object : android.text.TextWatcher {
@@ -332,6 +466,7 @@ class RelationshipHelper(
                         layoutCharSearch.showInlineError(getString(R.string.relationship_already_exists))
                         return@launch
                     }
+                    val labelPair = labels.toStorage()
                     viewModel.insertRelationship(
                         CharacterRelationship(
                             characterId1 = characterId,
@@ -339,7 +474,11 @@ class RelationshipHelper(
                             relationshipType = selectedType,
                             description = desc,
                             intensity = intensity,
-                            isBidirectional = bidirectional
+                            isBidirectional = bidirectional,
+                            // 빈 호칭은 null로 담는다 — 빈 글자와 null이 같은 뜻인 칸을 두 모양으로
+                            // 저장하면 왕복·비교가 자리마다 갈린다(엑셀의 «열 없음 ≠ 빈칸»과 같은 부류).
+                            labelFrom1 = labelPair.from1.ifBlank { null },
+                            labelFrom2 = labelPair.from2.ifBlank { null }
                         )
                     )
                     // 중단 뒤라 뷰가 사라졌을 수 있다 — 윈도우 분리 예외를 무해화한다.
@@ -378,6 +517,8 @@ class RelationshipHelper(
             val context = try { contextGetter() } catch (_: Exception) { return@launch }
 
             val typeNames = viewModel.getRelationshipTypesForCharacter(characterId).toTypedArray()
+            val labelPairsInUse = viewModel.getRelationshipLabelPairsInUse()
+            val viewerName = viewModel.getCharacterByIdSuspend(characterId)?.name.orEmpty()
             val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_relationship_edit, null)
 
             // 편집 모드: 대상 캐릭터 읽기 전용
@@ -414,6 +555,24 @@ class RelationshipHelper(
                 textIntensityValue.text = value.toInt().toString()
             }
 
+            // 호칭 — **방향은 저장된 행이 정한다.** 보고 있는 캐릭터가 캐릭터2인 관계도 있으므로
+            // (관계는 쌍마다 한 행이다) 그 판정을 창이 추측하지 않고 행에서 읽는다.
+            val labels = LabelSection(
+                dialogView,
+                viewerIsFirst = relationship.characterId1 == characterId,
+                viewerName = viewerName.ifBlank { getString(R.string.relationship_label_other_placeholder) },
+                pairsInUse = labelPairsInUse
+            )
+            labels.applyType(relationship.relationshipType)
+            labels.setOtherName(item.otherCharacterName)
+            labels.load(relationship)
+            spinnerType.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    labels.applyType(typeChoice.items.getOrNull(position))
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+
             MaterialAlertDialogBuilder(context)
                 .setTitle(getString(R.string.edit_relationship))
                 .setView(dialogView)
@@ -424,12 +583,15 @@ class RelationshipHelper(
                     val intensity = sliderIntensity.value.toInt()
                     val bidirectional = checkBidirectional.isChecked
 
+                    val labelPair = labels.toStorage()
                     viewModel.updateRelationship(
                         relationship.copy(
                             relationshipType = selectedType,
                             description = desc,
                             intensity = intensity,
-                            isBidirectional = bidirectional
+                            isBidirectional = bidirectional,
+                            labelFrom1 = labelPair.from1.ifBlank { null },
+                            labelFrom2 = labelPair.from2.ifBlank { null }
                         )
                     )
                 }

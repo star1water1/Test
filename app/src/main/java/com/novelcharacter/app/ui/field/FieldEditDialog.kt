@@ -1014,18 +1014,24 @@ class FieldEditDialog : DialogFragment() {
 
         // 연동 규칙 스피너 설정
         setupLinkageRuleSpinner(binding)
+        // 사망 이력 연동 스위치 — 같은 삽입점·같은 생성 방식(위 스피너의 형제)
+        setupDeathWhileAliveSwitch(binding)
 
         binding.spinnerSemanticRole.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (position == 0) {
                     binding.textSemanticRoleDesc.visibility = View.GONE
                     linkageRuleContainer?.visibility = View.GONE
+                    deathWhileAliveContainer?.visibility = View.GONE
                 } else {
                     val role = semanticRoleOptions[position - 1]
                     binding.textSemanticRoleDesc.text = role.description
                     binding.textSemanticRoleDesc.visibility = View.VISIBLE
                     // AGE 선택 시 연동 규칙 표시
                     linkageRuleContainer?.visibility = if (role == SemanticRole.AGE) View.VISIBLE else View.GONE
+                    // 사망연도 선택 시 사망 이력 연동 표시 (R-24 — 성립하지 않는 조합은 보이지 않는다)
+                    deathWhileAliveContainer?.visibility =
+                        if (role == SemanticRole.DEATH_YEAR) View.VISIBLE else View.GONE
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -1034,6 +1040,8 @@ class FieldEditDialog : DialogFragment() {
 
     private var linkageRuleContainer: View? = null
     private var linkageRuleSpinner: android.widget.Spinner? = null
+    private var deathWhileAliveContainer: View? = null
+    private var deathWhileAliveSwitch: androidx.appcompat.widget.SwitchCompat? = null
     private var existingAliveValue: String? = null
     private var existingDeadValue: String? = null
 
@@ -1083,6 +1091,58 @@ class FieldEditDialog : DialogFragment() {
 
         linkageRuleContainer = container
         linkageRuleSpinner = spinner
+    }
+
+    /**
+     * **사망 이력 연동** 스위치 — 역할이 사망연도일 때만 보인다(요청 ②).
+     *
+     * `linkageRuleContainer`(AGE 전용)와 **같은 삽입점**(`textSemanticRoleDesc` 뒤)·같은
+     * 생성 방식이다. 새 레이아웃 파일을 만들지 않는 것이 그 자리의 기존 관행이다.
+     *
+     * 목적문 한 줄이 함께 선다(R-25 — "무엇이 어디서 어떻게"). 스위치만 두면 고급탭의
+     * "뭐가 뭐지" 부류가 하나 더 생긴다.
+     */
+    private fun setupDeathWhileAliveSwitch(binding: DialogFieldEditBinding) {
+        val density = resources.displayMetrics.density
+        val ctx = requireContext()
+
+        val container = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (8 * density).toInt() }
+        }
+
+        val switch = androidx.appcompat.widget.SwitchCompat(ctx).apply {
+            text = getString(R.string.death_while_alive_label)
+            textSize = 14f
+            // 기본은 켬이다 — 끔이 기본이면 업데이트 뒤에도 값이 계속 사라진다
+            // ([DeathWhileAliveLink.enabledInConfig]가 그 기본값의 단일 소스다).
+            isChecked = true
+            minHeight = (48 * density).toInt()
+        }
+        container.addView(switch)
+
+        val purpose = android.widget.TextView(ctx).apply {
+            text = getString(R.string.death_while_alive_purpose)
+            textSize = 12f
+            setTextColor(ctx.getColor(R.color.text_secondary))
+        }
+        container.addView(purpose)
+
+        val parent = binding.textSemanticRoleDesc.parent as? android.view.ViewGroup
+        if (parent != null) {
+            val descIndex = parent.indexOfChild(binding.textSemanticRoleDesc)
+            // 연동 규칙 컨테이너가 이미 그 자리에 들어갔으므로 그 **뒤**에 선다
+            // (둘 다 descIndex + 1에 넣으면 차례가 뒤집힌다).
+            val ruleIndex = linkageRuleContainer?.let { parent.indexOfChild(it) } ?: -1
+            parent.addView(container, if (ruleIndex >= 0) ruleIndex + 1 else descIndex + 1)
+        }
+
+        deathWhileAliveContainer = container
+        deathWhileAliveSwitch = switch
     }
 
     private fun setupRandomSection(binding: DialogFieldEditBinding) {
@@ -2423,6 +2483,11 @@ class FieldEditDialog : DialogFragment() {
                 } catch (_: Exception) {}
             }
             // ALIVE면 기존 aliveValue/deadValue 보존 (편집 시 config에 반영)
+            if (semanticRole == SemanticRole.DEATH_YEAR) {
+                deathWhileAliveContainer?.visibility = View.VISIBLE
+                deathWhileAliveSwitch?.isChecked =
+                    com.novelcharacter.app.util.DeathWhileAliveLink.enabledInConfig(field.config)
+            }
             if (semanticRole == SemanticRole.ALIVE) {
                 try {
                     val configJson = org.json.JSONObject(field.config)
@@ -3185,6 +3250,12 @@ class FieldEditDialog : DialogFragment() {
             if (role != null) {
                 config["semanticRole"] = role.key
                 // AGE 역할이면 연동 규칙 저장
+                if (role == SemanticRole.DEATH_YEAR) {
+                    // **켬도 적는다** — 기본값과 같아도 적어 두면 사용자가 한 번 손댄 필드와
+                    // 손대지 않은 필드가 같은 글자를 든다(읽는 쪽은 부재도 켬으로 읽는다).
+                    config[com.novelcharacter.app.util.DeathWhileAliveLink.CONFIG_KEY] =
+                        deathWhileAliveSwitch?.isChecked ?: true
+                }
                 if (role == SemanticRole.AGE) {
                     val rulePos = linkageRuleSpinner?.selectedItemPosition ?: 0
                     config["linkageRule"] = if (rulePos == 1) StandardYearLink.RULE_BIRTH_ANCHOR else StandardYearLink.RULE_AGE_ANCHOR

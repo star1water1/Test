@@ -504,4 +504,138 @@ class ConsistencyCheckerTest {
         assertEquals(StandardYearLink.AUTO, StandardYearLink.valueFor(true))
         assertEquals(StandardYearLink.NONE, StandardYearLink.valueFor(false))
     }
+
+    // ── '생존'인데 사망연도가 이미 지났다 (2026.11.29) ─────────────────────────
+
+    private fun aliveRow(charId: Long, marker: String = CharacterStateChange.ALIVE_MARKER_ALIVE) =
+        CharacterStateChange(
+            characterId = charId, year = 0,
+            fieldKey = CharacterStateChange.KEY_ALIVE, newValue = marker
+        )
+
+    private fun deathRow(charId: Long, year: Int) = CharacterStateChange(
+        characterId = charId, year = year,
+        fieldKey = CharacterStateChange.KEY_DEATH, newValue = year.toString()
+    )
+
+    private fun deathLinkRow(charId: Long, value: String) = CharacterStateChange(
+        characterId = charId, year = 0,
+        fieldKey = DeathWhileAliveLink.KEY, newValue = value
+    )
+
+    @Test
+    fun `생존인데 사망연도가 표준연도보다 앞서면 잡는다`() {
+        // 표준연도 1000 · 사망 980 → 그 해에는 이미 죽어 있다.
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 980))
+        )
+
+        val found = ConsistencyChecker.check(s).aliveWithPastDeathYear
+
+        assertEquals(1, found.size)
+        val m = found.single()
+        assertEquals(1L, m.characterId)
+        assertEquals(980, m.deathYear)
+        assertEquals(1000, m.standardYear)
+    }
+
+    /**
+     * **표준연도 뒤에 죽는 인물은 모순이 아니다** — 이 판이 세운 규칙 자체다
+     * ([AliveAtYear]가 사망연도 이전 시점을 ALIVE로 판정한다). 여기서 오탐하면 *맞는
+     * 데이터를 고치라고 권하는* 카드가 뜬다.
+     */
+    @Test
+    fun `생존이고 사망연도가 표준연도보다 뒤면 잡지 않는다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 1200))
+        )
+        assertTrue(ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+    }
+
+    /** 사망연도 = 표준연도는 그 해에 죽은 것이다 — '생존'과 부딪친다. */
+    @Test
+    fun `사망연도가 표준연도와 같으면 잡는다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 1000))
+        )
+        assertEquals(1, ConsistencyChecker.check(s).aliveWithPastDeathYear.size)
+    }
+
+    @Test
+    fun `생존이 아니면 잡지 않는다`() {
+        for (marker in listOf(
+            CharacterStateChange.ALIVE_MARKER_DEAD,
+            CharacterStateChange.ALIVE_MARKER_UNKNOWN
+        )) {
+            val s = snapshot(
+                characters = listOf(character(1)),
+                stateChanges = listOf(aliveRow(1, marker), deathRow(1, 980))
+            )
+            assertTrue(marker, ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+        }
+    }
+
+    /** 연동을 명시적으로 끈 어긋남은 **의도된 것이다** — `__std_year_link = none`과 같은 근거. */
+    @Test
+    fun `연동을 끈 캐릭터는 검사에서 뺀다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(
+                aliveRow(1), deathRow(1, 980), deathLinkRow(1, DeathWhileAliveLink.NONE)
+            )
+        )
+        assertTrue(ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+    }
+
+    @Test
+    fun `연동이 켜져 있다고 적혀 있으면 검사한다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(
+                aliveRow(1), deathRow(1, 980), deathLinkRow(1, "auto:980")
+            )
+        )
+        assertEquals(1, ConsistencyChecker.check(s).aliveWithPastDeathYear.size)
+    }
+
+    /** 연도 `0`은 *미상* 자리표시자다 — 형제 검사들과 같은 갈래(거짓 고지를 만들지 않는다). */
+    @Test
+    fun `사망연도 0은 모름이라 잡지 않는다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 0))
+        )
+        assertTrue(ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+    }
+
+    @Test
+    fun `표준연도가 없는 작품은 판정할 축이 없다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            novels = listOf(Novel(id = novelId, title = "본편", universeId = universeId, standardYear = null)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 980))
+        )
+        assertTrue(ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+    }
+
+    @Test
+    fun `사망 이력이 없으면 잡을 것이 없다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1))
+        )
+        assertTrue(ConsistencyChecker.check(s).aliveWithPastDeathYear.isEmpty())
+    }
+
+    @Test
+    fun `총계에 함께 센다`() {
+        val s = snapshot(
+            characters = listOf(character(1)),
+            stateChanges = listOf(aliveRow(1), deathRow(1, 980))
+        )
+        assertEquals(1, ConsistencyChecker.check(s).total)
+    }
 }

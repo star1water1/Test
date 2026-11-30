@@ -140,6 +140,12 @@ class CharacterSaveCoordinator(
          */
         fun requestedNameBankEntryId(): Long? = null
 
+        /**
+         * 폼이 그린 **사망 이력 연동 토글**의 값. `null`이면 토글이 없었다 — 사망연도 역할
+         * 필드가 폼에 없거나 그 필드의 설정이 꺼져 있다(그때는 저장이 건너뛴다).
+         */
+        fun deathWhileAliveLinked(): Boolean? = null
+
         /** 은행 링크를 실제로 맞춘 뒤 호출된다 — 호스트가 고른 값을 비운다(다음 저장에 재사용 방지). */
         fun onNameBankLinkApplied() {}
     }
@@ -464,6 +470,8 @@ class CharacterSaveCoordinator(
         val tagList = MultiValueInput.parse(snapshot.tags)
         val coveredIds = host.coveredFieldDefinitionIds().toSet()
         val nameBankEntryId = host.requestedNameBankEntryId()
+        // 뷰 수명을 떠나기 전에 폼의 토글 값을 얼린다(위 스냅샷과 같은 이유).
+        val deathLinked = host.deathWhileAliveLinked()
         val updating = isUpdate && targetCharacterId != -1L
         val fieldValues = resolvedFieldValues?.map { it.copy(characterId = if (updating) targetCharacterId else -1L) }
             ?: host.collectFieldValues(if (updating) targetCharacterId else -1L)
@@ -494,6 +502,9 @@ class CharacterSaveCoordinator(
                 applyPendingImageDeletes(pendingDeletes)
             }
             syncNameBankLink(saved.id, character.name, nameBankEntryId)
+            // 사망 이력 연동 토글 — **저장 뒤에** 반영한다(신규 캐릭터는 그 전까지 id가 없다.
+            // 같은 근거로 이름은행 링크도 여기 있다). 값이 그대로면 아무것도 하지 않는다.
+            viewModel.applyDeathWhileAliveLink(saved.id, deathLinked)
             CharacterViewModel.FormSaveReceipt(saved.id, deleted, saved.preserved, saved.keptGlobal)
         }
     }

@@ -120,7 +120,7 @@ import com.novelcharacter.app.util.stringOr
         NaturalBatchAppliedOperation::class,
         NaturalBatchRowChange::class
     ],
-    version = 60,
+    version = 61,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2396,6 +2396,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * **양방향 관계 호칭** (2026.11.29 사용자 요청) — 관계 한 행에 *말하는 쪽마다* 호칭 한 칸.
+         *
+         * 두 열은 nullable이라 `ALTER TABLE ADD COLUMN` 두 줄로 끝난다(그 nullable이 규약인
+         * 이유는 [com.novelcharacter.app.data.model.CharacterRelationship.labelFrom1]의 KDoc —
+         * R-2). 기존 행은 null로 남고, 그것이 *호칭이 없다*는 뜻이다. 인덱스는 건드리지 않는다 —
+         * 이 두 칸은 자연키도 참조도 아니다.
+         */
+        private val MIGRATION_60_61 = object : Migration(60, 61) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `character_relationships` ADD COLUMN `labelFrom1` TEXT")
+                db.execSQL("ALTER TABLE `character_relationships` ADD COLUMN `labelFrom2` TEXT")
+            }
+        }
+
         @JvmField
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -2456,7 +2471,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_56_57,
             MIGRATION_57_58,
             MIGRATION_58_59,
-            MIGRATION_59_60
+            MIGRATION_59_60,
+            MIGRATION_60_61
         )
 
         fun getDatabase(context: Context): AppDatabase {
