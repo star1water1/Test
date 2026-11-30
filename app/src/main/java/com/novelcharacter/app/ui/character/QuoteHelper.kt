@@ -12,7 +12,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.CharacterQuote
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.databinding.DialogQuoteEditBinding
-import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
+import com.novelcharacter.app.databinding.SectionCharacterQuotesBinding
 import com.novelcharacter.app.ui.adapter.CharacterQuoteAdapter
 import com.novelcharacter.app.util.setValidatedPositiveButton
 import com.novelcharacter.app.util.showInlineError
@@ -29,7 +29,7 @@ import com.novelcharacter.app.util.showInlineError
  * 화면마다 달라지고, 그러면 생일 모달·대결 카드가 집는 대사와 목록의 맨 위가 어긋난다.
  */
 class QuoteHelper(
-    private val binding: FragmentCharacterDetailBinding,
+    private val binding: SectionCharacterQuotesBinding,
     private val viewModel: CharacterViewModel,
     private val viewLifecycleOwner: LifecycleOwner,
     private val characterId: Long,

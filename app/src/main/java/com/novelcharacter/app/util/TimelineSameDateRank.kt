@@ -1,0 +1,68 @@
+package com.novelcharacter.app.util
+
+import com.novelcharacter.app.data.model.TimelineEvent
+
+/**
+ * 엑셀 '사건 연표' 시트의 **'정렬순서' 칸**이 실어 나르는 값 — 같은 날짜 안의 차례 (순수 로직).
+ *
+ * ## 왜 있는가 (사용자 보고 2026.12.01 — "엑셀에서 연표 정렬 순서가 꼬인다")
+ *
+ * `displayOrder`는 DAO 술어 `ORDER BY year, month, day, displayOrder`의 **같은 날짜 안
+ * 타이브레이크**일 뿐이다([TimelineDisplayOrder] KDoc). 그런데 종전 내보내기는 그 저장값을
+ * 그대로 적었고, 저장값에는 **옛 가져오기가 남긴 시트 전체의 행 번호**(새 행의 기본값이 행
+ * 번호였다)가 섞여 있었다. 실측(사용자 파일 2026.11.30, 139행): 행은 연도순(-20000 → 1500)으로
+ * 바르게 나갔는데 이 칸은 3, 4, … 69, 71, 72, 70, 74, **138**, 75 … 103, **136**, 104 … 처럼
+ * 연도와 어긋난 숫자를 들었다. 머리가 '정렬순서'이니 사람도 AI도 이 칸으로 시트를 정렬하고,
+ * 그러면 연표가 실제로 꼬인다 — 앱 안에서는 그 숫자가 같은 날짜 안에서만 쓰여 멀쩡해 보인다.
+ *
+ * 그래서 이 칸은 이제 **같은 날짜(연·월·일) 안에서 몇 번째인가**(1부터)만 싣는다. 대부분의
+ * 사건은 1이고, 같은 날짜에 사건이 여럿일 때만 2, 3…이 선다 — 시트 전체의 차례로 읽힐 여지가
+ * 없다. 시트의 행 순서 자체는 DAO 술어 그대로(연도순, 음수=기원전이 앞)다.
+ *
+ * ## 왜 저장값을 이 숫자로 바꿔 쓰지 않는가
+ *
+ * 가져오기의 '변경' 판정은 `merged != existing`이다. 파일의 차례를 그대로 저장값에 쓰면
+ * 아무것도 안 고친 왕복에서도 저장값(예: 57)과 차례(1)가 달라 **사건 전부가 '수정'으로 잡힌다**.
+ * [resolve]는 파일 값이 *지금 저장된 순서와 같은 뜻*이면 저장값을 그대로 둔다 — 옛 파일이 든
+ * 저장값 그대로의 숫자도, 새 파일이 든 차례도 같은 뜻으로 받는다.
+ */
+object TimelineSameDateRank {
+
+    /**
+     * 시간순 목록(DAO 술어 그대로의 차례) → 사건 id별 같은 날짜 안 차례(**1부터**).
+     *
+     * 정렬을 다시 하지 않는다 — 넘어온 차례가 곧 앱이 보여 주는 차례이고, 정렬 규칙을 여기서
+     * 다시 적으면 DAO 술어와 두 벌이 된다([TimelineDisplayOrder.arrange]와 같은 근거).
+     */
+    fun of(chronological: List<TimelineEvent>): Map<Long, Int> {
+        val result = HashMap<Long, Int>(chronological.size * 2)
+        var previous: TimelineDisplayOrder.DateKey? = null
+        var rank = 0
+        for (event in chronological) {
+            val key = TimelineDisplayOrder.dateKeyOf(event)
+            rank = if (key == previous) rank + 1 else 1
+            previous = key
+            result[event.id] = rank
+        }
+        return result
+    }
+
+    /**
+     * 가져오기에서 기존 사건의 '정렬순서' 칸을 저장할 `displayOrder`로 옮긴다.
+     *
+     * @param existingDisplayOrder 지금 저장된 값
+     * @param existingRank 가져오기 **전** DB 기준의 같은 날짜 안 차례([of]) — 이 시트가 방금
+     *   만든 사건이면 null
+     * @param fileValue 파일의 칸(빈칸·열 없음이면 null)
+     * @param dateChanged 이 행이 사건의 연·월·일을 바꿨는가 — 바뀌었으면 옛 날짜의 차례는
+     *   새 날짜에서 뜻이 없다
+     */
+    fun resolve(existingDisplayOrder: Int, existingRank: Int?, fileValue: Int?, dateChanged: Boolean): Int = when {
+        fileValue == null -> existingDisplayOrder
+        // 옛 내보내기는 저장값을 그대로 적었다 — 그 파일은 안 고쳤으면 같은 숫자를 든다.
+        fileValue == existingDisplayOrder -> existingDisplayOrder
+        // 새 내보내기의 차례 — 안 고쳤으면 지금 차례와 같다.
+        !dateChanged && existingRank != null && fileValue == existingRank -> existingDisplayOrder
+        else -> fileValue
+    }
+}

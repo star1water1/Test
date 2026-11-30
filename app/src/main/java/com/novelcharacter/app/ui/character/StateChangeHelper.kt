@@ -16,7 +16,7 @@ import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.databinding.DialogStateChangeBinding
-import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
+import com.novelcharacter.app.databinding.SectionCharacterStateChangesBinding
 import com.novelcharacter.app.ui.adapter.StateChangeAdapter
 import com.novelcharacter.app.util.DetailListSort
 import com.novelcharacter.app.util.StateChangeFieldNames
@@ -24,7 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class StateChangeHelper(
-    private val binding: FragmentCharacterDetailBinding,
+    private val binding: SectionCharacterStateChangesBinding,
     private val viewModel: CharacterViewModel,
     private val viewLifecycleOwner: LifecycleOwner,
     private val characterId: Long,

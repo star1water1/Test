@@ -31,7 +31,7 @@ import com.novelcharacter.app.util.showInlineError
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterRelationship
 import com.novelcharacter.app.data.model.CharacterRelationshipChange
-import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
+import com.novelcharacter.app.databinding.SectionCharacterRelationshipsBinding
 import com.novelcharacter.app.ui.adapter.RelationshipAdapter
 import com.novelcharacter.app.ui.adapter.RelationshipDisplayItem
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -40,7 +40,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class RelationshipHelper(
-    private val binding: FragmentCharacterDetailBinding,
+    private val binding: SectionCharacterRelationshipsBinding,
     private val viewModel: CharacterViewModel,
     private val viewLifecycleOwner: LifecycleOwner,
     private val characterId: Long,
@@ -48,7 +48,15 @@ class RelationshipHelper(
     private val getString: (Int) -> String,
     private val getFormattedString: (Int, Array<out Any>) -> String,
     private val navController: () -> NavController,
-    private val isBindingAlive: () -> Boolean = { true }
+    private val isBindingAlive: () -> Boolean = { true },
+    /**
+     * 줄을 짧게 눌렀을 때 상대 캐릭터의 상세로 넘어가는가.
+     *
+     * 캐릭터 **편집** 화면에서는 끈다 — 저장하지 않은 폼을 두고 다른 캐릭터로 넘어가게 되기 때문이다
+     * (`navigateSafe`가 출발지가 상세가 아니면 그냥 무시해서, 켜 두면 눌러도 반응이 없는 줄이 된다).
+     * 끄면 짧게 눌러도 길게 누른 것과 같은 선택지(편집·관계 변화·삭제)가 뜬다.
+     */
+    private val openOtherOnTap: Boolean = true
 ) {
     private lateinit var relationshipAdapter: RelationshipAdapter
     private var relationshipJob: Job? = null
@@ -68,8 +76,12 @@ class RelationshipHelper(
     fun setup() {
         relationshipAdapter = RelationshipAdapter(
             onClick = { item ->
-                val bundle = Bundle().apply { putLong("characterId", item.otherCharacterId) }
-                navController().navigateSafe(R.id.characterDetailFragment, R.id.characterDetailFragment, bundle)
+                if (openOtherOnTap) {
+                    val bundle = Bundle().apply { putLong("characterId", item.otherCharacterId) }
+                    navController().navigateSafe(R.id.characterDetailFragment, R.id.characterDetailFragment, bundle)
+                } else {
+                    showRelationshipOptionsDialog(item)
+                }
             },
             onLongClick = { item ->
                 showRelationshipOptionsDialog(item)

@@ -283,6 +283,10 @@ class FactionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** 세계관의 세력 목록 — 캐릭터 쪽에서 세력에 넣을 때의 후보([FactionMembershipDialogs.showJoinForCharacter]). */
+    suspend fun getFactionsForUniverse(universeId: Long): List<Faction> =
+        factionRepository.getFactionsByUniverseList(universeId)
+
     /** 세계관에 속한 캐릭터 목록 (멤버 추가 시 선택용) */
     suspend fun getCharactersForUniverse(universeId: Long): List<com.novelcharacter.app.data.model.Character> {
         return try {

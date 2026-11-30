@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ImageView
-import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
@@ -22,7 +21,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.novelcharacter.app.util.DetailListSort
-import com.novelcharacter.app.util.factionSpanLabel
 import com.novelcharacter.app.util.dismissSafely
 import com.novelcharacter.app.util.navigateSafe
 import com.novelcharacter.app.util.notifyResult
@@ -32,19 +30,16 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.chip.Chip
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import android.content.res.ColorStateList
 import android.graphics.Color
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
-import com.novelcharacter.app.data.model.FactionMembership
 import com.novelcharacter.app.data.repository.FactionRepository
 import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.share.CardTheme
 import com.novelcharacter.app.share.CharacterCardRenderer
 import com.novelcharacter.app.share.PdfConfig
 import com.novelcharacter.app.share.PdfExporter
-import com.novelcharacter.app.ui.adapter.TimelineAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,10 +83,6 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
      */
     private var bodyPeerMeasurements: List<com.novelcharacter.app.util.BodyMeasurements> = emptyList()
 
-    /** 관련 사건의 보기 정렬(B-85)과 그 원본. 정렬만 바꿀 때 DB를 다시 읽지 않기 위해 들고 있는다. */
-    private var eventSortMode = DetailListSort.EventMode.CHRONO
-    private var currentEvents: List<com.novelcharacter.app.data.model.TimelineEvent> = emptyList()
-
     // Helpers
     private lateinit var fieldRenderer: DynamicFieldRenderer
     private lateinit var timeSliderHelper: TimeSliderHelper
@@ -111,6 +102,11 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
     private var stateChangeFieldChoices: List<FieldDefinition> = emptyList()
     private lateinit var relationshipHelper: RelationshipHelper
     private lateinit var quoteHelper: QuoteHelper
+    private lateinit var eventsSection: CharacterEventsSection
+    private lateinit var factionSection: CharacterFactionSection
+
+    /** 소속 세력 카드의 가입·탈퇴 저장 — 세력 화면과 같은 뷰모델·같은 경로다. */
+    private val factionViewModel: com.novelcharacter.app.ui.faction.FactionViewModel by viewModels()
 
     private val factionRepository: FactionRepository by lazy {
         (requireActivity().application as NovelCharacterApp).factionRepository
@@ -159,11 +155,11 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         relationshipHelper.setup()
         quoteHelper.setup()
         observeCharacter()
-        observeEvents()
+        eventsSection.setupAndObserve()
         stateChangeHelper.observe()
         relationshipHelper.observe()
         quoteHelper.observe()
-        observeFactions()
+        factionSection.setupAndObserve()
         loadCharacterStats()
     }
 
@@ -215,7 +211,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         )
 
         stateChangeHelper = StateChangeHelper(
-            binding = binding,
+            binding = binding.stateChangesSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
             characterId = characterId,
@@ -226,7 +222,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         )
 
         quoteHelper = QuoteHelper(
-            binding = binding,
+            binding = binding.quotesSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
             characterId = characterId,
@@ -235,7 +231,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         )
 
         relationshipHelper = RelationshipHelper(
-            binding = binding,
+            binding = binding.relationshipsSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
             characterId = characterId,
@@ -244,6 +240,33 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             getFormattedString = { id, args -> getString(id, *args) },
             navController = { findNavController() },
             isBindingAlive = { _binding != null }
+        )
+
+        eventsSection = CharacterEventsSection(
+            fragment = this,
+            section = binding.eventsSection,
+            viewModel = viewModel,
+            characterId = characterId,
+            novelIdForNewEvent = { cachedCharacter?.novelId }
+        )
+
+        factionSection = CharacterFactionSection(
+            fragment = this,
+            section = binding.factionSection,
+            characterViewModel = viewModel,
+            factionViewModel = factionViewModel,
+            factionRepository = factionRepository,
+            characterId = characterId,
+            isBindingAlive = { _binding != null },
+            // 상세에서는 그 세력의 관리 화면으로 가는 길을 남긴다 — 종전에 칩이 하던 일이다.
+            extraItems = { faction ->
+                listOf(getString(R.string.character_faction_open_manage) to {
+                    val bundle = Bundle().apply { putLong("universeId", faction.universeId) }
+                    findNavController().navigateSafe(
+                        R.id.characterDetailFragment, R.id.factionManageFragment, bundle
+                    )
+                })
+            }
         )
     }
 
@@ -303,224 +326,12 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         }
     }
 
-    private fun observeEvents() {
-        val timelineAdapter = TimelineAdapter(
-            onClick = { event -> showEventEditDialog(event) },
-            onLongClick = { event -> showEventActions(event) },
-            coroutineScope = viewLifecycleOwner.lifecycleScope,
-            loadCharactersForEvent = { eventId -> viewModel.getCharactersForEvent(eventId) }
-        )
-        binding.eventsRecyclerView.layoutManager = LinearLayoutManager(requireContext())
-        binding.eventsRecyclerView.adapter = timelineAdapter
-
-        viewModel.getEventsForCharacter(characterId).observe(viewLifecycleOwner) { events ->
-            currentEvents = events
-            renderEvents(timelineAdapter)
-        }
-
-        // 사건 추가 버튼
-        binding.btnAddEvent.setOnClickListener {
-            com.novelcharacter.app.ui.timeline.EventEditDialogFragment.show(
-                childFragmentManager,
-                preSelectedCharacterIds = setOf(characterId),
-                preSelectedNovelIds = listOfNotNull(cachedCharacter?.novelId)
-            )
-        }
-
-        // 보기 정렬(B-85) — 사건에는 저장 순서가 없어 순서 편집과 충돌하지 않는다.
-        eventSortMode = CharacterDetailSortPrefs.eventMode(requireContext())
-        updateEventSortButton()
-        binding.btnSortEvents.setOnClickListener { anchor ->
-            val modes = DetailListSort.EventMode.values()
-            PopupMenu(requireContext(), anchor).apply {
-                modes.forEachIndexed { i, m -> menu.add(0, i, i, eventSortLabelRes(m)) }
-                setOnMenuItemClickListener { item ->
-                    eventSortMode = modes[item.itemId]
-                    CharacterDetailSortPrefs.setEventMode(requireContext(), eventSortMode)
-                    updateEventSortButton()
-                    renderEvents(timelineAdapter)
-                    true
-                }
-                show()
-            }
-        }
-    }
-
-    /** 보이는 순서만 만든다 — 정렬을 바꿔도 DB를 다시 읽지 않는다(원칙 04). */
-    private fun renderEvents(adapter: TimelineAdapter) {
-        adapter.submitEventList(currentEvents.sortedWith(DetailListSort.events(eventSortMode)))
-    }
-
-    private fun updateEventSortButton() {
-        binding.btnSortEvents.setText(eventSortLabelRes(eventSortMode))
-    }
-
-    private fun eventSortLabelRes(mode: DetailListSort.EventMode): Int = when (mode) {
-        DetailListSort.EventMode.CHRONO -> R.string.sort_year_asc
-        DetailListSort.EventMode.CHRONO_DESC -> R.string.sort_year_desc
-        DetailListSort.EventMode.RECENT_ADDED -> R.string.sort_recent_added
-    }
-
-    private fun showEventEditDialog(event: com.novelcharacter.app.data.model.TimelineEvent) {
-        com.novelcharacter.app.ui.timeline.EventEditDialogFragment.show(childFragmentManager, event)
-    }
-
     /**
-     * 사건 롱프레스 동작 — 편집 / 이 캐릭터에서 연결 해제 / 삭제.
-     *
-     * 종전에는 캐릭터 화면의 사건 목록이 아무 반응도 하지 않아 사건을 고치거나 지우려면
-     * 반드시 연표 탭으로 가야 했다(원칙 04). '연결 해제'를 '삭제'와 따로 두는 이유는
-     * 사건이 여러 캐릭터의 공유물이기 때문이다 — 여기서 지우면 다른 캐릭터의 연표에서도
-     * 사라지므로, 그 사실을 확인 다이얼로그로 먼저 말한다(원칙: 무통보 파괴 금지).
+     * 사건 편집 창의 재료 — 편집 화면과 같은 것을 쓴다([CharacterEventsSection.dataProvider]).
      */
-    private fun showEventActions(event: com.novelcharacter.app.data.model.TimelineEvent) {
-        val items = arrayOf(
-            getString(R.string.edit),
-            getString(R.string.event_unlink_from_character),
-            getString(R.string.delete)
-        )
-        val title = "${getString(R.string.event_year_format, event.year)} — ${event.description.take(50)}"
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showEventEditDialog(event)
-                    1 -> viewModel.unlinkEventFromCharacter(event.id, characterId)
-                    2 -> confirmDeleteEvent(event)
-                }
-            }
-            .show()
-    }
-
-    private fun confirmDeleteEvent(event: com.novelcharacter.app.data.model.TimelineEvent) {
-        viewLifecycleOwner.lifecycleScope.launch {
-            // 이 사건에 몇 명이 걸려 있는지 먼저 센다 — "나만의 사건"인지 "공유 사건"인지에 따라
-            // 삭제의 파급이 다르고, 그 차이를 모르면 동의라고 할 수 없다.
-            val others = try {
-                viewModel.getCharacterIdsForEvent(event.id).count { it != characterId }
-            } catch (_: Exception) {
-                0
-            }
-            if (!isAdded) return@launch
-            val message = if (others > 0) {
-                getString(R.string.event_delete_shared_confirm, event.description, others)
-            } else {
-                getString(R.string.event_delete_confirm, event.description)
-            }
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.delete)
-                .setMessage(message)
-                .setPositiveButton(R.string.delete) { _, _ -> viewModel.deleteEvent(event) }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
-        }
-    }
-
     override fun eventDialogDataProvider(): com.novelcharacter.app.ui.timeline.EventEditDialogFragment.DataProvider =
-        object : com.novelcharacter.app.ui.timeline.EventEditDialogFragment.DataProvider {
-            override suspend fun getAllNovelsList() = viewModel.getAllNovelsList()
-            override suspend fun getAllCharactersList() = viewModel.getAllCharactersList()
-            override suspend fun getCharacterIdsForEvent(eventId: Long) = viewModel.getCharacterIdsForEvent(eventId)
-            override suspend fun getNovelIdsForEvent(eventId: Long) = viewModel.getNovelIdsForEvent(eventId)
-            override suspend fun getEventFieldsForUniverse(universeId: Long?) = viewModel.getEventFieldsForUniverse(universeId)
-            override suspend fun getEventFieldValuesForEvent(eventId: Long) = viewModel.getEventFieldValuesForEvent(eventId)
-            override suspend fun insertEventField(field: com.novelcharacter.app.data.model.FieldDefinition) =
-                viewModel.insertEventField(field)
-            override fun insertEvent(event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) { viewModel.insertEvent(event, characterIds, novelIds, fieldSubmission) }
-            override fun updateEvent(event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) { viewModel.updateEvent(event, characterIds, novelIds, fieldSubmission) }
-            override suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<com.novelcharacter.app.data.model.TimelineEvent> {
-                return when {
-                    novelIds.isNotEmpty() ->
-                        novelIds.flatMap { viewModel.getEventsByNovelList(it) }.distinctBy { it.id }
-                    universeId != null -> viewModel.getEventsByUniverseList(universeId)
-                    else -> viewModel.getAllEventsList()
-                }
-            }
-            override fun updateEventAndShiftOthers(
-                event: com.novelcharacter.app.data.model.TimelineEvent, characterIds: List<Long>, novelIds: List<Long>,
-                shiftDirection: com.novelcharacter.app.ui.timeline.EventEditDialogFragment.ShiftDirection,
-                delta: Int, originalNovelIds: List<Long>, originalUniverseId: Long?,
-                fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission
-            ) {
-                viewModel.updateEventAndShiftOthers(event, characterIds, novelIds, shiftDirection, delta, originalNovelIds, originalUniverseId, fieldSubmission)
-            }
-        }
+        CharacterEventsSection.dataProvider(viewModel)
 
-    private fun observeFactions() {
-        factionRepository.getMembershipsByCharacter(characterId).observe(viewLifecycleOwner) { memberships ->
-            viewLifecycleOwner.lifecycleScope.launch {
-                if (_binding == null) return@launch
-                binding.factionChipGroup.removeAllViews()
-
-                if (memberships.isEmpty()) {
-                    binding.factionChipGroup.visibility = View.GONE
-                    binding.factionEmptyText.visibility = View.VISIBLE
-                    return@launch
-                }
-
-                binding.factionChipGroup.visibility = View.VISIBLE
-                binding.factionEmptyText.visibility = View.GONE
-
-                for (membership in memberships) {
-                    val faction = factionRepository.getFactionById(membership.factionId) ?: continue
-                    if (_binding == null) return@launch
-                    val ctx = context ?: return@launch
-
-                    val isDeparted = membership.leaveType == FactionMembership.LEAVE_DEPARTED
-                    // 세력 멤버 목록은 '1000년~' · '탈퇴 (1500년)'을 보여 주는데 이쪽은 이름뿐이라,
-                    // 같은 소속이 어디서 보느냐에 따라 아는 것이 달랐다. 표기는 세력 화면과 같은
-                    // 자리(factionSpanLabel)에서 가져온다.
-                    val span = ctx.factionSpanLabel(membership.joinYear, membership.leaveYear)
-                    val chipText = when {
-                        isDeparted && span != null ->
-                            getString(R.string.faction_chip_departed_span, faction.name, span)
-                        isDeparted -> getString(R.string.faction_chip_departed, faction.name)
-                        span != null -> getString(R.string.faction_chip_span, faction.name, span)
-                        else -> faction.name
-                    }
-
-                    val chip = Chip(ctx).apply {
-                        text = chipText
-                        isClickable = true
-                        isCheckable = false
-
-                        val factionColor = try {
-                            Color.parseColor(faction.color)
-                        } catch (_: Exception) {
-                            Color.parseColor("#2196F3")
-                        }
-
-                        if (isDeparted) {
-                            // Outlined style for departed members
-                            chipBackgroundColor = ColorStateList.valueOf(Color.TRANSPARENT)
-                            chipStrokeColor = ColorStateList.valueOf(factionColor)
-                            chipStrokeWidth = 2f * resources.displayMetrics.density
-                            setTextColor(factionColor)
-                        } else {
-                            chipBackgroundColor = ColorStateList.valueOf(factionColor)
-                            // Determine text color based on background luminance
-                            val luminance = (0.299 * Color.red(factionColor) +
-                                    0.587 * Color.green(factionColor) +
-                                    0.114 * Color.blue(factionColor)) / 255.0
-                            setTextColor(if (luminance > 0.5) Color.BLACK else Color.WHITE)
-                        }
-
-                        setOnClickListener {
-                            val bundle = Bundle().apply {
-                                putLong("universeId", faction.universeId)
-                            }
-                            findNavController().navigateSafe(
-                                R.id.characterDetailFragment,
-                                R.id.factionManageFragment,
-                                bundle
-                            )
-                        }
-                    }
-                    binding.factionChipGroup.addView(chip)
-                }
-            }
-        }
-    }
 
     private fun displayCharacter(character: Character) {
         binding.toolbar.title = character.name
@@ -1423,7 +1234,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         relationshipHelper.cancelJob()
         timeSliderHelper.cancelJob()
         binding.imageViewPager.adapter = null
-        binding.eventsRecyclerView.adapter = null
+        binding.eventsSection.eventsRecyclerView.adapter = null
         quoteHelper.teardown()
         super.onDestroyView()
         _binding = null
