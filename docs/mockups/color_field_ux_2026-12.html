@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>색상 필드 UX 목업 (2026-12)</title>
+<style>
+  :root{
+    --bg:#101418; --surface:#1b2127; --surface2:#232b33; --outline:#3a444e;
+    --text:#e8edf2; --text2:#9fb0bf; --accent:#7fc4a8; --accent2:#2e4a3f;
+    --chip:#2a3540; --warn:#e0b26f;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{background:#0a0d10; color:var(--text); font-family:'Segoe UI',Roboto,'Noto Sans KR',sans-serif; padding:32px; line-height:1.5;}
+  h1{font-size:20px; margin-bottom:4px;}
+  .doc-note{color:var(--text2); font-size:13px; max-width:980px; margin-bottom:28px;}
+  .doc-note b{color:var(--text);}
+  .stage{display:flex; gap:36px; flex-wrap:wrap; align-items:flex-start;}
+  .col{width:380px;}
+  .col h2{font-size:15px; margin:0 0 10px 2px; color:var(--accent);}
+  .phone{background:var(--bg); border:1px solid var(--outline); border-radius:16px; padding:14px 16px 16px; box-shadow:0 8px 30px rgba(0,0,0,.5);}
+  .sheet{background:var(--bg); border:1px solid var(--outline); border-radius:22px 22px 16px 16px; padding:10px 16px 0; box-shadow:0 8px 30px rgba(0,0,0,.5); overflow:hidden;}
+  .grabber{width:36px; height:4px; border-radius:2px; background:var(--outline); margin:2px auto 10px;}
+  .ttl{font-size:15px; font-weight:700; display:flex; align-items:center; gap:8px;}
+  .ttl .sp{flex:1;}
+  .purpose{font-size:11.5px; color:var(--text2); margin:2px 0 10px;}
+  .notes{margin-top:14px; font-size:12.5px; color:var(--text2);}
+  .notes li{margin:0 0 7px 16px;}
+  .notes b{color:var(--text);}
+
+  /* 견본 */
+  .sw{width:28px; height:28px; border-radius:50%; flex:none; border:1px solid rgba(255,255,255,.18); cursor:pointer; position:relative; display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--text2);}
+  .sw.rough{border:2px dashed rgba(255,255,255,.75);}
+  .sw.unknown{background:transparent !important; border:1.5px solid var(--outline);}
+  .sw.empty{background:transparent !important; border:1.5px dashed var(--outline);}
+  .sw.sm{width:16px; height:16px; font-size:9px;}
+  .sw.xs{width:12px; height:12px; cursor:default;}
+
+  /* 폼 */
+  .group{border:1px solid var(--outline); border-radius:12px; background:var(--surface); padding:10px 12px; margin-bottom:12px;}
+  .group-h{display:flex; align-items:center; gap:8px; margin-bottom:6px;}
+  .group-h .t{font-weight:700; font-size:13.5px;}
+  .palette{display:flex; gap:3px; flex:1;}
+  .palette{gap:10px;} .palette .sw{width:20px; height:20px;}
+  .btn-tonal{background:var(--accent2); color:var(--accent); font-weight:700; font-size:12px; border-radius:16px; padding:6px 12px; border:none; cursor:pointer; flex:none;}
+  .btn-text{background:none; border:none; color:var(--accent); font-weight:700; font-size:12px; cursor:pointer; padding:6px 6px;}
+  .btn-fill{background:var(--accent); color:#0d1412; font-weight:700; font-size:13px; border-radius:18px; padding:8px 18px; border:none; cursor:pointer; flex:none;}
+  .btn-fill[disabled]{opacity:.4; cursor:default;}
+  .rels{display:flex; gap:5px; flex-wrap:wrap; margin:2px 0 6px;}
+  .rel{font-size:11px; background:var(--chip); color:var(--text2); border-radius:12px; padding:2px 9px;}
+  .rel b{color:var(--text); font-weight:600;}
+  .field{margin-top:10px;}
+  .flabel{font-size:11.5px; color:var(--text2); margin:0 0 3px 2px;}
+  .row{display:flex; align-items:center; gap:8px;}
+  .inp{flex:1; display:flex; align-items:center; gap:8px; background:var(--surface2); border:1px solid var(--outline); border-radius:8px; padding:6px 8px;}
+  .inp input{flex:1; background:none; border:none; color:var(--text); font-size:13.5px; font-family:inherit; outline:none; min-width:0;}
+  .inp input::placeholder{color:#66788a;}
+  .ic{width:30px; height:30px; border-radius:15px; background:var(--chip); display:flex; align-items:center; justify-content:center; font-size:13px; flex:none; cursor:pointer;}
+  .help{font-size:11px; color:var(--text2); margin:3px 0 0 46px;}
+  .help.warn{color:var(--warn);}
+  .slot{display:flex; align-items:center; gap:8px; margin-top:5px;}
+  .slot .sl{width:44px; font-size:12px; color:var(--text2); flex:none;}
+  .slot .nm{font-size:11px; color:var(--text2); width:92px; flex:none; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+  .chips{display:flex; gap:6px; flex-wrap:wrap; align-items:center;}
+  .cchip{display:flex; align-items:center; gap:6px; background:var(--chip); border-radius:15px; padding:3px 9px 3px 4px; font-size:12px; cursor:pointer;}
+  .cchip .x{color:var(--text2); font-size:11px; margin-left:2px;}
+  .cchip.add{padding:4px 10px; color:var(--accent); font-weight:700;}
+  .formfoot{display:flex; justify-content:flex-end; margin-top:12px;}
+  .target{outline:2px solid var(--accent); outline-offset:2px;}
+
+  /* 고르기 창 */
+  .slottabs{display:flex; background:var(--chip); border-radius:14px; padding:2px;}
+  .slottabs span{font-size:11px; padding:3px 9px; border-radius:12px; color:var(--text2); cursor:pointer;}
+  .slottabs span.on{background:var(--accent2); color:var(--accent); font-weight:700;}
+  .search{display:flex; align-items:center; gap:6px; background:var(--surface2); border:1px solid var(--outline); border-radius:18px; padding:6px 12px; margin-bottom:8px;}
+  .search input{flex:1; background:none; border:none; color:var(--text); font-size:12.5px; font-family:inherit; outline:none;}
+  .quick{display:flex; align-items:center; gap:5px; font-size:10.5px; color:var(--text2); margin-bottom:8px; flex-wrap:wrap;}
+  .quick .lab{margin-right:2px;}
+  .quick .sep{width:10px;}
+  .tabs{display:flex; gap:4px; margin-bottom:8px; overflow-x:auto;}
+  .tab{font-size:12px; border-radius:14px; padding:4px 11px; background:var(--chip); color:var(--text2); cursor:pointer; white-space:nowrap;}
+  .tab.on{background:var(--accent2); color:var(--accent); font-weight:700;}
+  .fams{display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px;}
+  .fam{display:flex; align-items:center; gap:5px; font-size:11.5px; border-radius:14px; padding:3px 10px 3px 4px; background:var(--chip); color:var(--text2); cursor:pointer; white-space:nowrap;}
+  .fam.on{background:var(--accent2); color:var(--accent); font-weight:700;}
+  .gridwrap{display:block;}
+  .axis-t{font-size:10px; color:var(--text2); margin:0 0 3px 2px;}
+  .grid{display:grid; grid-template-columns:repeat(5,1fr); gap:5px; flex:1;}
+  .cell{height:46px; border-radius:8px; cursor:pointer; border:2px solid transparent; position:relative;}
+  .cell.sel{border-color:#fff; box-shadow:0 0 0 2px var(--accent);}
+  .cell .cn{position:absolute; left:3px; right:3px; bottom:2px; font-size:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center;}
+  .axis-h{display:flex; justify-content:space-between; font-size:10px; color:var(--text2); margin:4px 2px 0;}
+  .crumb{font-size:11px; color:var(--text2); margin:6px 0 2px;}
+  .crumb a{color:var(--accent); cursor:pointer; text-decoration:none;}
+  .results{max-height:296px; overflow-y:auto;}
+  .res{display:flex; align-items:center; gap:9px; padding:5px 4px; border-bottom:1px solid var(--surface2); cursor:pointer; font-size:12.5px;}
+  .res .src{font-size:10.5px; color:var(--text2); margin-left:auto;}
+  .res.act{color:var(--accent); font-weight:700;}
+  .pfoot{position:sticky; bottom:0; background:var(--bg); border-top:1px solid var(--outline); margin:10px -16px 0; padding:10px 16px 14px;}
+  .pf1{display:flex; align-items:center; gap:10px;}
+  .big{width:44px; height:44px; border-radius:10px; flex:none; border:1px solid rgba(255,255,255,.2);}
+  .pf1 .nm{font-size:14px; font-weight:700;}
+  .pf1 .cd{font-size:11px; color:var(--text2);}
+  .pf1 .sp{flex:1;}
+  .tog{display:flex; align-items:center; gap:6px; font-size:10.5px; color:var(--text2); cursor:pointer;}
+  .sw-tog{width:30px; height:17px; border-radius:9px; background:var(--chip); position:relative; flex:none;}
+  .sw-tog::after{content:''; position:absolute; width:13px; height:13px; border-radius:50%; background:var(--text2); top:2px; left:2px; transition:.15s;}
+  .sw-tog.on{background:var(--accent2);} .sw-tog.on::after{left:15px; background:var(--accent);}
+  .pf2{display:flex; align-items:center; margin-top:8px;}
+  .pf2 .sp{flex:1;}
+  .wheel{width:200px; height:200px; border-radius:50%; background:conic-gradient(from 90deg, red, yellow, lime, cyan, blue, magenta, red); margin:6px auto; position:relative;}
+  .wheel::after{content:''; position:absolute; inset:34px; border-radius:50%; background:var(--bg);}
+  .wsq{position:absolute; inset:62px; z-index:1; border-radius:4px; background:linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,#B8322A);}
+  .codein{display:flex; gap:6px; justify-content:center; font-size:12px; color:var(--text2);}
+  .codein span{background:var(--surface2); border:1px solid var(--outline); border-radius:6px; padding:3px 8px;}
+  .stub{font-size:12px; color:var(--text2); padding:8px 2px;}
+  .imgstub{height:200px; border-radius:10px; background:linear-gradient(160deg,#B8322A 0 30%,#F1D3C2 30% 55%,#2A8C8C 55% 62%,#30343a 62%); position:relative;}
+  .loupe{position:absolute; left:52%; top:22%; width:46px; height:46px; border-radius:50%; border:3px solid #fff; background:#B8322A; box-shadow:0 2px 8px rgba(0,0,0,.6);}
+  .cands{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+  .cand{background:var(--surface2); border:1px solid var(--outline); border-radius:10px; padding:8px; cursor:pointer;}
+  .cand:hover{border-color:var(--accent);}
+  .cand .tag{font-size:10.5px; color:var(--accent); font-weight:700; margin-bottom:6px;}
+  .cand .dots{display:flex; gap:4px;}
+  .cand .dots .sw{width:26px; height:26px; cursor:pointer;}
+  .cand .nms{font-size:10px; color:var(--text2); margin-top:5px; line-height:1.35;}
+  .c1{display:flex; align-items:center; gap:8px; background:var(--surface2); border-radius:9px; padding:7px 9px; margin-bottom:5px; cursor:pointer;}
+  .c1 .nm{font-size:12.5px; font-weight:600;}
+  .c1 .cd{font-size:10.5px; color:var(--text2); margin-left:auto;}
+  .snack{position:absolute; left:12px; right:12px; bottom:12px; background:#2f3a44; color:var(--text); font-size:12px; border-radius:8px; padding:9px 12px; display:none; align-items:center; box-shadow:0 4px 14px rgba(0,0,0,.5);}
+  .snack .sp{flex:1;}
+  .relrow{display:flex; gap:5px; flex-wrap:wrap; margin:6px 0 10px;}
+  .lockrow{display:flex; align-items:center; gap:9px; padding:5px 2px; font-size:12.5px; border-bottom:1px solid var(--surface2);}
+  .lockrow .lk{width:28px; cursor:pointer; font-size:14px; text-align:center;}
+  .lockrow .fn{width:58px; color:var(--text2);}
+  .lockrow .vn{flex:1; font-size:11.5px;}
+  .lockrow.unl{color:var(--text2);}
+
+  /* 설정 */
+  .set{border:1px solid var(--outline); border-radius:12px; background:var(--surface); padding:10px 12px;}
+  .set .h{font-weight:700; font-size:13.5px; margin-bottom:8px;}
+  .seg{display:flex; background:var(--chip); border-radius:16px; padding:2px; margin-bottom:6px;}
+  .seg span{flex:1; text-align:center; font-size:12px; padding:5px 0; border-radius:14px; color:var(--text2); cursor:pointer;}
+  .seg span.on{background:var(--accent2); color:var(--accent); font-weight:700;}
+  .srow{display:flex; align-items:center; gap:8px; font-size:12.5px; margin-top:10px;}
+  .srow .sp{flex:1;}
+  .pur{font-size:11px; color:var(--text2); margin-top:2px;}
+  .schip{font-size:11.5px; background:var(--chip); border-radius:12px; padding:3px 10px; color:var(--text2); cursor:pointer;}
+  .schip.on{background:var(--accent2); color:var(--accent); font-weight:700;}
+  .banner{border:1px solid #4d6b5e; background:#1c2b25; border-radius:10px; padding:9px 11px; font-size:12px; margin-top:14px;}
+  .banner .a{color:var(--accent); font-weight:700; margin-top:4px; display:inline-block;}
+
+  /* 읽기 */
+  .read{border:1px solid var(--outline); border-radius:12px; background:var(--surface); padding:10px 12px;}
+  .rrow{display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--surface2); font-size:13px;}
+  .rrow:first-of-type{border-top:none;}
+  .rrow .k{width:72px; color:var(--text2); font-size:12px; flex:none;}
+  .rrow .v{flex:1; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center;}
+  .rrow .code{font-size:11px; color:var(--text2);}
+  .zoom{margin-top:14px; border:1px solid var(--outline); border-radius:14px; background:var(--bg); padding:14px; box-shadow:0 8px 30px rgba(0,0,0,.5);}
+  .zoom .bigsw{height:120px; border-radius:12px; display:flex; align-items:flex-end; padding:10px; font-size:18px; font-weight:700;}
+  .zoom table{width:100%; font-size:12px; margin-top:10px; border-collapse:collapse;}
+  .zoom td{padding:3px 0;} .zoom td:first-child{color:var(--text2); width:84px;}
+
+  /* v0.6 — 실제 앱 기준(10-11): 설명 12, 라벨 11, 본문 14, 이름 16. 작은 견본도 누르는 영역은 48 */
+  .hit{position:relative;} .hit::after{content:''; position:absolute; inset:-12px; border-radius:50%;}
+  .purpose,.help,.flabel,.rel,.cd,.code,.res .src,.stub,.notes li{font-size:12px !important;}
+  .cell .cn{font-size:11px !important;}
+  .noscroll{scrollbar-width:none;} .noscroll::-webkit-scrollbar{display:none;}
+  .quick{flex-wrap:nowrap !important; overflow-x:auto; height:48px; align-items:center; margin-bottom:4px !important;}
+  .qi{display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:44px; height:48px; cursor:pointer; flex:none;}
+  .qi .sw{width:24px; height:24px;} .qi .ql{font-size:11px; color:var(--text2); line-height:1.1; margin-top:2px;}
+  .qsep{width:1px; height:28px; background:var(--outline); margin:0 6px; flex:none;}
+  .tab{min-height:40px; display:flex; align-items:center; font-size:13px !important;}
+  .tabs{flex-wrap:nowrap;}
+  .fams{flex-wrap:nowrap !important; overflow-x:auto;}
+  .fam{min-height:36px; font-size:12.5px !important;}
+  .cell{height:54px !important;}
+  .gridfoot{display:flex; align-items:center; gap:6px; margin-top:4px;}
+  .gridfoot .crumb{flex:1; margin:0;}
+  .pf1 .nm{font-size:16px !important; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;}
+  .pfoot .row1{display:flex; align-items:center; gap:10px;}
+  .pfoot .info{flex:1; min-width:0;}
+  .pfoot .nmrow{display:flex; align-items:center; gap:4px;}
+  .pfoot .nmrow .nm{font-size:16px; font-weight:700; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;}
+  .iconbtn{width:36px; height:36px; border-radius:18px; background:none; border:none; color:var(--text2); cursor:pointer; flex:none; font-size:14px;}
+  .setrow{display:flex; align-items:center; gap:8px; font-size:13px; padding:8px 2px; border-bottom:1px solid var(--surface2); margin-bottom:6px; cursor:pointer;}
+  .setrow .sp{flex:1;}
+  .legend{display:flex; gap:12px; justify-content:center; font-size:11px; color:var(--text2); margin:2px 0 6px;}
+  .cand1{background:var(--surface2); border:1px solid var(--outline); border-radius:12px; padding:10px 12px; margin-bottom:8px; cursor:pointer;}
+  .cand1:hover{border-color:var(--accent);}
+  .cand1 .tag{font-size:12px; color:var(--accent); font-weight:700; margin-bottom:8px;}
+  .slots{display:flex; gap:14px;}
+  .slotc{display:flex; flex-direction:column; align-items:center; width:52px;}
+  .slotc .sw{width:32px; height:32px; cursor:pointer;}
+  .slotc .sn{font-size:11px; color:var(--text2); margin-top:3px; white-space:nowrap;}
+  /* 유지되는 색도 원래 불투명도 그대로 — 새 색과 어울리는지 비교하는 화면이다 */
+  .slotc .sn2{font-size:11px; color:var(--warn); white-space:nowrap;}
+  .slotc .lockb{position:absolute; right:-6px; top:-6px; font-size:10px; background:var(--bg); border-radius:8px; padding:0 2px;}
+  .slotc.chg .sw{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent);}
+  .cand1 .chg-names{font-size:12px; color:var(--text2); margin-top:8px;}
+  .unit{display:inline-flex; align-items:flex-start; gap:6px; max-width:100%;}
+  .unit .t{display:flex; flex-wrap:wrap; column-gap:6px; align-items:baseline; min-width:0;}
+  .slotline{display:flex; align-items:flex-start; gap:8px; padding:2px 0;}
+  .slotline .sl{width:44px; color:var(--text2); font-size:12px; flex:none; padding-top:1px;}
+  .rchip{display:inline-flex; align-items:center; gap:6px; background:var(--chip); border-radius:16px; padding:4px 10px 4px 5px; font-size:13px; margin:0 6px 6px 0;}
+  .rrow{align-items:flex-start !important;}
+  .schip,.fam,.tab{flex:none; white-space:nowrap;} #relchips .flabel{flex:none; white-space:nowrap;}
+  .rrow .v{display:block !important;}
+
+  /* v0.10 — 칸 이름은 입력칸 테두리 위 힌트(앱의 TextInputLayout 힌트·구조화 입력의 칸 힌트와 같은 문법) */
+  .inp.flt{position:relative; margin-top:4px;}
+  .fltl{position:absolute; left:10px; top:-8px; font-size:11px; color:var(--text2); background:var(--surface); padding:0 4px; line-height:1.2;}
+  .slottabs span{display:inline-flex; align-items:center; gap:4px;}
+  .slottabs .dot{width:6px; height:6px; border-radius:3px; background:var(--accent); display:inline-block;}
+  .slots{display:grid !important; column-gap:10px; row-gap:10px; justify-content:start;}
+</style>
+</head>
+<body>
+<h1>색상 필드 UX 목업 — 2026-12</h1>
+<p class="doc-note">
+  설계 정본은 <b>docs/color_field_design_2026-12.md 10장</b>이다. 이 목업은 <b>실제로 움직인다</b>:
+  ① 폼의 견본을 누르면 ②의 고르기 창이 그 필드(칸)를 대상으로 바뀌고, 계열 칩·격자·[근처 더 보기]·검색·[적용]이 동작한다.
+  ③ 배색 추천의 카드를 누르면 폼의 빈 칸이 채워진다. 입력칸에 <b>파랑</b>, <b>짙은 파랑</b>, <b>쪽빛</b>, <b>#2E5A9C</b>, <b>무지개빛</b>을 직접 쳐 보면 견본 모양이 바뀐다.
+  격자의 색은 공개 출처 묶음(한국 전통색·KS 계통색·일본 전통색·XKCD·CSS) <b id="dictCount"></b>색의 실제 값이다. 계열 분류는 목업용 근삿값이다.
+</p>
+
+<div class="stage">
+
+  <!-- ① 편집 폼 -->
+  <div class="col">
+    <h2>① 편집 폼 — '외형' 그룹</h2>
+    <div class="phone">
+      <div class="group">
+        <div class="group-h">
+          <span class="t">외형</span>
+          <div class="palette" id="palette"></div>
+          <button class="btn-tonal" onclick="rollPalette(true)">🎲 배색 추천</button>
+        </div>
+        <div class="rels" id="rels"></div>
+
+        <div class="field">
+          <div class="flabel">머리색</div>
+          <div class="row">
+            <div class="inp"><span class="sw" id="sw-hair" onclick="target('hair')"></span><input id="in-hair" oninput="typed('hair',this.value)"></div>
+            <span class="ic" title="랜덤 추천" onclick="openRecommend('hair')">🎲</span><span class="ic">✨</span>
+          </div>
+          <div class="help" id="help-hair"></div>
+        </div>
+
+        <div class="field">
+          <div class="flabel">눈색 <span style="opacity:.7">· 이름 붙은 칸</span></div>
+          <div class="row" style="margin-top:8px"><div class="inp flt"><span class="fltl">왼눈</span><span class="sw" id="sw-eyeL" onclick="target('eyeL')"></span><input id="in-eyeL" oninput="typed('eyeL',this.value)"></div></div>
+          <div class="help" id="help-eyeL"></div>
+          <div class="row" style="margin-top:10px"><div class="inp flt"><span class="fltl">오른눈</span><span class="sw" id="sw-eyeR" onclick="target('eyeR')"></span><input id="in-eyeR" oninput="typed('eyeR',this.value)" placeholder="파랑처럼 쓰거나 견본을 눌러 고르세요"></div><span class="ic" title="빈 칸만 랜덤 추천">🎲</span></div>
+          <div class="help" id="help-eyeR"></div>
+        </div>
+
+        <div class="field">
+          <div class="flabel">피부색</div>
+          <div class="row">
+            <div class="inp"><span class="sw" id="sw-skin" onclick="target('skin')"></span><input id="in-skin" oninput="typed('skin',this.value)"></div>
+            <span class="ic" onclick="openRecommend('skin')">🎲</span>
+          </div>
+          <div class="help" id="help-skin"></div>
+        </div>
+
+        <div class="field">
+          <div class="flabel">퍼스널 컬러 <span style="opacity:.7">· 여러 색</span></div>
+          <div class="chips" id="chips"></div>
+        </div>
+      </div>
+      <div class="formfoot"><button class="btn-fill">저장</button></div>
+    </div>
+    <ul class="notes">
+      <li><b>견본이 곧 고르기 버튼</b>이다. 🎨 버튼을 따로 두지 않아 행이 좁아지지 않는다.</li>
+      <li>입력칸은 저장값 그대로다. 바로 쳐도 된다(대략 값). 아래 줄이 이름을 말한다.</li>
+      <li>그룹 머리의 <b>팔레트 띠와 관계 칩</b>은 색상 필드가 둘 이상일 때만, 관계 칩은 성립할 때만 보인다.</li>
+      <li>점선 견본 = 대략, <b>?</b> = 색으로 못 읽음(지우지 않음), 점선 빈 원 = 비어 있음.</li>
+    </ul>
+  </div>
+
+  <!-- ② 고르기 창 -->
+  <div class="col">
+    <h2>② 🎨 고르기 창</h2>
+    <div class="sheet" style="position:relative">
+      <div class="grabber"></div>
+      <div class="ttl" style="font-size:18px"><span id="pk-title">머리색</span><span class="sp"></span><span class="slottabs" id="pk-slots" style="display:none"></span><button class="iconbtn" title="닫기" onclick="closeSheet()">✕</button></div>
+      <div class="purpose">고른 색은 폼에만 들어가고, 저장해야 반영됩니다.</div>
+      <div class="search">🔍<input id="q" placeholder="이름·색 코드·계열로 찾기" oninput="render()"></div>
+      <div class="quick noscroll" id="quick"></div>
+      <div class="tabs noscroll" id="tabs"></div>
+      <div id="pk-body"></div>
+      <div class="pfoot">
+        <div class="row1">
+          <span class="big" id="pf-big"></span>
+          <div class="info">
+            <div class="nmrow"><span class="nm" id="pf-name"></span><button class="iconbtn" id="pf-nameBtn" title="이 색에 이름 붙이기">✎</button></div>
+            <div class="cd"><span id="pf-code"></span> <span id="pf-rel" style="color:var(--accent)"></span></div>
+          </div>
+          <button class="btn-fill" id="applyBtn" onclick="applyPick()">적용</button>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li><b>색상환 탭</b>: 끌어서 고른 색은 <b>그대로</b> 쓰고, 아래 '가까운 사전 색' 4개 중 하나를 누르면 사전 색으로 바꾼다.</li>
+      <li>기준 색의 보색·유사색·삼각·분할 보색 자리에 <b>안내 표식</b>이 있다. <b>달라붙지 않는다</b> — 그 방향에 들어서면 표식이 채워지고 바닥 줄에 '머리의 보색'이 뜰 뿐, 점은 손가락이 간 곳 그대로다. '사전 색에 맞추기'가 꺼져 있으면 점이 혼자 움직이는 일은 없다.</li>
+      <li><b>v0.6 층 정리</b>: 고정 층은 머리 줄·목적문·검색·빠른 색·탭 다섯, 각각 한 줄 높이 고정. 검색 중에는 빠른 색·탭이 숨는다. 바닥 줄은 '선택한 색 → 적용'만(맞추기 설정은 색상환·이미지 탭 안, 근처 더 보기는 격자 아래).</li>
+      <li><b>한 번 누르면 고르고</b>(아래 줄 미리보기), <b>[근처 더 보기]로 확대</b>한다. 한 번 누름에 두 뜻을 싣지 않는다.</li>
+      <li>격자 축은 '밝게/어둡게 · 탁하게/선명하게'로 말한다 — 명도·채도라는 말을 몰라도 된다.</li>
+      <li>검색에 <b>파랑</b>을 치면 결과 맨 위에 '격자로 가기'와 '대략으로 넣기'가 함께 뜬다. <b>'대략으로 넣기'·'그대로 넣기'도 다른 고르기와 같이 [적용]으로 들어간다</b> — 폼을 바로 바꾸지 않는다(바닥 줄: '파랑 (대략)').</li>
+      <li><b>이 캐릭터의 색</b>: 같은 캐릭터의 다른 색 — 의상 포인트를 눈색에 맞추는 것이 한 번 누름이다.</li>
+      <li><b>칸 방식</b>: 제목 옆 칸 탭(칸마다 견본)으로 창을 닫지 않고 칸을 옮긴다. <b>칸마다 고른 색은 적용 전이라도 남는다</b>(탭에 점). [적용]은 고른 칸 전부를 한 번에 넣고, 버튼이 대상을 말한다: <b>왼눈에 적용</b> / <b>2칸 적용</b>. 적용 전 색이 있는데 닫으면 그때만 묻는다.</li>
+    </ul>
+  </div>
+
+  <!-- ③ 배색 추천 -->
+  <div class="col">
+    <h2>③ 배색 추천 창 (묶음 🎲)</h2>
+    <div class="sheet" style="position:relative; padding-bottom:16px">
+      <div class="grabber"></div>
+      <div class="ttl">배색 추천 · 외형</div>
+      <div class="purpose">잠근 색을 기준으로 풀린 칸의 색을 추천합니다. 정확한 색이 있는 칸은 처음부터 잠겨 있고, 대략만 정한 칸은 그 계열 안에서 추천합니다.</div>
+      <div id="locks"></div>
+      <div class="relrow noscroll" id="relchips" style="flex-wrap:nowrap;overflow-x:auto"></div>
+      <div id="nocand"></div><label class="flabel" style="display:flex;gap:6px;align-items:center;margin:4px 0 8px;cursor:pointer"><input type="checkbox" onchange="toggleCostume(this.checked)">(목업 전용) 의상 3색 칸 더하기 — 칸이 7개일 때 줄바꿈 보기</label><div id="cands"></div>
+      <div style="margin-top:10px"><button class="btn-tonal" id="rerollBtn" onclick="rollPalette(false)">다시 뽑기</button></div>
+      <div class="snack" id="snack"><span class="sp">배색을 적용했습니다</span><button class="btn-text" onclick="undo()">되돌리기</button></div>
+    </div>
+    <ul class="notes">
+      <li><b>관계 이름은 결과로 다시 판정한다.</b> 카드 머리는 '보색 · 머리 기준', 칸마다 <b>✓ 보색</b>(성립) / <b>범위 제한</b>(그 칸의 범위 때문에 보색까지 못 감) / <b>기준</b>(잠근 색이 없어 이 칸을 먼저 뽑음). 무채색 칸 — 잠근 흑발·은발이든, 대략 '회색'이라 무채색 후보뿐인 풀린 칸이든 — 은 <b>관계 밖</b>: 기준이 되지 않고 칸 아래 '관계 밖'으로 표시, <b>나머지 칸끼리</b> 관계를 맞춘다(목록 위 한 줄로 알림). 직접 고른 관계를 이룰 두 색이 없으면 카드 대신 이유와 방법을 말한다 — 몰래 '자유 배색'으로 바꾸지 않는다.</li>
+      <li><b>모든 카드가 같은 열 수·같은 순서</b>로 줄바꿈한다 — 칸이 늘어도 같은 자리끼리 위아래로 비교된다(위 체크로 7칸 확인).</li>
+      <li>카드의 칸은 셋으로 읽힌다: <b>바뀜</b>(강조 테두리) · <b>잠김</b>(🔒 — 위 잠금 목록과 같다) · <b>후보 없음</b>(풀려 있지만 조건에 맞는 색이 없어 그대로). 유지되는 색도 흐리게 하지 않는다 — 비교하는 화면이라 실제 색 그대로 보여야 한다.</li>
+      <li><b>잠금은 폼이 아니라 이 창에 있다.</b> 기본값(색 있음 = 잠김)이 '남은 칸 채우기'를 손대지 않고 해 준다.</li>
+      <li><b>자동</b>은 후보마다 다른 관계를 쓰고 이름표로 말한다 — 이론을 몰라도 고른다.</li>
+      <li>각 칸은 자기 필드의 범위 안에서 뽑는다(눈은 자연스러운 눈색 안의 보색 방향).</li>
+      <li>카드를 누르면 풀린 칸에 한꺼번에 들어간다. 여러 칸을 바꾸므로 <b>되돌리기</b>를 둔다. 되돌리기는 <b>그 배색이 바꾼 칸만 전부 함께</b> 돌린다. 그 칸 중 하나를 손으로 고치면 되돌리기는 사라진다(다른 칸을 고친 것은 상관없다).</li>
+    </ul>
+  </div>
+
+  <!-- ④ 필드 설정 -->
+  <div class="col">
+    <h2>④ 필드 편집 창 — '색상' 섹션</h2>
+    <div class="set">
+      <div class="h">색상</div>
+      <div class="flabel">담는 방식</div>
+      <div class="seg" id="modeSeg"><span onclick="setMode(0)">한 색</span><span onclick="setMode(1)">여러 색</span><span onclick="setMode(2)">이름 붙은 칸</span></div>
+      <div id="slotEdit">
+        <div class="chips" style="margin:6px 0 4px"><span class="cchip" style="padding-left:10px">왼눈<span class="x">✕</span></span><span class="cchip" style="padding-left:10px">오른눈<span class="x">✕</span></span><span class="cchip add">+ 칸</span></div>
+        <div class="pur">빠른 채우기: <span style="color:var(--accent)">오드아이 · 투톤 머리 · 의상 3색</span> · 칩을 끌어 순서를 바꿉니다</div>
+      </div>
+      <div class="srow"><span>사전 색에 맞추기 (기본값)</span><span class="sp"></span><span class="sw-tog"></span></div>
+      <div class="pur">켜면 🎨에서 고른 색이 사전에서 가장 가까운 색으로 바로 바뀝니다. 꺼 두어도 가까운 사전 색은 늘 후보로 보입니다.</div>
+      <div class="srow"><span>맞출 사전</span><span class="sp"></span><span style="color:var(--text2); font-size:12px">탑재 사전 전체 · 17,xxx색 ›</span></div>
+      <div class="srow"><span>랜덤 추천</span><span class="sp"></span><span class="sw-tog on"></span></div>
+      <div class="pur">켜면 입력 폼에 🎲 버튼이 생겨, 아래 범위에서 색 후보를 추천합니다.</div>
+      <div class="chips" style="margin-top:6px"><span class="schip">자연 머리색</span><span class="schip on">자연 눈색</span><span class="schip">피부색</span><span class="schip">전체</span><span class="schip">내 값만</span><span class="schip">직접</span></div>
+    </div>
+    <div class="banner">
+      <b>(텍스트 필드 '머리색'을 열었을 때)</b><br>
+      이 필드의 값 8개 중 7개가 색 이름입니다.<br>
+      <span class="a">색상 필드로 바꾸기 ›</span>
+    </div>
+    <ul class="notes">
+      <li>담는 방식은 <b>세그먼트 하나</b>다 — 스위치 둘로 두면 성립하지 않는 조합이 생긴다.</li>
+      <li>랜덤을 처음 켤 때 범위 기본값은 필드 이름으로 고른다(눈 → 자연 눈색). 고른 것이 보이고 바로 바꿀 수 있다.</li>
+      <li>기존 사용자는 <b>텍스트 필드의 편집 창</b>에서 이 기능을 만난다 — 값의 과반이 색으로 읽힐 때만 배너가 뜬다.</li>
+    </ul>
+  </div>
+
+  <!-- ⑤ 읽기 -->
+  <div class="col">
+    <h2>⑤ 상세 화면 + 견본 크게 보기</h2>
+    <div class="read">
+      <div class="group-h"><span class="t">외형</span><div class="palette" id="rpalette"></div></div>
+      <div class="rels" id="rrels"></div>
+      <div id="rrows"></div>
+    </div>
+    <div class="zoom">
+      <div class="bigsw" id="zb"></div>
+      <table id="zt"></table>
+      <div style="display:flex; justify-content:flex-end; margin-top:8px"><button class="btn-tonal">코드 복사</button></div>
+    </div>
+    <ul class="notes">
+      <li>값 줄은 <b>견본 + 이름 + 코드</b>. 색만으로 말하지 않는다(색각·흑백 인쇄).</li>
+      <li>견본을 누르면 크게 보기 — 그림 작업으로 넘어가는 자리다(코드·RGB·가까운 이름).</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+const DICT = {"src":["한국 전통색","KS 계통색","일본 전통색","XKCD","CSS"],"c":[["머디 브라운","886806",3],["선플라워","FFC512",3],["브라운 그레이","8D8468",3],["메리골드","FCC006",3],["골든 옐로","FEC615",3],["위트","FBDD7E",3],["머드","735C12",3],["황토색","CB9D06",3],["골든로드","FAC205",3],["메이즈","F4D054",3],["라이트 머스터드","F7D560",3],["금빛","F5BF03",3],["샌드","E2CA76",3],["옐로이 브라운","AE8B0C",3],["황토색","C69C04",3],["옐로이시 브라운","9B7A01",3],["페일 골드","FDDE6C",3],["스톤","ADA587",3],["번트 옐로","D5AB09",3],["퓨크 브라운","947706",3],["라이트 골드","FDDC5C",3],["헤이즐","8E7618",3],["황토색","BF9B0C",3],["푸","8F7303",3],["다크 골드","B59410",3],["콘실크","FFF8DC",4],["블랜드","AFA88B",3],["샌디","F1DA7A",3],["옐로 탠","FFE36E",3],["황갈색","B79400",3],["다크 머스터드","A88905",3],["금색","DBB40C",3],["베이지","E6DAA6",3],["베이비 싯 브라운","AD900D",3],["다이어리아","9F8303",3],["샌드 옐로","FCE166",3],["다크 카키","9B8F55",3],["올리브 브라운","645403",3],["라이트 탠","FBEEAC",3],["베이비 푸","AB9004",3],["베이비 푸프","937C00",3],["브라운 옐로","B29705",3],["금색","FFD700",4],["다크 옐로","D5B60A",3],["선플라워 옐로","FFDA03",3],["선 옐로","FFDF22",3],["겨자색","CEB301",3],["페일","FFF9D0",3],["브라우니시 옐로","C9B003",3],["댄들라이언","FEDF08",3],["덜 옐로","EEDC5B",3],["다크 크림","FFF39A",3],["샌디 옐로","FDEE73",3],["겨자색","D2BD0A",3],["머디 옐로","BFAC05",3],["시멘트","A5A391",3],["카키","F0E68C",4],["레몬 시폰","FFFACD",4],["어글리 브라운","7D7103",3],["그리니 브라운","696006",3],["그리니시 브라운","696112",3],["페일 골든로드","EEE8AA",4],["버프","FEF69E",3],["옐로이시","FAEE66",3],["그린 브라운","544E03",3],["다크 카키","BDB76B",4],["어글리 옐로","D0C101",3],["올리브 옐로","C2B709",3],["카키","AAA662",3],["에그 셸","FFFCC4",3],["스트로","FCF679",3],["브라운 그린","706C11",3],["더티 옐로","CDC50A",3],["마닐라","FFFA86",3],["피스 옐로","DDD618",3],["보밋 옐로","C7C10C",3],["브라우니 그린","6F6C0A",3],["서니 옐로","FFF917",3],["파치먼트","FEFCAF",3],["퓨크 옐로","C2BE0E",3],["버터 옐로","FFFD74",3],["커스터드","FFFD78",3],["라이트 베이지","FFFEB6",3],["선샤인 옐로","FFFD37",3],["브라이트 옐로","FFFD01",3],["연노랑","FFFE7A",3],["파스텔 옐로","FFFE71",3],["카나리아 옐로","FFFE40",3],["올리브색","808000",4],["퓨크","A5A502",3],["노랑","FFFF00",4],["노랑","FFFF14",3],["옐로이시 탠","FCFC81",3],["바나나","FFFF7E",3],["버터","FFFF81",3],["페일 옐로","FFFF84",3],["크렘","FFFFB6",3],["크림색","FFFFC2",3],["상아색","FFFFCB",3],["라이트 골든로드 옐로","FAFAD2",4],["베이지","F5F5DC",4],["에그셸","FFFFD4",3],["연노랑","FFFFE0",4],["미색","FFFFE4",3],["페이디드 옐로","FEFF7F",3],["레몬색","FDFF38",3],["오프 옐로","F1F33F",3],["레몬색","FDFF52",3],["보밋","A2A415",3],["카나리아","FDFF63",3],["드랩","828344",3],["에크루","FEFFCA",3],["바나나 옐로","FAFE4B",3],["브라우니시 그린","6A6E09",3],["피 수프","929901",3],["머드 그린","606602",3],["베이비 푸프 그린","8F9805",3],["올리브색","6E750E",3],["머스터드 그린","A8B504",3],["바일","B5C306",3],["베이비 퓨크 그린","B6C406",3],["싯 그린","758000",3],["스놋","ACBB0D",3],["그리니시 베이지","C9D179",3],["올리브 드랩","6F7632",3],["푸프 그린","6F7C00",3],["시클리 옐로","D0E429",3],["다크 올리브","373E02",3],["베이비 싯 그린","889717",3],["퓨크 그린","9AAE07",3],["피 수프 그린","94A617",3],["연두색","B5CE08",3],["스왐프 그린","748500",3],["머키 그린","6C7A0E",3],["바프 그린","94AC02",3],["라이트 카키","E6F2A2",3],["보밋 그린","89A203",3],["올리브 그린","677A04",3],["부거 그린","96B403",3],["브라이트 올리브","9CBB04",3],["피","A4BF20",3],["그로스 그린","A0BF16",3],["그리니시 탠","BCCB7A",3],["스놋 그린","9DC100",3],["피 그린","8EAB12",3],["그리니시 옐로","CDFD02",3],["네온 옐로","CFFF04",3],["어글리 그린","7A9703",3],["식 그린","9DB92C",3],["시클리 그린","94B21C",3],["다크 옐로 그린","728F02",3],["라임 옐로","D0FE1D",3],["그리니 옐로","C6F808",3],["부거","9BB53C",3],["이키 그린","8FAE22",3],["라이트 올리브","ACBF69",3],["머디 그린","657432",3],["옐로이시 그린","B0DD16",3],["다크 올리브 그린","3C4D03",3],["샤르트뢰즈","C1F80A",3],["캐모","7F8F4E",3],["옐로이 그린","BFF128",3],["검정","000000",4],["딤 그레이","696969",4],["회색","808080",4],["어두운 회색","A9A9A9",4],["은색","C0C0C0",4],["밝은 회색","D3D3D3",4],["게인즈버러","DCDCDC",4],["화이트 스모크","F5F5F5",4],["스노","FFFAFA",4],["하양","FFFFFF",4],["베리 다크 브라운","1D0200",3],["베리 라이트 핑크","FFF4F2",3],["웜 그레이","978A84",3],["시 셸","FFF5EE",4],["플로럴 화이트","FFFAF0",4],["그레이이시","A8A495",3],["상아색","FFFFF0",4],["미디엄 그레이","7D7F7C",3],["밝은 회색","D8DCD6",3],["회색","929591",3],["허니듀","F0FFF0",4],["은색","C5C9C7",3],["민트 크림","F5FFFA",4],["숯빛","343837",3],["올모스트 블랙","070D0D",3],["어두운 회색","363737",3],["애저","F0FFFF",4],["차콜 그레이","3C4142",3],["쿨 그레이","95A3A6",3],["앨리스 블루","F0F8FF",4],["고스트 화이트","F8F8FF",4],["페일 그레이","FDFDFE",3],["퍼플리시 그레이","7A687F",3],["퍼플리 그레이","947E94",3],["퍼플 그레이","866F85",3],["라벤더 블러시","FFF0F5",4],["블루 퍼플","5729CE",3],["퍼플 블루","632DE9",3],["다크 인디고","1F0954",3],["퍼플리시 블루","601EF9",3],["버플","6832E3",3],["블루이시 퍼플","703BE7",3],["미디엄 퍼플","9370DB",4],["퍼플/블루","5D21D0",3],["퍼플리","8756E4",3],["퍼플리 블루","661AEE",3],["블루/퍼플","5A06EF",3],["바이올렛 블루","510AC9",3],["블루 바이올렛","5D06E9",3],["쪽빛","380282",3],["페일 바이올렛","CEAEFA",3],["파스텔 퍼플","CAA0FF",3],["라이트 라벤더","DFC5FE",3],["라이트 바이올렛","D6B4FC",3],["페일 라일락","E4CBFF",3],["라일락","CEA2FD",3],["라이터 퍼플","A55AF4",3],["라일리액","C48EFD",3],["레베카 퍼플","663399",4],["라벤더색","C79FEF",3],["라이트 어플","B36FF6",3],["딥 라일락","966EBD",3],["베이비 퍼플","CA9BF7",3],["블루 바이올렛","8A2BE2",4],["딥 라벤더","8D5EB7",3],["라이티시 퍼플","A552E6",3],["이스터 퍼플","C071FE",3],["연보라","BF77F6",3],["페일 퍼플","B790D4",3],["쪽빛","4B0082",4],["비비드 퍼플","9900FA",3],["다크 라벤더","856798",3],["일렉트릭 퍼플","AA23FF",3],["자수정색","9B5FC0",3],["위스테리아","A87DC2",3],["제비꽃색","9A0EEA",3],["브라이트 라벤더","C760FF",3],["페일 라벤더","EECFFE",3],["다크 오키드","9932CC",4],["브라이트 바이올렛","AD0AFD",3],["라이트 라일락","EDC8FF",3],["그레이 퍼플","826D8C",3],["로열 퍼플","4B006E",3],["브라이트 라일락","C95EFB",3],["다크 바이올렛","9400D3",4],["그레이이시 퍼플","887191",3],["네온 퍼플","BC13FE",3],["미드나이트 퍼플","280137",3],["브라이트 퍼플","BE03FD",3],["라이트 라벤더","EFC0FE",3],["보라","7E1E9C",3],["퍼플리","983FB2",3],["바이브런트 퍼플","AD03DE",3],["소프트 퍼플","A66FB5",3],["헤더","A484AC",3],["미디엄 오키드","BA55D3",4],["베리 다크 퍼플","2A0134",3],["페이디드 퍼플","916E99",3],["다크 바이올렛","34013F",3],["핫 퍼플","CB00F5",3],["헬리오트로프","D94FF5",3],["다크 퍼플","35063E",3],["다크 라일락","9C6DA5",3],["뮤티드 퍼플","805B87",3],["딥 퍼플","36013F",3],["베리 라이트 퍼플","F6CEFC",3],["더스티 퍼플","825F87",3],["바니","AC1DB8",3],["미디엄 퍼플","9E43A2",3],["퍼플/핑크","D725DE",3],["플럼 퍼플","4E0550",3],["핑키시 퍼플","D648D7",3],["바이올렛 핑크","FB5FFC",3],["보라","800080",4],["다크 마젠타","8B008B",4],["푸크시아","FF00FF",4],["자홍색","FF00FF",4],["제비꽃색","EE82EE",4],["자두색","DDA0DD",4],["시슬","D8BFD8",4],["핑크 퍼플","DB4BDA",3],["딥 바이올렛","490648",3],["라이트 마젠타","FA5FF7",3],["다키시 퍼플","751973",3],["에그플랜트 퍼플","430541",3],["핑크/퍼플","EF1DE7",3],["오키드","DA70D6",4],["어글리 퍼플","A442A0",3],["페일 모브","FED0FC",3],["오키드","C875C4",3],["퍼플 핑크","E03FD8",3],["바니 퍼플","A00498",3],["웜 퍼플","952E8F",3],["라이트 에그플랜트","894585",3],["에그플랜트","380835",3],["라벤더 핑크","DD85D7",3],["퍼플리 핑크","F075E6",3],["핑키 퍼플","C94CBE",3],["푸크시아","ED0DD9",3],["브라이트 마젠타","FF08E8",3],["더스티 라벤더","AC86A8",3],["퍼플리 핑크","C83CB9",3],["퍼플리시","94568C",3],["덜 퍼플","84597E",3],["캔디 핑크","FF63E9",3],["퍼플리시 핑크","DF4EC8",3],["그레이프 퍼플","5D1451",3],["오버진","3D0734",3],["퍼플리시","98568D",3],["핫 마젠타","F504C9",3],["그레이프","6C3461",3],["브루즈","7E4071",3],["리치 퍼플","720058",3],["퍼플리시 핑크","CE5DAE",3],["더스키 퍼플","895B7B",3],["브라이트 핑크","FE01B1",3],["다크 플럼","3F012C",3],["자두색","580F41",3],["벨벳","750851",3],["더티 퍼플","734A65",3],["레드 바이올렛","9E0168",3],["쇼킹 핑크","FE02A2",3],["미디엄 바이올렛 레드","C71585",4],["라이트 플럼","9D5783",3],["페일 마젠타","D767AD",3],["자홍색","C20078",3],["네온 핑크","FE019A",3],["버블검 핑크","FE83CC",3],["다크 마젠타","960056",3],["딥 마젠타","A0025C",3],["일렉트릭 핑크","FF0490",3],["핫 핑크","FF028D",3],["다크 푸크시아","9D0759",3],["딥 핑크","FF1493",4],["레디시 퍼플","910951",3],["스트롱 핑크","FF0789",3],["자주색","820747",3],["바비 핑크","FE46A5",3],["바이올렛 레드","A50055",3],["멀베리","920A4E",3],["핫 핑크","FF69B4",4],["분홍","FF81C0",3],["버블검","FF6CB5",3],["메를로","730039",3],["포도주색","80013F",3],["딥 핑크","CB0162",3],["다크 핫 핑크","D90166",3],["버블 검 핑크","FF69AF",3],["퍼플 레드","990147",3],["베리","990F4B",3],["라즈베리","B00149",3],["퍼플리시 레드","B0054B",3],["스리즈","DE0C62",3],["파우더 핑크","FFB2D0",3],["다크 모브","874C62",3],["포도주색","8C0034",3],["다키시 핑크","DA467D",3],["크랜베리","9E003A",3],["미디엄 핑크","F36196",3],["버건디","610023",3],["보르도","7B002C",3],["루비색","CA0147",3],["적갈색","650021",3],["페일 바이올렛 레드","DB7093",4],["베이비 핑크","FFB7CE",3],["라이트 모브","C292A1",3],["카네이션 핑크","FF7FA7",3],["로즈 레드","BE013C",3],["핑크 레드","F5054F",3],["다크 핑크","CB416B",3],["핑키","FC86AA",3],["연분홍","FFD1DF",3],["덜 핑크","D5869D",3],["립스틱","D5174E",3],["뮤티드 핑크","D1768F",3],["파스텔 핑크","FFBACD",3],["페일 핑크","FFCFDC",3],["로지 핑크","F6688E",3],["포도주색","7B0323",3],["웜 핑크","FB5581",3],["모브","AE7181",3],["피그 핑크","E78EA5",3],["루주","AB1239",3],["라이트 버건디","A8415B",3],["드라이드 블러드","4B0101",3],["적갈색","800000",4],["암적색","840000",3],["암적색","8B0000",4],["갈색","A52A2A",4],["파이어 브릭","B22222",4],["빨강","E50000",3],["덜 레드","BB3F3F",3],["빨강","FF0000",4],["인디언 레드","CD5C5C",4],["로지 브라운","BC8F8F",4],["라이트 코럴","F08080",4],["마호가니","4A0100",3],["딥 레드","9A0200",3],["레디시","C44240",3],["파스텔 레드","DB5856",3],["그레이프프루트","FD5956",3],["딥 브라운","410200",3],["다크 코럴","CF524E",3],["페일 레드","D9544D",3],["산호색","FC5A50",3],["다크 새먼","C85A53",3],["브라우니시 핑크","C27E79",3],["인디언 레드","850E04",3],["연어색","FF796C",3],["핑키시 그레이","C8ACA9",3],["미스티 로즈","FFE4E1",4],["연어색","FA8072",4],["레디 브라운","6E1005",3],["레디시 그레이","997570",3],["벽돌색","8F1402",3],["토마토","EF4026",3],["피치 핑크","FF9A8A",3],["오렌지이 레드","FA4224",3],["벽돌색","A03623",3],["토마토","FF6347",4],["브라우니시 레드","9E3623",3],["오렌지 레드","FD411E",3],["블러시","F29E8E",3],["주홍색","F4320C",3],["오렌지 핑크","FF6F52",3],["토마토 레드","EC2D01",3],["번트 레드","9F2305",3],["레디시 오렌지","F8481C",3],["적갈색","8B2E16",3],["오렌지시 레드","F43605",3],["라이트 새먼","FEA993",3],["멜론","FF7855",3],["러스티 레드","AF2F0D",3],["러스트 레드","AA2704",3],["핑키시 오렌지","FF724C",3],["오렌지 레드","FE420F",3],["핑키시 브라운","B17261",3],["레드 오렌지","FD3C06",3],["페일 새먼","FFB19A",3],["딥 로즈","C74767",3],["로사","FE86A4",3],["핑키시 레드","F10C45",3],["체리","CF0234",3],["립스틱 레드","C0022F",3],["클라레","680018",3],["브라우니시 퍼플","76424E",3],["페이디드 핑크","DE9DAC",3],["그레이 핑크","C3909B",3],["소프트 핑크","FDB0C0",3],["레드 핑크","FA2A55",3],["더스키 핑크","CC7A8B",3],["네온 레드","FF073A",3],["진홍색","DC143C",4],["다크 로즈","B5485D",3],["레디시 핑크","FE2C54",3],["핑키시","D46A7E",3],["장미색","CF6275",3],["분홍","FFC0CB",4],["어글리 핑크","CD7584",3],["로즈 핑크","F7879A",3],["라이트 머룬","A24857",3],["올드 핑크","C77986",3],["카네이션","FD798F",3],["체리 레드","F7022A",3],["핑키 레드","FC2647",3],["연분홍","FFB6C1",4],["올드 로즈","C87F89",3],["다크 머룬","3C0008",3],["더스키 로즈","BA6873",3],["더스티 핑크","D58A94",3],["라이티시 레드","FE2F4A",3],["카민","9D0216",3],["다홍색","BE0119",3],["스트로베리","FB2943",3],["퍼플리시 브라운","6B4247",3],["그레이이시 핑크","C88D94",3],["퍼플 브라운","673A3F",3],["진홍색","8C000F",3],["워터멜론","FD4659",3],["라이트 로즈","FFC5CB",3],["더스티 로즈","C0737A",3],["블러시 핑크","FE828C",3],["페일 로즈","FDC1C5",3],["더티 핑크","CA7B80",3],["더스티 레드","B9484E",3],["브라이트 레드","FF000D",3],["페이디드 레드","D3494E",3],["다키시 레드","A90308",3],["라이트 레드","FF474C",3],["핏빛","980002",3],["코럴 핑크","FF6163",3],["핏빛","770001",3],["파이어 엔진 레드","FE0002",3],["새먼 핑크","FE7B7C",3],["다크 새먼","E9967A",4],["클레이","B66A50",3],["다크 피치","DE7E5D",3],["산호색","FF7F50",4],["브라운 레드","922B05",3],["오렌지 레드","FF4500",4],["테라코타","CA6641",3],["테라코타","CB6843",3],["적갈색","7F2B0A",3],["라이트 새먼","FFA07A",4],["블러드 오렌지","FE4B03",3],["핑키시 탠","D99B82",3],["테라 코타","C9643B",3],["적갈색","9A3001",3],["어도비","BD6C48",3],["오렌지시","FC824A",3],["브라우니시","9C6D57",3],["러스트","A83C09",3],["시엔나","A0522D",4],["체스트넛","742802",3],["러셋","A13905",3],["러스트 브라운","8B3103",3],["딥 오렌지","DC4D01",3],["브릭 오렌지","C14A09",3],["브라이트 오렌지","FF5B00",3],["번트 엄버","A0450E",3],["오렌지이시","FD8D49",3],["초콜릿색","411900",3],["어스","A2653E",3],["번트 시엔나","B04E0F",3],["복숭아색","FFB07C",3],["더스티 오렌지","F0833A",3],["번트 오렌지","C04E01",3],["시엔나","A9561E",3],["다크 오렌지","C65102",3],["파스텔 오렌지","FF964F",3],["러스티 오렌지","CD5909",3],["러스트 오렌지","C45508",3],["새들 브라운","8B4513",4],["초콜릿색","D2691E",4],["코코아","875F42",3],["구리색","B66325",3],["페이디드 오렌지","F0944D",3],["번트 시에나","B75203",3],["초콜릿색","3D1C02",3],["시나몬","AC4F06",3],["머시룸","BA9E88",3],["클레이 브라운","B2713D",3],["주황","F97306",3],["샌디 브라운","F4A460",4],["살구색","FFB16D",3],["세피아","985E2B",3],["피치 퍼프","FFDAB9",4],["덜 오렌지","D8863B",3],["페일 오렌지","FFA756",3],["펌킨 오렌지","FB7D07",3],["모카","9D7651",3],["페루","CD853F",4],["밀크 초콜릿","7F4E1E",3],["브라우니시 오렌지","CB7723",3],["라이트 피치","FFD8B1",3],["리넨","FAF0E6",4],["웜 브라운","964E02",3],["고동색","341C02",3],["페일 브라운","B1916E",3],["오렌지시 브라운","B25F03",3],["브라우니 오렌지","CA6B02",3],["오렌지 브라운","BE6400",3],["펌킨","E17701",3],["탠 브라운","AB7E4C",3],["라이트 브라운","AD8150",3],["다크 토프","7F684E",3],["퓌스","A57E52",3],["레더","AC7434",3],["오렌지이 브라운","B16002",3],["로 엄버","A75E09",3],["라이트 오렌지","FDAA48",3],["비스크","FFE4C4",4],["갈색","653700",3],["다크 오렌지","FF8C00",4],["엄버","B26400",3],["브라운 오렌지","B96902",3],["벌리우드","DEB887",4],["탠저린","FF9408",3],["탠","D2B48C",4],["앤티크 화이트","FAEBD7",4],["더티 오렌지","C87606",3],["미디엄 브라운","7F5112",3],["망고","FFA62B",3],["버터스카치","FDB147",3],["덜 브라운","876E4B",3],["커피색","A6814C",3],["회갈색","B9A281",3],["더트 브라운","836539",3],["더트","8A6E45",3],["나바호 화이트","FFDEAD",4],["블랜치드 아몬드","FFEBCD",4],["다크 탠","AF884A",3],["캐러멜","AF6F09",3],["브라우니시 그레이","86775F",3],["폰","CFAF7B",3],["파파야 휩","FFEFD5",4],["그레이이시 브라운","7A6A4F",3],["더스트","B2996E",3],["토프","C7AC7D",3],["모카신","FFE4B5",4],["로 시엔나","9A6200",3],["베리 라이트 브라운","D3B683",3],["캐멀","C69F59",3],["샌드 브라운","CBA560",3],["주황","FFA500",4],["옐로이시 오렌지","FFAB0F",3],["위트","F5DEB3",4],["올드 레이스","FDF5E6",4],["회갈색","7F7053",3],["다크 베이지","AC9362",3],["오렌지 옐로","FFAD01",3],["머드 브라운","60460F",3],["스쿼시","F2AB15",3],["샌드스톤","C9AE74",3],["골든 브라운","B27A01",3],["다크 샌드","A88F59",3],["마카로니 앤드 치즈","EFB435",3],["탠","D1B26F",3],["페일 피치","FFE5AD",3],["사프란","FEB209",3],["퍼티","BEAE8A",3],["앰버","FEB308",3],["푸 브라운","885F01",3],["옐로 오렌지","FCB001",3],["샌디 브라운","C4A661",3],["싯 브라운","7B5804",3],["오렌지이 옐로","FDB915",3],["다크 골든로드","B8860B",4],["데저트","CCAD60",3],["골든로드","DAA520",4],["청동색","A87900",3],["푸프 브라운","7A5901",3],["머스터드 브라운","AC7E04",3],["푸프","7F5E00",3],["황토색","BF9005",3],["골든 로드","F9BC08",3],["싯","7F5F00",3],["아쿠아 마린","2EE8BB",3],["덜 틸","5F9E8F",3],["녹청색","06B48B",3],["브라이트 틸","01F9C6",3],["티파니 블루","7BF2DA",3],["아쿠아마린","04D8B2",3],["다크 그린 블루","1F6357",3],["더스티 틸","4C9085",3],["청록색","137E6D",3],["아쿠아","13EAC9",3],["에그셸 블루","C4FFF7",3],["틸리시","24BCA8",3],["덕 에그 블루","C3FBF4",3],["아이스","D6FFFA",3],["터키석색","06C2AC",3],["다크 블루 그린","005249",3],["터키석색","40E0D0",4],["청록색","0F9B8E",3],["틸","029386",3],["시","3C9992",3],["라이트 라이트 블루","CAFFFB",3],["토파즈","13BBAF",3],["페일 시안","B7FFFA",3],["브라이트 아쿠아","0BF9EA",3],["라이트 시 그린","20B2AA",4],["미디엄 터콰이즈","48D1CC",4],["라이트 시안","ACFFFC",3],["그리니시 블루","0B8B87",3],["베리 페일 블루","D6FFFE",3],["아이스 블루","D7FFFE",3],["다크 터콰이즈","045C5A",3],["브라이트 터콰이즈","0FFEF9",3],["다크 아쿠아마린","017371",3],["청록색","017A79",3],["다크 슬레이트 그레이","2F4F4F",4],["틸","008080",4],["다크 시안","008B8B",4],["아쿠아","00FFFF",4],["청록색","00FFFF",4],["페일 터콰이즈","AFEEEE",4],["페일 블루","D0FEFE",3],["리얼리 라이트 블루","D4FFFF",3],["베리 라이트 블루","D5FFFF",3],["라이트 시안","E0FFFF",4],["브라이트 시안","41FDFE",3],["딥 터콰이즈","017374",3],["다크 틸","014D4E",3],["다크 시안","0A888A",3],["다크 터콰이즈","00CED1",4],["다크 아쿠아","05696B",3],["브라이트 라이트 블루","26F7FD",3],["카뎃 블루","5F9EA0",4],["라이트 스카이 블루","C6FCFF",3],["딥 틸","00555A",3],["딥 아쿠아","08787F",3],["아쿠아 블루","02D8E9",3],["터콰이즈 블루","06B1C4",3],["페트롤","005F6A",3],["로빈스 에그 블루","98EFF9",3],["로빈스 에그","6DEDFD",3],["로빈 에그 블루","8AF1FE",3],["파우더 블루","B0E0E6",4],["페일 스카이 블루","BDF6FE",3],["틸 블루","01889F",3],["네온 블루","04D9FF",3],["오션","017B92",3],["브라이트 스카이 블루","02CCFE",3],["시 블루","047495",3],["연파랑","ADD8E6",4],["연두색","C9FF27",3],["아보카도 그린","87A922",3],["아미 그린","4B5D16",3],["페일 올리브","B9CC81",3],["슬라임 그린","99CC04",3],["카키 그린","728639",3],["아보카도","90B134",3],["황록색","BBF90F",3],["라이트 올리브 그린","A4BE5C",3],["탠 그린","A9BE70",3],["황록색","C8FD3D",3],["다크 라임","84B701",3],["캐머플라주 그린","4B6113",3],["황록색","C0FB2D",3],["더티 그린","667E2C",3],["페어","CBF85F",3],["레몬 라임","BFFE28",3],["캐모 그린","526525",3],["레몬 그린","ADF802",3],["올리브 드랩","6B8E23",4],["황록색","9ACD32",4],["다크 라임 그린","7EBD01",3],["일렉트릭 라임","A8FF04",3],["스왐프","698339",3],["밀리터리 그린","667C3E",3],["다크 올리브 그린","556B2F",4],["페일 올리브 그린","B1D27B",3],["브라이트 옐로 그린","9DFF00",3],["라이트 옐로 그린","CCFD7F",3],["연두색","ADFF2F",4],["샙 그린","5C8B15",3],["모시 그린","638B27",3],["라이트 모스 그린","A6C875",3],["네이비 그린","35530A",3],["라임","AAFF32",3],["애시드 그린","8FFE09",3],["페일 라임","BEFD73",3],["모스 그린","658B38",3],["라이트 라임 그린","B9FF66",3],["리프 그린","5CA904",3],["라이트 피 그린","C4FE82",3],["라임 그린","89FE05",3],["브라이트 라임","87FD05",3],["커밋 그린","5CB200",3],["리프","71AA34",3],["키위","9CEF43",3],["드랩 그린","749551",3],["샤르트뢰즈","7FFF00",4],["페일 라임 그린","B1FF65",3],["론 그린","7CFC00",4],["라이트 옐로이시 그린","C2FF89",3],["애플 그린","76CD26",3],["키위 그린","8EE53F",3],["피스타치오","C0FA8B",3],["모스","769958",3],["라이트 라임","AEFD6C",3],["프로그 그린","58BC08",3],["키 라임","AEFF6E",3],["론 그린","4DA409",3],["내스티 그린","70B23F",3],["셀러리","C1FD95",3],["다크 그래스 그린","388004",3],["스프링 그린","A9F971",3],["그래시 그린","419C03",3],["아스파라거스","77AB56",3],["브라이트 라임 그린","65FE08",3],["그래스","5CAC2D",3],["라이트 그래스 그린","9AF764",3],["그래스 그린","3F9B0B",3],["터틀 그린","75B84F",3],["플랫 그린","699D4C",3],["애플","6ECB3C",3],["라이트 그레이 그린","B7E1A1",3],["세이지","87AE73",3],["라이컨","8FB67B",3],["그린 애플","5EDC1F",3],["티 그린","BDF8A3",3],["톡식 그린","61DE2A",3],["라이트 라이트 그린","C8FFB0",3],["베리 라이트 그린","D1FFBD",3],["오프 그린","6BA353",3],["베리 페일 그린","CFFDBC",3],["워시드 아웃 그린","BCF5A6",3],["그리니시 그레이","96AE8D",3],["세이지 그린","88B378",3],["덜 그린","74A662",3],["그레이/그린","86A17D",3],["라이트 세이지","BCECAC",3],["페일 그린","C7FDB5",3],["포리스트 그린","154406",3],["페일 라이트 그린","B1FC99",3],["녹회색","77926F",3],["펀 그린","548D44",3],["연초록","96F97B",3],["펀","63A950",3],["파스텔 그린","B0FF9D",3],["프레시 그린","69D84F",3],["포이즌 그린","40FD14",3],["리피 그린","51B73B",3],["트리 그린","2A7E19",3],["뮤티드 그린","5FA052",3],["라이트 파스텔 그린","B2FBA5",3],["비비드 그린","2FEF10",3],["회녹색","789B73",3],["그레이이시 그린","82A67D",3],["라이터 그린","75FD63",3],["페이디드 그린","7BB274",3],["이스터 그린","8CFD7E",3],["그리니 그레이","7EA07A",3],["청자색","BEFDB7",3],["미드 그린","50A747",3],["하이라이터 그린","1BFC06",3],["일렉트릭 그린","21FC0D",3],["베리 다크 그린","062E03",3],["다크 세이지","598556",3],["레이디오액티브 그린","2CFA1F",3],["암녹색","033500",3],["더스티 그린","76A973",3],["헌터 그린","0B4008",3],["플루로 그린","0AFF02",3],["트루 그린","089404",3],["포리스트","0B5509",3],["레이싱 그린","014600",3],["바이브런트 그린","0ADD08",3],["라이티시 그린","61E160",3],["암녹색","006400",4],["초록","008000",4],["포리스트 그린","228B22",4],["라임","00FF00",4],["라임 그린","32CD32",4],["플루오레슨트 그린","08FF08",3],["네온 그린","0CFF0C",3],["다크 시 그린","8FBC8F",4],["연초록","90EE90",4],["페일 그린","98FB98",4],["다크 파스텔 그린","56AE57",3],["보틀 그린","044A05",3],["핫 그린","25FF29",3],["브라이트 그린","01FF07",3],["보링 그린","63B365",3],["암녹색","054907",3],["초록","15B01A",3],["라이트 네온 그린","4EFD54",3],["연초록","76FF7B",3],["라이트 브라이트 그린","53FE5C",3],["라이트 포리스트 그린","4F9153",3],["라이트 민트","B6FFBB",3],["소프트 그린","6FC276",3],["다크 포리스트 그린","002D04",3],["포리스트 그린","06470C",3],["브리티시 레이싱 그린","05480D",3],["미디엄 그린","39AD48",3],["라이트 민트 그린","A6FBB2",3],["민트색","8FFF9F",3],["딥 그린","02590F",3],["베이비 그린","8CFF9E",3],["라이트 시폼 그린","A7FFB5",3],["다키시 그린","287C37",3],["민트색","9FFEB0",3],["파인","2B5D34",3],["브라이트 라이트 그린","2DFE54",3],["에메랄드색","028F1E",3],["슬레이트 그린","658D6D",3],["호스피털 그린","9BE5AA",3],["앨지","54AC68",3],["폼 그린","90FDA9",3],["라이트 시 그린","98F6B0",3],["켈리 그린","02AB2E",3],["아이리시 그린","019529",3],["파인 그린","0A481E",3],["티","65AB7C",3],["라이트 시폼","A0FEBF",3],["다크 민트","48C072",3],["쿨 그린","33B864",3],["라이트 블루이시 그린","76FDA8",3],["시폼","80F9AD",3],["켈리 그린","009337",3],["시폼 그린","7AF9AB",3],["샴록 그린","02C14D",3],["그리니시","40A368",3],["스피어민트","1EF876",3],["위어드 그린","3AE57F",3],["샴록","01B44C",3],["라이트 블루 그린","7EFBB3",3],["시 그린","2E8B57",4],["미디엄 시 그린","3CB371",4],["시위드 그린","35AD6B",3],["에메랄드색","01A049",3],["라이트 그린 블루","56FCA2",3],["시 그린","53FCA1",3],["윈터그린","20F986",3],["옥색","2BAF6A",3],["앨지 그린","21C36F",3],["민티 그린","0BF77D",3],["틸리시 그린","0CDC73",3],["다크 시폼 그린","3EAF76",3],["스프링 그린","00FF7F",4],["정글 그린","048243",3],["다크 민트 그린","20C073",3],["시위드","18D17B",3],["스프루스","0A5F38",3],["라이트 그리니시 블루","63F7B4",3],["터콰이즈 그린","04F489",3],["페일 터콰이즈","A5FBD5",3],["에버그린","05472A",3],["블루이 그린","2BB179",3],["그리니시 틸","32BF84",3],["라이트 틸","90E4C1",3],["라이트 아쿠아마린","7BFDC7",3],["틸 그린","25A36F",3],["오션 그린","3D9973",3],["다크 시폼","1FB57A",3],["미디엄 스프링 그린","00FA9A",4],["아쿠아 그린","12E193",3],["옥색","1FA774",3],["그린 틸","0CB577",3],["비리디언","1E9167",3],["다크 시 그린","11875D",3],["브라이트 시 그린","05FFA6",3],["녹청색","23C48B",3],["페일 틸","82CBB2",3],["미디엄 아쿠아마린","66CDAA",4],["라이트 터콰이즈","7EF4CC",3],["아쿠아마린","7FFFD4",4],["그리니시 시안","2AFEB7",3],["블루이시 그린","10A674",3],["라이트 아쿠아","8CFFDB",3],["그레이이시 틸","719F91",3],["시폼 블루","78D1B6",3],["그리니시 터콰이즈","00FBB0",3],["페일 아쿠아","B8FFEB",3],["그레이 틸","5E9B8A",3],["녹청색","01C08D",3],["그리니 블루","42B395",3],["건메탈","536267",3],["딥 스카이 블루","00BFFF",4],["오션 블루","03719C",3],["더티 블루","3F829D",3],["하늘색","87CEEB",4],["스틸 그레이","6F828A",3],["피콕 블루","016795",3],["회청색","77A1B5",3],["청회색","85A3B2",3],["나이스 블루","107AB0",3],["블루이시 그레이","748B97",3],["배틀십 그레이","6B7C85",3],["딥 시 블루","015482",3],["워터 블루","0E87CC",3],["세룰리언","0485D1",3],["연파랑","7BC8F6",3],["애저","069AF3",3],["라이트 스카이 블루","87CEFA",4],["다크 블루 그레이","1F3B4D",3],["청회색","607C8E",3],["슬레이트","516572",3],["슬레이트 그레이","59656D",3],["어글리 블루","31668A",3],["그레이/블루","647D8E",3],["다크 슬레이트 블루","214761",3],["블루이 그레이","89A0B0",3],["스카이","82CAFC",3],["프러시안 블루","004577",3],["다크 그레이 블루","29465B",3],["연파랑","95D0FC",3],["메탈릭 블루","4F738E",3],["스토미 블루","507B9C",3],["라이트 그레이 블루","9DBCD4",3],["회청색","6B8BA4",3],["그레이이시 블루","5E819D",3],["스틸 블루","5A7D9A",3],["스틸 블루","4682B4",4],["뮤티드 블루","3B719F",3],["라이트 네이비","155084",3],["슬레이트 블루","5B7C99",3],["쿨 블루","4984B8",3],["덜 블루","49759C",3],["더스티 블루","5A86AD",3],["스틸","738595",3],["카뎃 블루","4E7496",3],["블루이시","2976BB",3],["마린 블루","01386A",3],["오프 블루","5684AE",3],["블루/그레이","758DA3",3],["하늘색","75BBFD",3],["플랫 블루","3C73A8",3],["트와일라이트 블루","0A437A",3],["다저 블루","1E90FF",4],["슬레이트 그레이","708090",4],["라이트 슬레이트 그레이","778899",4],["다키시 블루","014182",3],["데님","3B638C",3],["라이트 네이비 블루","2E5A88",3],["클라우디 블루","ACC2D9",3],["베이비 블루","A2CFFE",3],["미드 블루","276AB3",3],["윈도우스 블루","3778BF",3],["미디엄 블루","2C6FBB",3],["다크 스카이 블루","448EE4",3],["마린","042E60",3],["페이디드 블루","658CBB",3],["세룰리언 블루","056EEE",3],["딥 스카이 블루","0D75F8",3],["더스크 블루","26538D",3],["라이트 스틸 블루","B0C4DE",4],["파우더 블루","B1D1FC",3],["라이트 블루 그레이","B7C9E2",3],["다크","1B2431",3],["브라이트 블루","0165FC",3],["클리어 블루","247AFD",3],["캐롤라이나 블루","8AB8FE",3],["프렌치 블루","436BAD",3],["코발트","1E488F",3],["데님 블루","3B5B92",3],["다저 블루","3E82FC",3],["콘플라워 블루","6495ED",4],["남색","01153E",3],["라이티시 블루","3D7AFD",3],["파스텔 블루","A2BFFE",3],["더스키 블루","475F94",3],["아술","1D5DEC",3],["일렉트릭 블루","0652FF",3],["파랑","0343DF",3],["소프트 블루","6488EA",3],["로열 블루","4169E1",4],["남색","001146",3],["콘플라워 블루","5170D7",3],["바이브런트 블루","0339F8",3],["블루 블루","2242C7",3],["사파이어색","2138AB",3],["더스크","4E5481",3],["비비드 블루","152EFF",3],["콘플라워","6A79F7",3],["리치 블루","021BF9",3],["페리윙클 블루","8F99FB",3],["라이트 페리윙클","C1C6FC",3],["웜 블루","4B57DB",3],["로열","0C1793",3],["다크 네이비","000435",3],["트루 블루","010FCC",3],["트와일라이트","4E518B",3],["다크 네이비 블루","00022E",3],["코발트 블루","030AA7",3],["다크 블루","030764",3],["다크 로열 블루","02066F",3],["다크 블루","00035B",3],["베리 다크 블루","000133",3],["퓨어 블루","0203E2",3],["남색","000080",4],["미드나이트 블루","191970",4],["다크 블루","00008B",4],["미디엄 블루","0000CD",4],["파랑","0000FF",4],["라벤더색","E6E6FA",4],["로열 블루","0504AA",3],["나이트 블루","040348",3],["프라이머리 블루","0804F9",3],["딥 블루","040273",3],["스트롱 블루","0C06F7",3],["라벤더 블루","8B88F8",3],["페리윙클","8F8CE7",3],["미드나이트 블루","020035",3],["미드나이트","03012D",3],["블루베리","464196",3],["라이트 로열 블루","3A2EFE",3],["다크 페리윙클","665FD1",3],["군청색","1805DB",3],["아이리스","6258C4",3],["페리윙클","8E82FE",3],["슬레이트 블루","6A5ACD",4],["다크 슬레이트 블루","483D8B",4],["미디엄 슬레이트 블루","7B68EE",4],["라이트 인디고","6D5ACF",3],["블루 위드 어 힌트 오브 퍼플","533CC6",3],["군청색","2000B1",3],["퍼플리시 블루","6140EF",3],["블러플","5539CC",3],["쪽빛","3A18B1",3],["퍼플리 블루","5F34E7",3],["블루이 퍼플","6241C7",3],["적색","D62424",0],["청색","2459A6",0],["황색","F5C542",0],["백색","F8F5EF",0],["흑색","191919",0],["송화색","E9D98B",0],["치자색","E9B840",0],["다홍색","E83D3B",0],["자적색","812C58",0],["아청색","263747",0],["벽색","399D9C",0],["청담색","A4C7DB",0],["유록색","83A85B",0],["남색","253D78",0],["내현색","302B32",0],["연두색","B5D75C",0],["벚꽃색","FCE2E6",2],["홍매색","F2A0A1",2],["따오기색","F4B3C2",2],["복숭아색","F596AA",2],["패랭이꽃색","E29DC1",2],["벚꽃쥐색","E8C4C4",2],["철쭉색","D5006A",2],["꼭두서니색","B7282E",2],["비색","D3381C",2],["주색","EB6101",2],["포도색","640125",2],["소방색","973D49",2],["산호색","F5A199",2],["연지색","9E3D3F",2],["아사기색","33A6B8",2],["쪽빛","165E83",2],["군청색","4C6CB3",2],["유리색","1E50A2",2],["표색","2E5E86",2],["물색","A0D8EF",2],["하늘색","6EB2C1",2],["새싹색","AACF53",2],["말차색","A3A839",2],["휘파람새색","6C7B3B",2],["비취색","38B48B",2],["천세록","316745",2],["심록색","264822",2],["청벽색","478384",2],["방울새색","D0BF40",2],["황매화색","F8B500",2],["겨자색","C0A62F",2],["달걀색","F1BF67",2],["억새색","E9D75C",2],["호박색","C26C0D",2],["감색","ED6D3D",2],["벵가라색","9B533F",2],["차색","815B37",2],["고동색","564138",2],["자색","65318E",2],["자감색","3D1F4A",2],["등꽃색","A6A5D8",2],["도라지꽃색","6A4C9C",2],["도라지쥐색","5C5476",2],["자서색","776A77",2],["제비꽃색","7058A3",2],["모란색","D53E7C",2],["쥐색","949495",2],["은서색","AFAFB0",2],["재색","7D7D7D",2],["백련색","F2E9E1",2],["생지색","EEE5CE",2],["먹색","1C1C1C",2],["백묘색","F7F5F0",2],["고엽색","917347",2],["비파차색","C39143",2],["가리기누색","8394A6",2],["납호색","376383",2],["풀새싹색","5D8C5A",2],["어린 대나무색","68BE8D",2],["녹슨색","8D6449",2],["유황색","E5BA69",0],["명황색","CCDB00",0],["담황색","F2EAB2",0],["자황색(赭黃色)","E4C043",0],["행황색","F7A65D",0],["두록색","D9C78A",0],["적황색","FC9339",0],["토황색","BF8142",0],["지황색","D7B858",0],["토색","A37A46",0],["홍황색","DE9E91",0],["자황색(紫黃色)","B6987E",0],["금색","FFB500",0],["천청색","73B2D9",0],["담청색","3D8FB5",0],["취람색","52BEB5",0],["양람색","8472C3",0],["벽청색","5278B1",0],["청현색","465B81",0],["감색","384C71",0],["연람색","775393",0],["벽람색","7D7DA9",0],["숙람색","604F73",0],["군청색","464863",0],["녹색","568B54",0],["명록색","34B15E",0],["유청색","68A43B",0],["춘유록색","D1E492",0],["청록색","009B87",0],["진초록색","199878",0],["초록색","55A553",0],["흑록색","416D63",0],["비색","74C0B1",0],["옥색","8CD4D4",0],["삼청","5B6BB0",0],["뇌록","227C77",0],["양록","20B381",0],["하엽","456042",0],["흑청색","70798F",0],["청벽색","7496BC",0],["회색","8C8C86",0],["구색","ADADAF",0],["치색","6C6A6A",0],["연지회색","837680",0],["설백색","D8DFDB",0],["유백색","E9E4C2",0],["지백색","E8E3CE",0],["소색","E2D1B0",0],["자색","842E55",0],["자주색","932D67",0],["보라색","A93F95",0],["홍람색","754A84",0],["포도색","66375D",0],["청자색","6835A1",0],["벽자색","7C91D0",0],["회보라색","A189BB",0],["담자색","A18DA5",0],["다자","563B37",0],["적자색","C17186",0],["홍색","E33D6D",0],["적토색","AC423C",0],["휴색","79413D",0],["갈색","9D6F59",0],["호박색","CE8141",0],["추향색","CC9473",0],["육색","D07156",0],["주색","E76F53",0],["주홍색","F76A76",0],["담주색","FFA471",0],["진홍색","8F5F72",0],["선홍색","D94C9E",0],["연지색","D6587D",0],["분색","DD7096",0],["진분홍","E86DB5",0],["분홍","E4ABBC",0],["연분홍","E3B3C1",0],["장단","D04E3F",0],["석간주","945438",0],["흑홍","9D6B7E",0],["팥색","96514D",2],["고가네","E6B422",2],["모에기이로","006E54",2],["고다이무라사키","895B8A",2],["우스자쿠라","FDEFF2",2],["가라차","8D6449",2],["하지조메","D9A62E",2],["하나로쿠쇼","00A381",2],["나스콘","824880",2],["아메로","DEB068",2],["기쿠치바이로","D3A243",2],["후타아이","915C8B",2],["도키네즈","E4D2D8",2],["라쿠다이로","BF794E",2],["야마부키차","C89932",2],["아오미도리","00A497",2],["교무라사키","9D5B8B",2],["니지이로","F6BFBC",2],["쓰치이로","BC763C",2],["미즈아사기","80ABA9",2],["에비조메","7A4171",2],["기가라차","B98C46",2],["마메가라차","8B968D",2],["사비아사기","5C9291",2],["와카무라사키","BC64A4",2],["잇콘조메","F5B199",2],["구와조메","B79B5B",2],["기쿠진","6E7955",2],["베니무라사키","B44C97",2],["시시이로","EFAB93",2],["하지이로","B77B57",2],["야마바토이로","767C6B",2],["오메시차","43676B",2],["우메무라사키","AA4C8F",2],["기쓰루바미","B68D4C",2],["리큐네즈미","888E7E",2],["미나토네즈미","80989B",2],["아야메로","CC7EB1",2],["우스베니","F0908D",2],["조지조메","AD7D4C",2],["미루차","5A544B",2],["고라이난도","2C4F54",2],["베니후지이로","CCA6BF",2],["진자모미","EE827C",2],["고조메","AD7D4C",2],["아이미루차","56564B",2],["모모시오차","1F3134",2],["아사무라사키","C4A3BF",2],["아이코비차","555647",2],["사비네즈","47585C",2],["무라사키스이쇼","E7E7EB",2],["시칸차","AD7E4E",2],["센사이차","494A41",2],["사비테쓰오난도","485859",2],["우스우메네즈","DCD6D9",2],["고가레코","AE7C58",2],["이와이차","6B6F59",2],["아이네즈","6C848D",2],["아카쓰키네즈","D3CFD9",2],["하이우메","E8D3C7",2],["구루미이로","A86F4C",2],["센사이차","474B42",2],["사비오난도","53727D",2],["보탄네즈","D3CCD6",2],["하이자쿠라","E8D3D1",2],["시부카미이로","946243",2],["구로미도리","333631",2],["마스하나이로","5B7E91",2],["가스미이로","C8C2C6",2],["아와베니후지","E6CDE3",2],["야나기스스타케","5B6356",2],["노시메하나이로","426579",2],["후지네즈","A6A5C4",2],["세키치쿠이로","E5ABBE",2],["구와차","956F29",2],["가바차이로","726250",2],["오메시오난도","4C6473",2],["하시타이로","A69ABD",2],["우스코바이","E597B2",2],["로코차","8C7042",2],["우쓰부시이로","9D896C",2],["데쓰오난도","455765",2],["우스이로","A89DAC",2],["모모하나이로","E198B4",2],["고쿠보쇼쿠","7B6C3E",2],["나마카베로","94846A",2],["곤네즈","44617B",2],["우스네즈","9790A4",2],["미즈가키","E4AB9B",2],["갸라이로","D8A373",2],["히고스스타케","897858",2],["아이테쓰","393F4C",2],["하토바네즈미","9E8B8E",2],["도키가라차","E09E87",2],["에도차","CD8C5C",2],["고비차","716246",2],["아오카치","393E4F",2],["하토바이로","95859C",2],["아라조메","D69090",2],["가바이로","CD5E3C",2],["시로쓰루바미","CBB994",2],["가치카에시","203744",2],["우스가키","D4ACAD",2],["베니우콘","CB8347",2],["아마이로","D6C6AF",2],["가치이로","4D4C61",2],["조슌이로","C97586",2],["가와라케로","C37854",2],["하시바미이로","BFA46F",2],["겟파쿠","EAF4FC",2],["부도네즈미","705B67",2],["우메네즈","C099A0",2],["기쓰네로","C38743",2],["아쿠이로","9E9478",2],["시로스미레로","EAEDF7",2],["고키이로","634950",2],["도키아사기","B88884",2],["오도이로","C39143",2],["리큐차","A59564",2],["시라하나이로","E8ECEF",2],["무라사키토비","5F414B",2],["우메조메","B48A76",2],["우구이스차","715C1F",2],["아이지로","EBF6F7",2],["고이네즈","4F455C",2],["스오코","A86965",2],["아카차","BB5535",2],["모쿠란지키","C7B370",2],["시라아이","C1E4E9",2],["후지스스타케","5A5359",2],["아사스오","A25768",2],["다이샤","BB5520",2],["스나이로","DCD3B2",2],["게시무라사키","594255",2],["마소","EC6D71",2],["벽돌색","B55233",2],["아부라이로","A19361",2],["가메노조키","A2D7DD",2],["베니케시네즈미","524748",2],["아카무라사키","EB6EA5",2],["스즈메차","AA4F37",2],["리큐이로","8F8667",2],["히소쿠이로","ABCED8",2],["니세무라사키","513743",2],["단주로차","9F563A",2],["바이코차","887938",2],["하이키미도리","E6EAE3",2],["가키시부이로","9F563A",2],["리칸차","6A5D21",2],["물망초색","89C3EB",2],["소바키리이로","D4DCD6",2],["이마요이로","D0576B",2],["베니토비","9A493F",2],["기미루차","918754",2],["아오후지이로","84A2D4",2],["우스쿠모네즈","D4DCDA",2],["나카베니","C85179",2],["하이차","98623C",2],["나타네유이로","A69425",2],["뱌쿠군","83CCD2",2],["가레노이로","D3CBC6",2],["바라이로","E9546B",2],["아오쿠치바","ADA250",2],["아사하나다","84B9CB",2],["우루미이로","C8C2BE",2],["가라쿠레나이","E95464",2],["히와다이로","965036",2],["네기시이로","938B4B",2],["우스하나이로","698AAB",2],["리큐시로차","B3ADA0",2],["긴슈","C85554",2],["도비이로","95483F",2],["히와차","8C8861",2],["자네즈미","A99E93",2],["아카베니","C53D43",2],["가키차","954E2A",2],["야나기차","A1A46D",2],["구루미조메","A58F86",2],["베니히","E83929",2],["미루이로","726D40",2],["하나아사기","2A83A2",2],["에도네즈","928178",2],["아카","E60033",2],["아카사비이로","8A3319",2],["신바시이로","59B9C6",2],["스스이로","887F7A",2],["쇼조히","E2041B",2],["갓쇼쿠","8A3B00",2],["료쿠오쇼쿠","DCCB18",2],["아마이로","2CA9E1",2],["조지차","B4866B",2],["구레나이","D7003A",2],["구리우메","852E19",2],["쓰유쿠사이로","38A1DB",2],["후시조메","B28C6E",2],["고키히","C9171E",2],["베니히하다","7B4741",2],["아오","0095D9",2],["소덴카라차","A16D5D",2],["에비차","773C30",2],["어린 풀빛","C3D825",2],["우스아이","0094C8",2],["도노차","9F6F55",2],["아카니","CE5242",2],["가라차","783C1D",2],["기미도리","B8D200",2],["센차이로","8C6450",2],["베니아카","D9333F",2],["밤색","762F07",2],["와카메로","E0EBAF",2],["곤페키","007BBB",2],["긴스스다케","856859",2],["샤쿠도이로","752100",2],["와카나이로","D8E698",2],["우스군조","5383C3",2],["기가라차","765C47",2],["아케","BA2636",2],["와카나에로","C7DC68",2],["우스하나자쿠라","5A79BA",2],["스스타케로","6F514C",2],["셋캇쇼쿠","683F36",2],["아오니","99AB4E",2],["베니에비차","A73836",2],["자캇쇼쿠","664032",2],["구사이로","7B8D42",2],["가키쓰바타이로","3E62AD",2],["구로쓰루바미","544A47",2],["구리카와차","6D3C32",2],["고케로","69821B",2],["겐포이로","543F32",2],["신쿠","A22041",2],["구로차","583822",2],["우스하나다","507EA4",2],["구리이로","554738",2],["고이쿠레나이","A22041",2],["에비차","6C2C2F",2],["나에로","B0CA71",2],["루리콘","19448E",2],["빈로지조메","433D3C",2],["상아색","F8F4E6",2],["와카바이로","B9D08B",2],["곤루리","164A84",2],["구로토비","432F2F",2],["네리이로","EDE4CD",2],["간조이로","F8B862",2],["마쓰바이로","839B5C",2],["아카스미","3F312B",2],["가이하쿠쇼쿠","E9E4D4",2],["고지이로","F6AD49",2],["나쓰무시이로","CEE4AE",2],["세란","274A78",2],["구로베니","302833",2],["무시구리이로","EBE1A9",2],["긴차","F39800",2],["히와모에기","82AE46",2],["고키하나다","2A4073",2],["흰색","FFFFFF",2],["오미나에시","F2F2B0",2],["미칸이로","F08300",2],["야나기이로","A8C97F",2],["곤이로","223A70",2],["호분색","FFFFFC",2],["가레쿠사이로","E4DC8A",2],["엔탄이로","EC6D51",2],["아오시로쓰루바미","9BA88D",2],["곤조","192F60",2],["우노하나이로","F7FCFE",2],["단코","F8E58C",2],["오니","EE7948",2],["야나기네즈","C8D5BB",2],["도메콘","1C305C",2],["하쿠지","F8FBF8",2],["시라차","DDBB99",2],["우라하야나기","C1D8AC",2],["고이아이","0F2350",2],["아카시로쓰루바미","D7A98C",2],["기아카","EC6800",2],["와사비이로","A8BF93",2],["데쓰콘","17184B",2],["뉴하쿠쇼쿠","F3F3F3",2],["아라이가키","F2C9AC",2],["닌진이로","EC6800",2],["오이타케로","769164",2],["싯코쿠","0D0015",2],["도리노코이로","FFF1CF",2],["주황색","EE7800",2],["뱌쿠로쿠","D6E9CA",2],["아와후지이로","BBC8E6",2],["소쇼쿠","EAE5E3",2],["하치미쓰이로","FDDEA5",2],["데리가키","EB6238",2],["우스모에기","93CA76",2],["시라우메네즈","E5E4E6",2],["하다이로","FCE2C4",2],["아카다이다이","EA5506",2],["야나기조메","93B881",2],["베니카케소라이로","8491C3",2],["시로네즈","DCDDDD",2],["우스타마고이로","FDE8D0",2],["긴아카","EA5506",2],["우스모에기","BADCAD",2],["베니미도리","8491C3",2],["기누네즈","DDDCD6",2],["유오","F9C89B",2],["후카가와네즈미","97A791",2],["곤키쿄","4D5AAF",2],["하이아오","C0C6C9",2],["샤레가키","F7BD8F",2],["고무기이로","E49E61",2],["와카미도리","98D98E",2],["하나이로","4D5AAF",2],["아카코","F6B894",2],["니이로","E45E32",2],["아사미도리","88CB7F",2],["곤아이","4A488E",2],["우스니비","ADADAD",2],["도노코이로","F4DDA5",2],["기차","E17B34",2],["우스미도리","69B076",2],["베니키쿄","4D4398",2],["우스즈미이로","A3A3A2",2],["니쿠이로","F1BF99",2],["닛케로","DD7A56",2],["아오니비","6B7B6E",2],["스즈이로","9EA1A3",2],["히토이로","F1BF99",2],["아카쿠치바이로","DB8449",2],["세지네즈","BED2C3",2],["후지난도","706CAA",2],["스네즈미","9FA0A0",2],["조지이로","EFCD9A",2],["고로젠","D66A35",2],["우스아오","93B69C",2],["베니카케하나이로","68699B",2],["고이로","EFCD9A",2],["단포포이로","FFD900",2],["사비세지","A6C8B2",2],["시온이로","867BA9",2],["겐지네즈","888084",2],["우스코","F0CFA0",2],["기이로","FFD900",2],["로쿠쇼이로","47885E",2],["시라후지이로","DBD0E6",2],["우스키","EDD3A1",2],["주키","FFEA00",2],["후지무라사키","A59ACA",2],["나마리이로","7B7C7D",2],["가레로","E0C38C",2],["나노하나이로","FFEC47",2],["니비이로","727171",2],["우스코","F3BF88",2],["기하다이로","FEF263",2],["미도리","3EB370",2],["아오무라사키","674598",2],["안즈이로","F7B977",2],["도키와이로","007B43",2],["쇼부이로","674196",2],["도부네즈미","595455",2],["시노노메로","F19072",2],["하나바이로","FBD26B",2],["지구사네즈","BED3CA",2],["린도이로","9079AD",2],["게시즈미이로","524E4D",2],["아케보노이로","F19072",2],["지구사이로","92B5A9",2],["에도무라사키","745399",2],["아이스미차","474A4D",2],["산고슈이로","EE836F",2],["도모로코시이로","EEC362",2],["세지이로","7EBEA5",2],["혼무라사키","65318E",2],["요칸이로","383C3C",2],["고키쿠치나시","EB9B6F",2],["가나리아이로","EBD842",2],["아오타케로","7EBEAB",2],["포도색","522F60",2],["로이로","2B2B2B",2],["소히","E0815E",2],["기쿠치나시이로","FFDB4F",2],["도키와미도리","028760",2],["후카무라사키","493759",2],["검정","2B2B2B",2],["우스키히","DF7163",2],["구치나시이로","FBCA4D",2],["도쿠사이로","3B7960",2],["시코쿠","2E2930",2],["가라스바이로","180614",2],["마소호","D57C6B",2],["히마와리이로","FCC800",2],["비로도","2F5D50",2],["데쓰구로","281A14",2],["아라이슈","D0826C",2],["무시아오","3A5B52",2],["우스부도","C0A2C7",2],["누레바이로","000B00",2],["엔슈차","CA8269",2],["우콘이로","FABF14",2],["가와이로","475950",2],["고쿠탄","250D00",2],["베니카바이로","BB5548",2],["도","F7C114",2],["안코쇼쿠","74325C",2],["겐포쿠로차","241A08",2],["소호","AB6953",2],["금색","E6B422",2],["데쓰이로","005243",2],["구와노미이로","55295B",2],["안코쿠쇼쿠","16160E",2],["베니이로","D7003A",2],["가메노조키","83B6C1",2],["가치이로","383C57",2],["쇼j요히","E83015",2],["미즈가키","B9887D",2],["모모시오차","724938",2],["토노차","985F2A",2],["초지조메","B07736",2],["타마고","F9BF45",2],["쿠치나시","F6C555",2],["토호","FFC408",2],["키하다","FBE251",2],["우라야나기","B5CAA0",2],["v에l우도","096148",2],["오우치","9B90C2",2],["니세무라사키","562E37",2],["이치고","B5495B",2],["엔지","9F353A",2],["잇콘조메","F4A7B9",2],["도부네즈미","4F4F48",2],["오난도차","465D4C",2],["토노차","4F726C",2],["로","0C0C0C",2],["오난도","0C4842",2],["켄포조메","43341B",2],["토키하이로","F58F84",2],["소히","E35C38",2],["소덴카라차","9B533F",2],["카라쿠레나이","C91F37",2],["벤가라이로","913225",2],["카바이로","B64925",2],["카리야스","E2B13C",2],["비로도","224634",2],["에비조메","6D2B50",2],["빨강","BB4642",1],["선명한 빨강","BF3B3C",1],["밝은 빨강","DD534A",1],["진한 빨강","993E41",1],["흐린 빨강","B06F68",1],["탁한 빨강","935B55",1],["어두운 빨강","633D43",1],["회적색","927A78",1],["어두운 회적색","685351",1],["검은 빨강","544546",1],["주황","F2773D",1],["선명한 주황","F17845",1],["밝은 주황","FF9058",1],["진한 주황","DA6730",1],["흐린 주황","E0805B",1],["탁한 주황","C99176",1],["빨간 주황","DB5D3B",1],["선명한 빨간 주황","E15637",1],["밝은 빨간 주황","F56E48",1],["탁한 빨간 주황","AC7062",1],["노란 주황","FF982E",1],["선명한 노란 주황","FF9913",1],["밝은 노란 주황","FFB12B",1],["진한 노란 주황","DB8628",1],["연한 노란 주황","FFB66A",1],["흐린 노란 주황","FABE93",1],["탁한 노란 주황","C28B69",1],["노랑","FFD10D",1],["진한 노랑","FFBB14",1],["연한 노랑","FCDA94",1],["흐린 노랑","E4C77E",1],["흰 노랑","F3E6C7",1],["회황색","DBCCB0",1],["밝은 회황색","E5D7BA",1],["연두","94C056",1],["선명한 연두","77A832",1],["밝은 연두","ABD664",1],["진한 연두","648C35",1],["연한 연두","B8D38F",1],["흐린 연두","A0BB7F",1],["탁한 연두","8AA269",1],["노란 연두","D8C949",1],["선명한 노란 연두","E2CD26",1],["밝은 노란 연두","EEDA51",1],["진한 노란 연두","C6B13C",1],["연한 노란 연두","F3E591",1],["흐린 노란 연두","D2CA80",1],["탁한 노란 연두","C3B56B",1],["녹연두","65A854",1],["선명한 녹연두","5BAC49",1],["밝은 녹연두","7FC26A",1],["연한 녹연두","ADD797",1],["흐린 녹연두","91BD86",1],["탁한 녹연두","7BA570",1],["흰 연두","E0E9CB",1],["회연두","96A08A",1],["밝은 회연두","C6D1B5",1],["초록","247C4D",1],["선명한 초록","059651",1],["밝은 초록","36935B",1],["진한 초록","3C6249",1],["연한 초록","95DAAF",1],["흐린 초록","6AAA87",1],["탁한 초록","4A7859",1],["어두운 초록","3E4E43",1],["흰 초록","D2EDD5",1],["회녹색","73877A",1],["밝은 회녹색","BCD0BC",1],["어두운 회녹색","525D53",1],["검은 초록","454E48",1],["청록","006B70",1],["밝은 청록","00979C",1],["진한 청록","21555A",1],["연한 청록","66C4C3",1],["흐린 청록","6FA6A5",1],["탁한 청록","437779",1],["어두운 청록","345052",1],["흰 청록","CEEBE6",1],["회청록","708889",1],["밝은 회청록","9CB8B7",1],["어두운 회청록","495E5B",1],["검은 청록","3E4C4E",1],["파랑","0F7CA8",1],["선명한 파랑","008CC3",1],["밝은 파랑","4AA8D8",1],["진한 파랑","344F65",1],["연한 파랑","A6D3E9",1],["흐린 파랑","75A6C0",1],["탁한 파랑","4A7691",1],["어두운 파랑","3A4E5B",1],["흰 파랑","DFE9ED",1],["회청색","7A8790",1],["밝은 회청색","ABB6BC",1],["어두운 회청색","525E66",1],["검은 파랑","444E56",1],["남색","414A67",1],["밝은 남색","445C91",1],["흐린 남색","4D5B7B",1],["어두운 남색","464D5E",1],["회남색","696F7A",1],["검은 남색","484B54",1],["보라","665581",1],["선명한 보라","7A6397",1],["밝은 보라","8977AD",1],["진한 보라","554466",1],["연한 보라","BBABD3",1],["흐린 보라","A699BB",1],["탁한 보라","766789",1],["어두운 보라","4F4658",1],["흰 보라","EAE7EC",1],["회보라","86828E",1],["밝은 회보라","B7B3BD",1],["어두운 회보라","625D6A",1],["검은 보라","4C4751",1],["자주","8B425F",1],["선명한 자주","AB5071",1],["밝은 자주","CD5D85",1],["진한 자주","683D51",1],["연한 자주","BB6C85",1],["흐린 자주","A97683",1],["탁한 자주","7C4D5E",1],["어두운 자주","5B444E",1],["빨간 자주","8B4156",1],["진한 적자색","6D3E4D",1],["탁한 적자색","7B4C58",1],["어두운 적자색","5D454D",1],["회자주","928286",1],["어두운 회자주","66555A",1],["검은 자주","54464B",1],["분홍","E99EA8",1],["진한 분홍","DB8291",1],["연한 분홍","F6BABF",1],["흐린 분홍","DDA3AB",1],["탁한 분홍","C38C94",1],["노란 분홍","FF9477",1],["진한 노란 분홍","E77A62",1],["연한 노란 분홍","FFB8A2",1],["흐린 노란 분홍","E6A18F",1],["탁한 노란 분홍","C18375",1],["흰 분홍","F5E6E3",1],["회분홍","C2B1B3",1],["밝은 회분홍","DAC8C9",1],["자줏빛 분홍","E79EB9",1],["진한 자줏빛 분홍","D284A3",1],["연한 자줏빛 분홍","F2C0D1",1],["흐린 자줏빛 분홍","D9A8B8",1],["탁한 자줏빛 분홍","BC8D9E",1],["갈색","975A3E",1],["밝은 갈색","CB6B31",1],["진한 갈색","78503E",1],["연한 갈색","AA704A",1],["흐린 갈색","A47A68",1],["탁한 갈색","8C6354",1],["어두운 갈색","5C443B",1],["빨간 갈색","8B433C",1],["밝은 적갈색","A75544",1],["진한 적갈색","61413F",1],["흐린 적갈색","965C51",1],["탁한 적갈색","7B4D47",1],["어두운 적갈색","584342",1],["노란 갈색","AE7734",1],["밝은 황갈색","D88231",1],["연한 황갈색","C98C4F",1],["흐린 황갈색","B59375",1],["탁한 황갈색","A77A4D",1],["녹갈색","796D3D",1],["밝은 녹갈색","99893C",1],["흐린 녹갈색","92885A",1],["탁한 녹갈색","746D48",1],["어두운 녹갈색","5D5A3F",1],["회갈색","927D75",1],["어두운 회갈색","69554E",1],["검은 갈색","544843",1],["하양","F2F3F0",1],["노란 하양","EAE3D4",1],["초록빛 하양","DDEDDF",1],["파란 하양","E0E8E9",1],["보랏빛 하양","E9E7E8",1],["분홍빛 하양","EFE5E3",1],["회색","818383",1],["밝은 회색","B2B5B3",1],["어두운 회색","5F6261",1],["빨간 회색","8D8382",1],["어두운 적회색","5F5353",1],["노란 회색","D4CBBB",1],["초록빛 회색","7E8681",1],["밝은 녹회색","C2CFC4",1],["어두운 녹회색","555D59",1],["파란 회색","7F878A",1],["밝은 청회색","ADB5B7",1],["어두운 청회색","575C61",1],["보랏빛 회색","86848A",1],["밝은 보랏빛 회색","B4B3B7",1],["어두운 보랏빛 회색","5B5960",1],["분홍빛 회색","BBB2B3",1],["갈회색","8E817D",1],["어두운 갈회색","615855",1],["검정","3B3B3B",1],["빨간 검정","4E4747",1],["초록빛 검정","474B49",1],["파란 검정","474C4F",1],["보랏빛 검정","4B494D",1],["갈흑색","4D4948",1]]};
+document.getElementById('dictCount').textContent = DICT.c.length.toLocaleString();
+
+// ---------- 색 계산 ----------
+function hexRgb(h){h=h.replace('#','');if(h.length===3)h=h.split('').map(c=>c+c).join('');const n=parseInt(h,16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function lin(c){c/=255;return c<=0.04045?c/12.92:Math.pow((c+0.055)/1.055,2.4);}
+function oklab(rgb){const[r,g,b]=rgb.map(lin);
+  const l=Math.cbrt(0.4122214708*r+0.5363325363*g+0.0514459929*b), m=Math.cbrt(0.2119034982*r+0.6806995451*g+0.1073969566*b), s=Math.cbrt(0.0883024619*r+0.2817188376*g+0.6299787005*b);
+  return[0.2104542553*l+0.7936177850*m-0.0040720468*s,1.9779984951*l-2.4285922050*m+0.4505937099*s,0.0259040371*l+0.7827717662*m-0.8086757660*s];}
+function lch(lab){const C=Math.hypot(lab[1],lab[2]);let h=Math.atan2(lab[2],lab[1])*180/Math.PI;if(h<0)h+=360;return[lab[0],C,h];}
+function dist(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);}
+function lum(rgb){const[r,g,b]=rgb.map(lin);return .2126*r+.7152*g+.0722*b;}
+function fg(hex){return lum(hexRgb(hex))>0.18?'#111':'#fff';}
+const FAMS=['빨강','주황','노랑','초록','청록','파랑','보라','자주','분홍','갈색','무채색'];
+function family(L,C,h){
+  if(C<0.035) return '무채색';
+  if((h>=35&&h<100&&L<0.58&&C<0.17)||(h>=15&&h<35&&L<0.5&&C<0.09)) return '갈색';
+  if((h>=330||h<45)&&L>=0.74&&C<0.17) return '분홍';
+  if(h<12||h>=350) return '빨강';
+  if(h<42) return '빨강';
+  if(h<75) return '주황';
+  if(h<118) return '노랑';
+  if(h<168) return '초록';
+  if(h<222) return '청록';
+  if(h<282) return '파랑';
+  if(h<315) return '보라';
+  return '자주';
+}
+const E = DICT.c.map(([name,hex,src])=>{const rgb=hexRgb(hex);const lab=oklab(rgb);const[L,C,h]=lch(lab);return{name,hex:'#'+hex,src:DICT.src[src],lab,L,C,h,fam:family(L,C,h)};});
+function nearest(lab,filter){let best=null,bd=1e9;for(const e of E){if(filter&&!filter(e))continue;const d=dist(lab,e.lab);if(d<bd){bd=d;best=e;}}return best;}
+function famRep(f){const xs=E.filter(e=>e.fam===f);const lab=[0,0,0];xs.forEach(e=>{lab[0]+=e.lab[0];lab[1]+=e.lab[1];lab[2]+=e.lab[2];});lab.forEach((v,i)=>lab[i]=v/xs.length);return nearest(lab,e=>e.fam===f);}
+function fromLch(L,C,h){const a=C*Math.cos(h*Math.PI/180),b=C*Math.sin(h*Math.PI/180);return[L,a,b];}
+
+// ---------- 값 해석 ----------
+const LEX={'빨강':'빨강','빨간':'빨강','붉은':'빨강','적색':'빨강','주황':'주황','오렌지':'주황','노랑':'노랑','노란':'노랑','황색':'노랑','초록':'초록','녹색':'초록','풀색':'초록','청록':'청록','파랑':'파랑','파란':'파랑','푸른':'파랑','청색':'파랑','블루':'파랑','보라':'보라','보랏빛':'보라','자주':'자주','자줏빛':'자주','분홍':'분홍','핑크':'분홍','갈색':'갈색','브라운':'갈색','검정':'무채색','검은':'무채색','회색':'무채색','은색':'무채색','흰':'무채색'};
+const MOD={'짙은':0.36,'진한':0.4,'어두운':0.34,'연한':0.84,'옅은':0.86,'밝은':0.8};
+// 사용자 글자(자유 입력 값·검색어·칸 이름·내 색 이름)와 사전 이름은 HTML이 아니라 글자다 — HTML 문자열에 넣을 때는 반드시 여기를 지난다.
+// (2026.12.01 코덱스 검토: '<silver>'를 넣으면 검색 안내·읽기 화면에서 태그로 해석돼 글자가 사라졌다. 실제 앱은 TextView라 해당 없음.)
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function parse(v){
+  v=(v||'').trim(); if(!v) return {kind:'empty'};
+  const m=v.match(/^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/);
+  if(m){const hex='#'+(m[1].length===3?m[1].split('').map(c=>c+c).join(''):m[1]).toUpperCase();const lab=oklab(hexRgb(hex));return{kind:'exact',hex,lab,near:nearest(lab)};}
+  const ex=E.find(e=>e.name===v); if(ex) return {kind:'rough',hex:ex.hex,lab:ex.lab,fam:ex.fam,label:`대략 · '${v}' 기준 (${ex.fam} 계열)`};
+  let fam=null,mod=null; for(const w of v.split(/\s+/)){for(const k in LEX) if(w.startsWith(k)) fam=LEX[k]; for(const k in MOD) if(w.startsWith(k)) mod=MOD[k];}
+  // '연한 살구' 처럼 사전 이름 + 꾸밈말
+  if(!fam){const parts=v.split(/\s+/);const base=E.find(e=>e.name===parts[parts.length-1]||e.name===parts[parts.length-1]+'색'); if(base){let lab=base.lab; if(mod){const[L,C,h]=lch(lab);lab=fromLch(mod,C*0.8,h);} const n=nearest(lab); return {kind:'rough',hex:n.hex,lab:n.lab,fam:base.fam,label:`대략 · ${base.fam} 계열 — 눌러서 정확한 색을 고를 수 있습니다`};}}
+  if(fam){let rep=famRep(fam); if(mod){const n=nearest(fromLch(mod,rep.C,rep.h),e=>e.fam===fam)||rep; rep=n;} return {kind:'rough',hex:rep.hex,lab:rep.lab,fam,mod,label:`대략 · ${fam} 계열 — 눌러서 정확한 색을 고를 수 있습니다`};}
+  return {kind:'unknown'};
+}
+function paintSw(el,p){el.className=el.className.replace(/\b(rough|unknown|empty)\b/g,'').trim();el.style.background='';el.textContent='';
+  if(p.kind==='exact'){el.style.background=p.hex;}
+  else if(p.kind==='rough'){el.style.background=p.hex;el.classList.add('rough');}
+  else if(p.kind==='unknown'){el.classList.add('unknown');el.textContent='?';}
+  else {el.classList.add('empty');el.textContent='🎨';el.style.fontSize='11px';}}
+function helpText(p,label){if(p.kind==='exact')return label||('≈ '+p.near.name);if(p.kind==='rough')return p.label;if(p.kind==='unknown')return '색으로 읽을 수 없습니다 · 값은 그대로 저장됩니다';return '';}
+
+// ---------- 폼 상태 ----------
+const SLOTS={hair:{name:'머리색',short:'머리',range:'hair'},eyeL:{name:'눈색 · 왼눈',short:'왼눈',range:'eye'},eyeR:{name:'눈색 · 오른눈',short:'오른눈',range:'eye'},skin:{name:'피부색',short:'피부',range:'skin'}};
+const S={hair:'#B8322A',eyeL:'#2A8C8C',eyeR:'',skin:'연한 살구'};
+const LABELS={'#B8322A':'노을빛 적발'};
+let LIST=['#C8A2C8','#2E5A9C','파랑'];
+function syncForm(){
+  for(const k in S){if(!document.getElementById('sw-'+k))continue;const p=parse(S[k]);paintSw(document.getElementById('sw-'+k),p);const inp=document.getElementById('in-'+k);if(document.activeElement!==inp)inp.value=S[k];
+    const h=document.getElementById('help-'+k);if(h){h.textContent=helpText(p,LABELS[p.hex]);h.className='help'+(p.kind==='unknown'?' warn':'');}
+    const n=document.getElementById('nm-'+k);if(n){n.textContent=p.kind==='empty'?'':helpText(p,LABELS[p.hex]).replace(/ — .*/,'');}
+    document.getElementById('sw-'+k).classList.toggle('target',k===T);}
+  const ch=document.getElementById('chips');ch.innerHTML='';
+  LIST.forEach((v,i)=>{const p=parse(v);const c=document.createElement('span');c.className='cchip';const s=document.createElement('span');s.className='sw sm';paintSw(s,p);c.appendChild(s);c.append(p.kind==='exact'?(LABELS[p.hex]||'≈ '+p.near.name):v);const x=document.createElement('span');x.className='x';x.textContent='✕';x.onclick=ev=>{ev.stopPropagation();LIST.splice(i,1);syncAll();};c.appendChild(x);ch.appendChild(c);});
+  const add=document.createElement('span');add.className='cchip add';add.textContent='+ 색 추가';ch.appendChild(add);
+  // 팔레트·관계
+  ['palette','rpalette'].forEach(id=>{const pal=document.getElementById(id);pal.innerHTML='';for(const k in S){const s=document.createElement('span');s.className='sw';s.title=SLOTS[k].short;paintSw(s,parse(S[k]));s.classList.add('hit');if(s.classList.contains('empty'))s.textContent='';s.onclick=()=>target(k);pal.appendChild(s);}});
+  const rels=relations();['rels','rrels'].forEach(id=>{document.getElementById(id).innerHTML=rels.map(r=>`<span class="rel">${esc(r[0])} ↔ ${esc(r[1])} <b>${r[2]}</b></span>`).join('');document.getElementById(id).style.display=rels.length?'flex':'none';});
+  renderRead();
+}
+// 관계 판정 — 관계 칩과 색상환이 함께 쓰는 단 하나의 함수
+function relOf(labA,labB){const A=lch(labA),B=lch(labB);if(A[1]<0.04||B[1]<0.04)return null;let d=Math.abs(A[2]-B[2]);if(d>180)d=360-d;if(Math.abs(d-180)<=22)return '보색';if(Math.abs(d-150)<=10)return '분할 보색';if(Math.abs(d-120)<=14)return '삼각';if(d<=32)return '유사색';return null;}
+function relations(){const out=[];const ks=Object.keys(S);for(let i=0;i<ks.length;i++)for(let j=i+1;j<ks.length;j++){const a=parse(S[ks[i]]),b=parse(S[ks[j]]);if(a.kind!=='exact'||b.kind!=='exact')continue;const r=relOf(a.lab,b.lab);if(r)out.push([SLOTS[ks[i]].short,SLOTS[ks[j]].short,r]);}return out;}
+function typed(k,v){endUndoIf([k]);S[k]=v;syncAll();}
+function syncAll(){syncForm();render();renderLocks();}
+
+// ---------- 고르기 창 ----------
+let T='hair', TAB='계열', FAM='빨강', PATH=[], PICK=null, snap=false, RECENT=['#B8322A','#2E5A9C','#C8A2C8'];
+// 칸 초안: 창 안에서 칸마다 고른, 아직 적용하지 않은 색. 칸 탭을 옮겨도 남고 [적용]이 전부 한꺼번에 넣는다.
+let DRAFT={};
+// 저장값 → 미리보기. 대략·읽을 수 없는 값은 사전 색으로 바꾸지 않는다 — 원문과 종류를 그대로 든다(2026.12.01 코덱스 검토).
+// 앞 판은 대략 '파랑'을 대표색 사전 객체로 바꿔, 다시 열면 '#색코드 · 지금 값'과 ✎가 떠 정확한 색처럼 보였다.
+function textPick(v){const p=parse(v);return p.kind==='rough'?{hex:p.hex,lab:p.lab,name:v,val:v,rough:true,fam:p.fam,src:''}:{hex:null,lab:null,name:v,val:v,unknown:true,src:''};}
+function pickFromValue(k){const p=parse(S[k]);if(p.kind==='exact'){const n=nearest(p.lab);return{hex:p.hex,lab:p.lab,name:LABELS[p.hex]||n.name,approx:!LABELS[p.hex],src:LABELS[p.hex]?'내 색 이름':n.src};}if(p.kind==='rough'||p.kind==='unknown')return textPick(S[k]);return null;}
+// 창이 열릴 계열: 대략이면 그 계열, 정확이면 가장 가까운 사전 색의 계열
+function famOfPick(pk){return pk.rough?pk.fam:nearest(pk.lab).fam;}
+// 이 창에서 사용자가 마지막으로 정한 '대략' — 추천 탭의 계열 조건. 정확한 색을 골라도 지워지지 않는다
+// (추천에서 파랑 후보 하나를 골라 둔 뒤 [다시 뽑기]해도 파랑 안에서 뽑는다). 창을 새로 열면 비운다.
+let INTENT={};
+function recBasis(k){return k in INTENT?INTENT[k]:S[k];}
+function switchSlot(k){T=k;REC_RANGE=null;REC=null;PATH=[];PICK=DRAFT[k]||pickFromValue(k);if(PICK&&PICK.lab)FAM=famOfPick(PICK);TAB=TAB==='추천'?'계열':TAB;syncAll();}
+function closeSheet(){const n=Object.keys(DRAFT).length;if(n&&!confirm(`고른 색 ${n}개를 적용하지 않고 닫으시겠습니까?`))return;DRAFT={};target(T);}
+function target(k){DRAFT={};INTENT={};T=k;REC_RANGE=null;REC=null;PATH=[];PICK=pickFromValue(k);if(PICK&&PICK.lab)FAM=famOfPick(PICK);
+  TAB='계열';document.getElementById('q').value='';syncAll();}
+function openRecommend(k){target(k);TAB='추천';REC=null;render();}
+function famGrid(f){const xs=E.filter(e=>e.fam===f).sort((a,b)=>b.L-a.L);const rows=[];const n=xs.length;for(let r=0;r<5;r++){const seg=xs.slice(Math.floor(r*n/5),Math.floor((r+1)*n/5)).sort((a,b)=>a.C-b.C);const m=seg.length;const row=[];for(let c=0;c<5;c++){row.push(m?seg[Math.round(c*(m-1)/4)]:null);}rows.push(row);}return rows.flat();}
+function zoomGrid(c){const xs=E.map(e=>[dist(e.lab,c.lab),e]).sort((a,b)=>a[0]-b[0]);const seen=new Set();const pick=[];for(const[,e]of xs){if(seen.has(e.hex))continue;seen.add(e.hex);pick.push(e);if(pick.length===25)break;}pick.sort((a,b)=>b.L-a.L);const rows=[];for(let r=0;r<5;r++)rows.push(pick.slice(r*5,r*5+5).sort((a,b)=>a.C-b.C));return rows.flat();}
+function zoomIn(){if(!PICK||!PICK.lab)return;const e=E.find(x=>x.hex===PICK.hex)||nearest(PICK.lab);PATH.push(e);TAB='계열';render();}
+function crumbTo(i){PATH=PATH.slice(0,i);render();}
+let REC=null, REC_RANGE=null;
+function render(){
+  const meta=SLOTS[T];document.getElementById('pk-title').textContent=meta.name.split(' · ')[0];
+  
+  // 빠른 줄
+  const own=Object.keys(S).filter(k=>k!==T).map(k=>parse(S[k])).filter(p=>p.kind==='exact');
+  const q=document.getElementById('quick');q.innerHTML='';
+  const ownK=Object.keys(S).filter(k=>k!==T&&parse(curVal(k)).kind==='exact');
+  const qi=(hex,label,title)=>{const p=parse(hex);const d=document.createElement('div');d.className='qi';d.title=title;d.innerHTML=`<span class="sw" style="background:${hex}"></span>`+(label?`<span class="ql">${esc(label)}</span>`:'');d.onclick=()=>choose({hex,lab:p.lab,name:LABELS[hex]||p.near.name,approx:!LABELS[hex],src:p.near.src});q.appendChild(d);};
+  ownK.forEach(k=>qi(parse(curVal(k)).hex,SLOTS[k].short+(DRAFT[k]?'·':''),'이 캐릭터의 색 · '+SLOTS[k].short+(DRAFT[k]?' (적용 전)':'')));
+  if(ownK.length)q.insertAdjacentHTML('beforeend','<span class="qsep"></span>');
+  q.insertAdjacentHTML('beforeend','<span class="ql" style="font-size:11px;color:var(--text2);margin-right:4px;flex:none">최근</span>');
+  RECENT.forEach(h=>qi(h,'','최근'));
+  // 탭
+  const tabs=['계열','색상환','내 값','이미지','추천'];const tb=document.getElementById('tabs');tb.innerHTML='';tabs.forEach(t=>{const s=document.createElement('span');s.className='tab'+(t===TAB?' on':'');s.textContent=t;s.onclick=()=>{TAB=t;if(t==='추천')REC=null;render();};tb.appendChild(s);});
+  const body=document.getElementById('pk-body');const query=document.getElementById('q').value.trim();
+  q.style.display=query?'none':'flex';tb.style.display=query?'none':'flex';
+  if(query){body.innerHTML='';const res=document.createElement('div');res.className='results';
+    const p=parse(query);
+    if(p.kind==='exact'){addRes(res,`색 코드 ${p.hex} 미리보기`,p.hex,'',()=>choose({hex:p.hex,lab:p.lab,name:p.near.name,approx:true,src:p.near.src}),true);}
+    // 넣는 길은 검색어의 '해석 종류'가 정한다 — 저장·표시가 쓰는 parse() 하나로(R-34). 종류마다 넣는 길이 반드시 하나 있다.
+    // (앞 판은 계열 단어가 글자로 들어 있을 때만 대략 길을 만들어, 파서는 대략으로 읽는 '연한 살구'·'하늘'이 빈 화면·사전 색만이었다
+    //  — 2026.12.01 코덱스 검토. 읽을 수 없는 글자도 사전 이름에 일부 맞으면 '그대로 넣기'가 사라졌다 — 같은 원인으로 함께.)
+    if(p.kind==='rough'){addRes(res,`${p.fam} 계열 격자로 가기`,p.hex,'',()=>{FAM=p.fam;PATH=[];document.getElementById('q').value='';TAB='계열';render();},true);addRes(res,`'${query}'(대략)으로 넣기`,p.hex,'',()=>selectText(query),true);}
+    const hits=E.filter(e=>e.name.includes(query)).slice(0,30);hits.forEach(e=>addRes(res,e.name,e.hex,e.src+' · '+e.hex,()=>choose(e)));
+    if(p.kind==='unknown'){if(!hits.length)res.insertAdjacentHTML('afterbegin',`<div class="stub">'${esc(query)}'과 맞는 색 이름이 없습니다</div>`);addRes(res,hits.length?`'${query}' 그대로 넣기 (색으로 읽을 수 없음)`:'그대로 넣기','', '',()=>selectText(query),!hits.length);}
+    body.appendChild(res);}
+  else{
+    if(TAB==='계열'){
+      let html='<div class="fams noscroll" id="famrow">'+FAMS.map(f=>{const r=famRep(f);return `<span class="fam${f===FAM&&!PATH.length?' on':''}" onclick="FAM='${f}';PATH=[];render()"><span class="sw xs" style="background:${r.hex}"></span>${f}</span>`;}).join('')+'</div>';
+      const cells=PATH.length?zoomGrid(PATH[PATH.length-1]):famGrid(FAM);
+      html+='<div class="gridwrap"><div class="axis-t">밝게 ↑</div><div class="grid">'+cells.map((e,i)=>e?`<div class="cell${PICK&&!PICK.rough&&PICK.hex===e.hex?' sel':''}" style="background:${e.hex};color:${fg(e.hex)}" title="${esc(e.name)} ${e.hex}" onclick="chooseIdx(${i})"><span class="cn">${esc(e.name)}</span></div>`:'<div></div>').join('')+'</div></div>';
+      html+='<div class="axis-h"><span>어둡게 ↓ · ← 탁하게</span><span>선명하게 →</span></div>';
+      html+='<div class="gridfoot"><div class="crumb">'+[`<a onclick="crumbTo(0)">${FAM}</a>`].concat(PATH.map((e,i)=>`<a onclick="crumbTo(${i+1})">${e.name} 근처</a>`)).join(' › ')+'</div><button class="btn-tonal" onclick="zoomIn()" '+(PICK&&PICK.lab?'':'disabled style="opacity:.4"')+'>근처 더 보기</button></div>';
+      body.innerHTML=html;body._cells=cells;const fr=document.getElementById('famrow');const on=fr.querySelector('.fam.on');if(on)fr.scrollLeft=on.offsetLeft-fr.offsetLeft-40;}
+    else if(TAB==='색상환'){buildWheel(body);}
+    else if(TAB==='내 값'){const mine=[['#B8322A','노을빛 적발',3],['#8B2E16','≈ 적갈색',2],['#5A2A20','≈ 짙은 고동',1]];body.innerHTML=mine.map(m=>`<div class="c1" onclick="choose({hex:'${m[0]}',lab:parse('${m[0]}').lab,name:'${m[1]}'.replace('≈ ',''),approx:${m[1].startsWith('≈')},src:''})"><span class="sw sm" style="background:${m[0]}"></span><span class="nm">${m[1]}</span><span class="cd">${m[0]} · ${m[2]}명</span></div>`).join('')+'<div class="stub">이 필드에 쓴 색 — 붙인 이름이 여기서 팔레트가 된다.</div>';}
+    else if(TAB==='이미지'){body.innerHTML=`<div class="setrow" onclick="snap=!snap;render()"><span>사전 색에 맞추기</span><span class="sp"></span><span class="sw-tog${snap?' on':''}"></span></div>`+'<div class="imgstub"><div class="loupe"></div></div><div class="stub">이미지 위를 누르거나 끌면 돋보기와 그 자리 색. 캐릭터 이미지가 없으면 이 탭은 숨는다.</div>';}
+    else if(TAB==='추천'){if(!REC)REC=recommend(T);const pf=poolFor(T,REC_RANGE,recBasis(T));
+      let html='<div class="chips" style="margin-bottom:8px">'+['hair','eye','skin','all'].map(rk=>`<span class="schip${rk===pf.rk?' on':''}" onclick="REC_RANGE='${rk}';REC=null;render()">${RANGE_NAME[rk]}</span>`).join('')+(pf.fam?`<span class="schip on" title="입력한 대략 값">${pf.fam} 계열</span>`:'')+'</div>';
+      if(!REC.length){html+=`<div class="stub" style="color:var(--warn)">조건에 맞는 색이 없습니다.</div><div class="stub">'${esc(recBasis(T))}'(${pf.fam} 계열)과 '${RANGE_NAME[pf.rk]}' 범위가 겹치지 않습니다. 지금 값은 그대로 둡니다.</div><button class="btn-tonal" onclick="REC_RANGE='all';REC=null;render()">범위 바꾸기 (전체)</button>`;}
+      else html+=REC.map((e,i)=>`<div class="c1" onclick="choose(REC[${i}])"><span class="sw" style="background:${e.hex}"></span><span class="nm">${esc(e.name)}</span><span class="cd">${e.hex}</span></div>`).join('')+'<button class="btn-tonal" onclick="REC=null;render()">다시 뽑기</button>';
+      body.innerHTML=html;}
+  }
+  renderFooter();
+}
+function renderFooter(){
+  const big=document.getElementById('pf-big');
+  big.textContent='';big.style.border=PICK&&PICK.rough?'2px dashed rgba(255,255,255,.75)':'';document.getElementById('pf-nameBtn').style.visibility=PICK&&PICK.hex&&!PICK.rough?'visible':'hidden';  // 이름은 정확한 색에만 붙는다
+  if(PICK&&PICK.unknown){big.style.background='transparent';big.textContent='?';document.getElementById('pf-name').textContent=PICK.name;document.getElementById('pf-code').textContent='색으로 읽을 수 없음 · 글자 그대로 저장'+(DRAFT[T]?'':' · 지금 값');document.getElementById('pf-rel').textContent='';}
+  else if(PICK&&PICK.rough){big.style.background=PICK.hex;document.getElementById('pf-name').textContent=PICK.name+' (대략)';document.getElementById('pf-code').textContent='견본은 대표색 · 정확한 색은 아직 없음'+(DRAFT[T]?'':' · 지금 값');document.getElementById('pf-rel').textContent='';}
+  else if(PICK){big.style.background=PICK.hex;big.classList.remove('empty');document.getElementById('pf-name').textContent=(PICK.approx?'≈ ':'')+PICK.name;document.getElementById('pf-code').textContent=PICK.hex+(PICK.src?' · '+PICK.src:'')+(DRAFT[T]?'':' · 지금 값');const wr=TAB==='색상환'&&!document.getElementById('q').value.trim()?wheelRelNow():null;document.getElementById('pf-rel').textContent=wr?`· ${SLOTS[W.anchor].short}의 ${wr}`:'';/* 색상환이 보일 때만, 매번 계산 */}
+  else{big.style.background='transparent';document.getElementById('pf-name').textContent='색을 고르세요';document.getElementById('pf-code').textContent='';document.getElementById('pf-rel').textContent='';}
+  // 초안은 여기서 짐작하지 않는다(select()가 고르는 행동에서 쓴다). 여기는 그리기만.
+  const dk=Object.keys(DRAFT);const ab=document.getElementById('applyBtn');
+  ab.textContent=dk.length>=2?`${dk.length}칸 적용`:dk.length===1&&isSlotField(dk[0])?`${SLOTS[dk[0]].short}에 적용`:'적용';ab.disabled=!dk.length;
+  renderSlotTabs();
+}
+function addRes(box,label,hex,src,fn,act){const d=document.createElement('div');d.className='res'+(act?' act':'');d.innerHTML=(hex?`<span class="sw sm" style="background:${hex}"></span>`:'<span class="sw sm empty"></span>')+`<span>${esc(label)}</span><span class="src">${esc(src)}</span>`;d.onclick=fn;box.appendChild(d);}
+function chooseIdx(i){choose(document.getElementById('pk-body')._cells[i]);}
+// approx는 '사전 이름이 없어 ≈ 이름을 보인다'는 표시일 뿐이다. 색을 바꾸는 근거가 아니다.
+// 맞추기(사전 색으로 보정)는 연속 면에서 자유롭게 고른 색 — 색상환·이미지 — 의 끝 처리(wheelRelease)에서만 한다.
+// 사용자가 '골랐다'는 사실은 행동이 기록한다 — 창을 열며 보여 준 미리보기(PICK만 있고 초안 없음)와 구분된다.
+// 저장값이 정확 코드이고 같은 색을 다시 고른 경우만 '변경 없음'이다. 저장값이 대략(파랑)이면 같은 견본색이라도
+// 파랑 → #색코드 는 유효한 변경이다(2026.12.01 코덱스 검토).
+// 초안은 저장될 '값'(val)을 든다 — 정확 코드든, 대략('파랑')이든, 읽을 수 없는 글자든 같은 길로 간다(2026.12.01 코덱스 검토).
+// 같은 값인지는 한 함수가 판정한다: 둘 다 정확 코드면 색으로, 아니면 글자로.
+function sameVal(a,b){const pa=parse(a||''),pb=parse(b||'');if(pa.kind==='exact'&&pb.kind==='exact')return pa.hex===pb.hex;return (a||'').trim()===(b||'').trim();}
+function select(pick){pick.val=pick.val||pick.hex;PICK=pick;if(sameVal(S[T],pick.val))delete DRAFT[T];else DRAFT[T]=pick;}
+// 글자 그대로의 값(대략·읽을 수 없음)도 초안으로 — 폼을 바로 바꾸지 않는다.
+function selectText(v){const p=parse(v);INTENT[T]=v;REC=null;if(p.kind==='rough'){FAM=p.fam;PATH=[];TAB='계열';}select(textPick(v));document.getElementById('q').value='';render();}
+// 창 안에서 '이 칸의 지금 값' = 초안이 있으면 초안, 없으면 저장값. 창 안의 모든 읽기(빠른 줄·칸 탭·색상환)가 이 함수 하나를 쓴다.
+function curVal(k){return DRAFT[k]?DRAFT[k].val:S[k];}
+function choose(e){select({hex:e.hex,lab:e.lab,name:e.name,approx:!!e.approx,src:e.src});render();}
+function isSlotField(k){return k==='eyeL'||k==='eyeR';}
+function applyPick(){const dk=Object.keys(DRAFT);if(!dk.length)return;endUndoIf(dk);for(const k of dk){S[k]=DRAFT[k].val;const h=parse(S[k]).kind==='exact'?parse(S[k]).hex:null;if(h&&!RECENT.includes(h))RECENT=[h].concat(RECENT).slice(0,8);}DRAFT={};target(T);}
+// 칸 탭: 칸마다 (초안 또는 저장된) 색 견본 + 초안이면 점. 빈 칸은 점선 견본이라 '아직 안 고른 칸'이 보인다.
+function renderSlotTabs(){const st=document.getElementById('pk-slots');if(!isSlotField(T)){st.style.display='none';return;}st.style.display='flex';
+  st.innerHTML=['eyeL','eyeR'].map(k=>{const pv=parse(curVal(k));const c=pv.hex||'';return `<span data-s="${k}" class="${k===T?'on':''}" onclick="switchSlot('${k}')"><span class="sw xs${pv.kind==='rough'?' rough':pv.kind==='unknown'?' unknown':c?'':' empty'}" style="${c?'background:'+c:''}"></span>${esc(SLOTS[k].short)}${DRAFT[k]?'<span class="dot" title="적용 전"></span>':''}</span>`;}).join('');}
+
+// ---------- 색상환 ----------
+function labToRgb(lab){const[L,a,b]=lab;const l=Math.pow(L+0.3963377774*a+0.2158037573*b,3),m=Math.pow(L-0.1055613458*a-0.0638541728*b,3),s=Math.pow(L-0.0894841775*a-1.2914855480*b,3);
+  return[4.0767416621*l-3.3077115913*m+0.2309699292*s,-1.2684380046*l+2.6097574011*m-0.3413193965*s,-0.0041960863*l-0.7034186147*m+1.7076147010*s];}
+function enc(c){c=Math.min(1,Math.max(0,c));return Math.round(255*(c<=0.0031308?12.92*c:1.055*Math.pow(c,1/2.4)-0.055));}
+function lchToRgbInGamut(L,C,h){let c=C;for(let i=0;i<60;i++){const lr=labToRgb(fromLch(L,c,h));if(lr.every(v=>v>=-0.001&&v<=1.001))return lr.map(enc);c*=0.93;}return labToRgb(fromLch(L,0,h)).map(enc);}
+function rgbHex(rgb){return '#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();}
+function rgbHsv([r,g,b]){r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360;}return[h,mx?d/mx:0,mx];}
+function hsvRgb(h,s,v){const c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c;let[r,g,b]=h<60?[c,x,0]:h<120?[x,c,0]:h<180?[0,c,x]:h<240?[0,x,c]:h<300?[x,0,c]:[c,0,x];return[r,g,b].map(t=>Math.round((t+m)*255));}
+const WR=110, WC=120;
+// anchor: undefined = 아직 안 정함(첫째 색이 기본) · null = 사용자가 '없음'을 고름 · 그 외 = 칸 키
+let W={h:0,s:0.75,v:0.72,anchor:undefined}, WHEEL_KIND=null, LAST_VIB=0, WIMG={};
+function posOf(h,s){const t=h*Math.PI/180;return[WC+WR*s*Math.cos(t),WC-WR*s*Math.sin(t)];}
+function hsOf(x,y){const dx=x-WC,dy=WC-y;let h=Math.atan2(dy,dx)*180/Math.PI;if(h<0)h+=360;return[h,Math.min(1,Math.hypot(dx,dy)/WR)];}
+function discImage(ctx,v){const key=v.toFixed(2);if(WIMG[key])return WIMG[key];const img=ctx.createImageData(240,240);
+  for(let y=0;y<240;y++)for(let x=0;x<240;x++){const dx=x-WC,dy=WC-y,r=Math.hypot(dx,dy);const i=(y*240+x)*4;if(r>WR+0.5){img.data[i+3]=0;continue;}let h=Math.atan2(dy,dx)*180/Math.PI;if(h<0)h+=360;const[R,G,B]=hsvRgb(h,Math.min(1,r/WR),v);img.data[i]=R;img.data[i+1]=G;img.data[i+2]=B;img.data[i+3]=255;}
+  WIMG[key]=img;return img;}
+// 다른 칸의 색 — 초안이 있으면 초안(빠른 줄과 같은 curVal). 적용 전 왼눈을 기준으로 고른 오른눈이, 둘을 함께 적용한 뒤에도 같은 관계다.
+function others(){return Object.keys(S).filter(k=>k!==T).map(k=>[k,parse(curVal(k))]).filter(([,p])=>p.kind==='exact');}
+// 관계의 목표 색상각 = relOf 판정 창의 가운데. 안내 표식과 배색 생성이 이 표 하나를 쓴다(2026.12.01 코덱스 검토 + 확장).
+// 판정 창: 보색 180±22 · 분할 보색 150±10 · 삼각 120±14 · 유사색 0~32 → 유사색 표식을 30°에 두면 판정 경계에서 2°라
+// 손가락이 조금만 바깥으로 가도 관계가 사라졌다. 가운데 쪽인 20°에 둔다(바깥 여유 12°).
+const GUIDE={'보색':[180],'유사색':[20,-20],'삼각':[120,240],'분할 보색':[150,210]};
+// 원판(HSV) 위에서 '지금 밝기 v'로 OKLCH 색상각 th를 내는 자리를 찾는다. HSV 색상과 OKLCH 색상각은 밝기에 따라 어긋나므로
+// 기준 색의 밝기로 구한 자리를 그대로 쓰면, 밝기를 바꾼 원판에서 그 자리를 누를 때 관계가 깨진다.
+function hueAt(th,s,v){const hd=x=>{let d=Math.abs(x-th);return d>180?360-d:d;};const at=h=>lch(oklab(hsvRgb((h+360)%360,s,v)));
+  let best=0,bd=1e9;for(let h=0;h<360;h+=2){const d=hd(at(h)[2]);if(d<bd){bd=d;best=h;}}
+  for(let h=best-2;h<=best+2;h+=0.1){const d=hd(at(h)[2]);if(d<bd){bd=d;best=(h+360)%360;}}
+  return{h:best,s,C:at(best)[1],err:bd};}
+function guides(){const a=others().find(([k])=>k===W.anchor);if(!a)return[];const[L,C,h]=lch(a[1].lab);if(C<0.04)return[];
+  const out=[];for(const rel in GUIDE)for(const off of GUIDE[rel]){const ht=(h+off+360)%360;
+    const s0=rgbHsv(lchToRgbInGamut(L,C,ht))[1];  // 반지름은 기준 색과 같은 선명함 자리
+    let r=hueAt(ht,s0,W.v);if(r.C<0.04||r.err>2)r=hueAt(ht,1,W.v);
+    if(r.C<0.04||r.err>2)continue;  // 이 밝기에서는 그 관계를 이룰 색이 없다(너무 어두워 무채색) — 갈 수 없는 자리를 가리키지 않는다
+    out.push({rel,off,ht,h:r.h,s:r.s,pos:posOf(r.h,r.s)});}return out;}
+function buildWheel(body){
+  if(PICK&&PICK.hex){const[h,s,v]=rgbHsv(hexRgb(PICK.hex));W.h=h;W.s=s;W.v=v;}
+  const os=others();if(W.anchor!==null&&!os.find(([k])=>k===W.anchor))W.anchor=os.length?os[0][0]:undefined;
+  body.innerHTML=`<div class="setrow" onclick="snap=!snap;render()"><span>사전 색에 맞추기</span><span class="sp"></span><span class="sw-tog${snap?' on':''}"></span></div><div class="flabel noscroll" style="display:flex;gap:5px;align-items:center;flex-wrap:nowrap;overflow-x:auto">기준 색${os.map(([k,p])=>`<span class="schip${k===W.anchor?' on':''}" onclick="setAnchor('${k}')" style="display:flex;align-items:center;gap:4px"><span class="sw xs" style="background:${p.hex}"></span>${esc(SLOTS[k].short)}${DRAFT[k]?'·':''}</span>`).join('')}<span class="schip${!W.anchor?' on':''}" onclick="setAnchor(null)">없음</span></div>
+  <canvas id="wcv" width="240" height="240" style="display:block;margin:4px auto;touch-action:none;cursor:crosshair"></canvas>
+  <div class="legend" id="wlegend"><span>◎ 보색</span><span>● 유사색</span><span>▲ 삼각</span><span>◆ 분할 보색</span></div>
+  <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text2)">어둡게<input id="wv" type="range" min="0" max="1" step="0.01" value="${W.v}" style="flex:1"/>밝게</div>
+  <div class="flabel" style="margin-top:8px">가까운 사전 색</div><div id="wnear"></div>`;
+  const cv=document.getElementById('wcv');let drag=false;
+  const at=ev=>{const r=cv.getBoundingClientRect();const x=(ev.clientX-r.left)*240/r.width,y=(ev.clientY-r.top)*240/r.height;
+    const[h,s]=hsOf(x,y);W.h=h;W.s=s;fromWheel();};
+  cv.onpointerdown=ev=>{drag=true;cv.setPointerCapture(ev.pointerId);at(ev);};
+  cv.onpointermove=ev=>{if(drag)at(ev);};
+  cv.onpointerup=()=>{drag=false;wheelRelease();};
+  document.getElementById('wv').oninput=ev=>{W.v=+ev.target.value;fromWheel();};
+  document.getElementById('wv').onchange=()=>wheelRelease();  // 밝기 막대 조작을 마칠 때 = 원판에서 손을 뗄 때와 같은 끝 처리
+  wheelRel(false);drawWheel();renderNear();
+}
+// 점은 손가락이 간 곳 그대로다. 관계는 알려 주기만 한다(달라붙지 않음).
+// 관계는 '종류'로 들고 비교한다(표시 문구로 비교하면 '분할 보색'이 '보색'에도 걸린다).
+// 진동은 끄는 중에 새 관계에 들어설 때만, 직전 진동 후 0.8초 안에는 다시 울리지 않는다(경계에서 손이 떨려도 한 번).
+// 지금 고른 색과 기준 색의 관계 — 저장해 두지 않고 보여 줄 때마다 계산한다(바닥 줄·원판 표식이 같은 함수).
+// 앞 판은 결과를 변수에 담아 두고 색상환을 다시 그릴 때만 고쳐, 검색 등 다른 길로 색을 바꾸면 옛 관계가 남았다(2026.12.01 코덱스 검토).
+// 대략 값(파랑)은 아직 고른 색이 아니다 — 대표색으로 관계를 판정하지 않는다.
+function wheelRelNow(){const a=others().find(([k])=>k===W.anchor);return a&&PICK&&PICK.lab&&!PICK.rough?relOf(a[1].lab,PICK.lab):null;}
+// 이 함수는 진동만 맡는다 — '직전 관계'는 끄는 중 새 관계에 들어섰는지 알기 위한 것이고 표시에는 쓰지 않는다.
+function wheelRel(fromDrag){const r=wheelRelNow();
+  const now=Date.now();if(fromDrag&&r&&r!==WHEEL_KIND&&now-LAST_VIB>800){LAST_VIB=now;if(navigator.vibrate&&(!navigator.userActivation||navigator.userActivation.hasBeenActive))navigator.vibrate(12);}
+  WHEEL_KIND=r;return r;}
+function setAnchor(k){W.anchor=k;buildWheel(document.getElementById('pk-body'));renderFooter();}
+// 끝 처리는 한 곳 — 원판 손 뗌·밝기 막대 마침이 같은 길을 지난다.
+function wheelRelease(){if(snap&&PICK&&PICK.approx&&DRAFT[T]){const n=nearest(PICK.lab);select({hex:n.hex,lab:n.lab,name:n.name,approx:false,src:n.src});const[h,s,v]=rgbHsv(hexRgb(n.hex));W.h=h;W.s=s;W.v=v;document.getElementById('wv').value=v;}
+  wheelRel(false);drawWheel();renderNear();renderFooter();}
+function fromWheel(){const hex=rgbHex(hsvRgb(W.h,W.s,W.v));const lab=oklab(hexRgb(hex));const n=nearest(lab);select({hex,lab,name:n.name,approx:true,src:''});wheelRel(true);drawWheel();renderNear();renderFooter();}
+function tag(ctx,text,x,y){ctx.font='10px sans-serif';ctx.textAlign='center';const tw=ctx.measureText(text).width+8;const lx=Math.min(240-tw/2,Math.max(tw/2,x));ctx.fillStyle='rgba(0,0,0,.72)';ctx.fillRect(lx-tw/2,y-10,tw,14);ctx.fillStyle='#fff';ctx.fillText(text,lx,y+1);}
+function shape(ctx,rel,x,y,hit){ctx.beginPath();const r=hit?8:6;
+  if(rel==='보색'){ctx.arc(x,y,r,0,7);ctx.moveTo(x+r-3,y);ctx.arc(x,y,r-3,0,7);}
+  else if(rel==='유사색'){ctx.arc(x,y,r-1,0,7);}
+  else if(rel==='삼각'){ctx.moveTo(x,y-r);ctx.lineTo(x+r,y+r*0.8);ctx.lineTo(x-r,y+r*0.8);ctx.closePath();}
+  else{ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath();}
+  if(hit){ctx.fillStyle='rgba(127,196,168,.9)';ctx.fill();}ctx.strokeStyle=hit?'#7fc4a8':'#fff';ctx.lineWidth=hit?2.5:1.5;ctx.stroke();}
+function drawWheel(){const cv=document.getElementById('wcv');if(!cv)return;const ctx=cv.getContext('2d');ctx.clearRect(0,0,240,240);ctx.putImageData(discImage(ctx,W.v),0,0);
+  ctx.font='9px sans-serif';ctx.textAlign='center';
+  // 관계 안내선
+  const gs=guides();const a=others().find(([k])=>k===W.anchor);
+  // 기준 색은 유채색인데 표식이 하나도 없으면 = 지금 밝기에서는 관계를 이룰 색이 없다. 표식이 왜 없는지 범례 자리에서 말한다.
+  {const lg=document.getElementById('wlegend');if(lg){const dark=a&&lch(a[1].lab)[1]>=0.04&&!gs.length;lg.innerHTML=dark?'<span>이 밝기에서는 색이 거의 없어 관계 표식을 숨겼습니다 · 밝기를 올려 주세요</span>':'<span>◎ 보색</span><span>● 유사색</span><span>▲ 삼각</span><span>◆ 분할 보색</span>';}}
+  // 같은 종류 표식이 둘(분할 보색 150°/210° 등)이면 실제로 맞닿은 쪽 하나만 켠다
+  const nowRel=wheelRelNow();let hitG=null;if(nowRel){const ph=lch(PICK.lab)[2];let bd=1e9;for(const g of gs){if(g.rel!==nowRel)continue;let d=Math.abs(g.ht-ph);if(d>180)d=360-d;if(d<bd){bd=d;hitG=g;}}}
+  if(a&&gs.length){
+    for(const g of gs){ctx.setLineDash([3,3]);ctx.strokeStyle='rgba(255,255,255,.55)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(WC,WC);ctx.lineTo(g.pos[0],g.pos[1]);ctx.stroke();ctx.setLineDash([]);
+      const hit=g===hitG;shape(ctx,g.rel,g.pos[0],g.pos[1],hit);
+      if(hit)tag(ctx,g.rel,g.pos[0],g.pos[1]+18);}
+    // 기준 색 표식 위로 한 번 더(앞에 보이게)
+  }
+  // 이 캐릭터의 다른 색 — 이름표 없음(위 기준 색 칩이 범례). 12 이내로 모이면 점 하나 + 개수
+  const pts=others().map(([k,p])=>{const[h,s]=rgbHsv(hexRgb(p.hex));const[x,y]=posOf(h,s);return{k,p,x,y};});const groups=[];
+  for(const t of pts){const g=groups.find(g=>Math.hypot(g[0].x-t.x,g[0].y-t.y)<12);if(g)g.push(t);else groups.push([t]);}
+  for(const g of groups){const t=g.find(t=>t.k===W.anchor)||g[0];const isA=g.some(t=>t.k===W.anchor);ctx.beginPath();ctx.arc(t.x,t.y,6,0,7);ctx.fillStyle=t.p.hex;ctx.fill();ctx.lineWidth=isA?2.5:1.5;ctx.strokeStyle=isA?'#7fc4a8':'#fff';ctx.stroke();
+    if(g.length>1){ctx.beginPath();ctx.arc(t.x+7,t.y-7,6,0,7);ctx.fillStyle='#7fc4a8';ctx.fill();ctx.fillStyle='#0d1412';ctx.font='bold 9px sans-serif';ctx.fillText(String(g.length),t.x+7,t.y-4);ctx.font='10px sans-serif';}
+    if(isA)tag(ctx,SLOTS[W.anchor].short,t.x,t.y-12);}
+  // 현재 고른 점
+  // 대략 미리보기는 채운 점이 아니라 점선 고리 — '대략 이쯤'(견본의 점선 규칙과 같다). 고른 색으로 읽히지 않게.
+  if(PICK&&PICK.rough){const[x,y]=posOf(W.h,W.s);ctx.setLineDash([3,3]);ctx.beginPath();ctx.arc(x,y,10,0,7);ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();ctx.setLineDash([]);}
+  else if(PICK&&PICK.hex){const[x,y]=posOf(W.h,W.s);ctx.beginPath();ctx.arc(x,y,9,0,7);ctx.fillStyle=PICK.hex;ctx.fill();ctx.lineWidth=3;ctx.strokeStyle='#fff';ctx.stroke();ctx.lineWidth=1;ctx.strokeStyle='#000';ctx.beginPath();ctx.arc(x,y,10.5,0,7);ctx.stroke();}
+}
+function renderNear(){const box=document.getElementById('wnear');if(!box||!PICK||!PICK.lab){if(box)box.innerHTML='';return;}const seen=new Set();const xs=[];for(const[d,e]of E.map(e=>[dist(e.lab,PICK.lab),e]).sort((a,b)=>a[0]-b[0])){if(seen.has(e.hex))continue;seen.add(e.hex);xs.push([d,e]);if(xs.length===4)break;}
+  box.innerHTML=xs.map(([d,e],i)=>`<div class="c1" onclick="useNear(${i})"><span class="sw sm" style="background:${e.hex}"></span><span class="nm">${esc(e.name)}</span><span class="cd">${d<0.02?'거의 같음':d<0.05?'가까움':'조금 다름'} · ${e.hex} · ${esc(e.src)}</span></div>`).join('');box._xs=xs;}
+function useNear(i){const e=document.getElementById('wnear')._xs[i][1];select({hex:e.hex,lab:e.lab,name:e.name,approx:false,src:e.src});const[h,s,v]=rgbHsv(hexRgb(e.hex));W.h=h;W.s=s;W.v=v;document.getElementById('wv').value=v;wheelRel(false);drawWheel();renderNear();renderFooter();}
+
+// ---------- 범위와 추천 ----------
+const RANGE={hair:e=>(e.fam==='갈색'||e.fam==='무채색'||(e.fam==='주황'&&e.L<0.75)||(e.fam==='노랑'&&e.C<0.14)||(e.fam==='빨강'&&e.L<0.6))&&e.C<0.2,
+             eye:e=>e.L>0.3&&e.L<0.72&&e.C>0.03&&e.C<0.16,
+             skin:e=>e.h>=30&&e.h<=80&&e.L>0.55&&e.L<0.92&&e.C>0.02&&e.C<0.12};
+// 한 칸의 후보 집합 — 범위 ∩ (대략이면 그 계열). 비면 비었다고 말한다(조건을 몰래 버리지 않는다).
+const RANGE_NAME={hair:'자연 머리색',eye:'자연 눈색',skin:'피부색',all:'전체'};
+RANGE.all=()=>true;
+// 기준 값(val)은 부르는 쪽이 명시한다 — 배색 추천은 폼 값(S[k]), 고르기 창의 추천은 이 창의 대략(recBasis). 함수가 스스로 S를 읽지 않는다.
+function poolFor(k,rangeKey,val){const rk=rangeKey||SLOTS[k].range;const cur=parse(val||'');const fam=cur.kind==='rough'?cur.fam:null;
+  return{pool:E.filter(e=>RANGE[rk](e)&&(!fam||e.fam===fam)),rk,fam};}
+function recommend(k){const{pool}=poolFor(k,REC_RANGE,recBasis(k));const out=[];if(!pool.length)return out;let guard=0;while(out.length<5&&guard++<500){const e=pool[Math.floor(Math.random()*pool.length)];if(out.every(o=>dist(o.lab,e.lab)>0.08))out.push(e);}return out;}
+let LOCK={}, REL='자동', CANDS=[], UNDO=null, PAL_RANGE={};
+function initLocks(){for(const k in S){LOCK[k]=parse(S[k]).kind==='exact';}}
+function renderLocks(){const box=document.getElementById('locks');box.innerHTML='';for(const k in S){const p=parse(S[k]);const r=document.createElement('div');r.className='lockrow'+(LOCK[k]?'':' unl');r.innerHTML=`<span class="lk">${LOCK[k]?'🔒':'🔓'}</span>`;const s=document.createElement('span');s.className='sw sm';paintSw(s,p);if(s.classList.contains('empty'))s.textContent='';r.appendChild(s);r.insertAdjacentHTML('beforeend',`<span class="fn">${esc(SLOTS[k].short)}</span><span class="vn">${p.kind==='empty'?'(비어 있음)':esc(helpText(p,LABELS[p.hex]).replace(/ — .*/,''))}</span>`);r.querySelector('.lk').onclick=()=>{LOCK[k]=!LOCK[k];renderLocks();rollPalette(false);};box.appendChild(r);}
+  document.getElementById('relchips').innerHTML='<span class="flabel" style="margin:3px 4px 0 0">어울림</span>'+['자동','보색','유사색','삼각','분할 보색','톤온톤','톤인톤'].map(r=>`<span class="schip${r===REL?' on':''}" onclick="setRel('${r}')">${r}</span>`).join('');}
+const OFF={...GUIDE,'톤온톤':[0],'톤인톤':[90,-90,140]};  // 색상 관계 목표는 안내 표식과 같은 표
+// 배색 관계가 '실제로' 성립했는가 — 색상 관계는 relOf(관계 칩·색상환과 같은 함수), 톤 관계는 여기서.
+function relMet(rel,labA,labB){const A=lch(labA),B=lch(labB);let d=Math.abs(A[2]-B[2]);if(d>180)d=360-d;
+  if(rel==='톤온톤')return A[1]>=0.04&&B[1]>=0.04&&d<=15&&Math.abs(A[0]-B[0])>=0.12;
+  if(rel==='톤인톤')return A[1]>=0.04&&B[1]>=0.04&&d>=40&&Math.abs(A[0]-B[0])<=0.08&&Math.abs(A[1]-B[1])<=0.05;
+  return relOf(labA,labB)===rel;}
+// 관계 선택을 바꾸는 길은 하나 — 칩과 결과가 갈라지지 않게 칩을 다시 그리고 다시 뽑는다(2026.12.01 코덱스 검토)
+function setRel(r){REL=r;renderLocks();rollPalette(false);}
+function eunNeun(w){const c=w.charCodeAt(w.length-1);return c>=0xAC00&&c<=0xD7A3&&(c-0xAC00)%28?'은':'는';}
+function renderNocand(NOCAND){document.getElementById('nocand').innerHTML=NOCAND.map(k=>{const pf=poolFor(k,PAL_RANGE[k],S[k]);return `<div class="stub" style="color:var(--warn);padding:2px 2px 6px">${esc(SLOTS[k].short)}: 조건에 맞는 색이 없어 그대로 둡니다 ('${esc(S[k])}' · ${RANGE_NAME[pf.rk]}) <button class="btn-text" onclick="PAL_RANGE['${k}']='all';rollPalette(false)">범위 바꾸기</button></div>`;}).join('');}
+function rollPalette(fromForm){if(fromForm){initLocks();PAL_RANGE={};}
+  const NOCAND=Object.keys(S).filter(k=>!LOCK[k]&&!poolFor(k,PAL_RANGE[k],S[k]).pool.length);
+  const free=Object.keys(S).filter(k=>!LOCK[k]&&!NOCAND.includes(k));
+  // 기준·짝 판정(v0.15 · 코덱스 검토): 색상 관계에 들 수 있는 칸 = 잠긴 유채색 + 유채색 후보가 있는 풀린 칸.
+  // 무채색은 — 잠긴 흑발이든, 대략 '회색'이라 무채색 후보뿐인 풀린 칸이든 — 관계 밖이다. 기준이 되지 않고 관계 판정도 받지 않는다.
+  // (앞 판은 '첫 풀린 칸'을 기준으로 삼아, 대략 '회색' 머리가 기준이 되면 눈끼리 보색을 만들 수 있어도 전부 성립 안 함이었다.)
+  const lockedEx=Object.keys(S).filter(k=>LOCK[k]&&parse(S[k]).kind==='exact');
+  const chromK=lockedEx.find(k=>lch(parse(S[k]).lab)[1]>=0.04), neutLocked=lockedEx.filter(k=>lch(parse(S[k]).lab)[1]<0.04);
+  const chromPool=k=>poolFor(k,PAL_RANGE[k],S[k]).pool.filter(e=>e.C>=0.04);
+  const chromFree=free.filter(k=>chromPool(k).length), neutFree=free.filter(k=>!chromFree.includes(k));
+  const OUT=neutLocked.concat(neutFree), outNames=OUT.map(k=>esc(SLOTS[k].short)).join('·');
+  // 관계는 두 색 사이의 것 — 관계에 들 수 있는 칸이 둘 이상이어야 짝이 생긴다.
+  const pairable=(chromK?1:0)+chromFree.length>=2;
+  // 카드마다 되풀이하지 않고 카드 목록 위에 한 번(카드 머리는 한 줄로 유지)
+  const NEUT_NOTE=OUT.length?`${outNames}${eunNeun(outNames)} 무채색이라 관계 밖입니다 — 나머지 칸끼리 관계를 맞춥니다`:'';
+  let FREE_WHY='';
+  if(free.length&&!pairable&&REL!=='자동'){  // 풀린 칸 0개는 아래 '추천할 칸이 없습니다'가 맡는다
+    // 사용자가 고른 관계는 몰래 바꾸지 않는다 — 왜 안 되는지와 바꿀 방법을 말한다.
+    CANDS=[];const have=(chromK?[chromK]:[]).concat(chromFree).map(k=>esc(SLOTS[k].short));
+    const why=(OUT.length?`${outNames}${eunNeun(outNames)} 무채색이라 관계 밖이고, `:'')+(have.length?`관계를 맞출 색은 ${have[0]} 하나뿐입니다`:'관계를 맞출 색이 없습니다');
+    document.getElementById('cands').innerHTML=`<div class="stub" style="padding:10px 2px 4px;color:var(--warn)">${REL}을 이룰 두 색이 없습니다</div><div class="stub" style="padding:0 2px 6px">${why}. 색이 있는 칸이 둘 이상이면 ${REL}을 맞춥니다 — 다른 칸의 잠금을 풀어 보세요.</div><button class="btn-text" onclick="setRel('자동')">자동으로 색만 추천받기</button>`;
+    renderNocand(NOCAND);
+    const rb=document.getElementById('rerollBtn');rb.disabled=true;rb.style.opacity=.4;return;}
+  if(!pairable)FREE_WHY='관계를 맞출 두 색이 없어 색만 추천';
+  const rels=!pairable?['자유','자유','자유','자유']:REL==='자동'?['보색','유사색','분할 보색','삼각']:[REL,REL,REL,REL];
+  const attempt=rel=>{const pal={},meta={};let baseK=chromK, base=baseK?parse(S[baseK]).lab:null;let i=0;
+    for(const k in S){if(LOCK[k]||NOCAND.includes(k)){pal[k]=null;continue;}
+      const pool=poolFor(k,PAL_RANGE[k],S[k]).pool;
+      if(rel==='자유'){pal[k]=pool[Math.floor(Math.random()*pool.length)];meta[k]='free';continue;}
+      if(neutFree.includes(k)){pal[k]=pool[Math.floor(Math.random()*pool.length)];meta[k]='out';continue;}  // 관계 밖 — 범위 안에서 뽑기만
+      if(!base){const cp=chromPool(k);const e=cp[Math.floor(Math.random()*cp.length)];pal[k]=e;baseK=k;base=e.lab;meta[k]='base';continue;}
+      const A=lch(base);const offs=OFF[rel];const off=offs[i++%offs.length]+(Math.random()*16-8);let tgt;
+      if(rel==='톤온톤'){const L=Math.min(0.85,Math.max(0.3,A[0]+(Math.random()<.5?-0.2:0.2)));tgt=fromLch(L,Math.min(A[1],0.14),A[2]);}
+      else if(rel==='톤인톤'){tgt=fromLch(A[0],A[1],(A[2]+off+360)%360);}
+      else{const pl=pool[Math.floor(Math.random()*pool.length)];tgt=fromLch(pl.L,Math.max(pl.C,0.06),(A[2]+off+360)%360);}
+      const inPool=new Set(pool);pal[k]=nearest(tgt,e=>inPool.has(e));meta[k]=relMet(rel,base,pal[k].lab)?'met':'limited';}
+    const changed=Object.values(meta).filter(m=>m==='met'||m==='limited').length, met=Object.values(meta).filter(m=>m==='met').length;
+    return{rel,pal,meta,baseK,met,changed};};
+  // 칸마다 '실제로 성립'한 수가 가장 많은 시도를 고른다(최대 8번) — 성립하지 않은 것을 성립한 것처럼 말하지 않는다.
+  // 추천할 칸(풀려 있고 후보가 있는 칸)이 하나도 없으면 카드를 만들지 않는다 — 아무것도 안 바뀌는 카드에 관계 이름을 붙이지 않는다.
+  if(!free.length){CANDS=[];const anyUnlocked=Object.keys(S).some(k=>!LOCK[k]);
+    document.getElementById('cands').innerHTML=`<div class="stub" style="padding:10px 2px">추천할 칸이 없습니다 · ${anyUnlocked?'위에서 범위를 바꿔 주세요':'잠금을 풀어 주세요'}</div>`;
+    renderNocand(NOCAND);
+    const rb=document.getElementById('rerollBtn');rb.disabled=true;rb.style.opacity=.4;return;}
+  {const rb=document.getElementById('rerollBtn');rb.disabled=false;rb.style.opacity=1;}
+  CANDS=rels.map(rel=>{let best=null;for(let t=0;t<8;t++){const a=attempt(rel);if(!best||a.met>best.met)best=a;if(a.met===a.changed)break;}return best;});
+  const box=document.getElementById('cands');box.innerHTML=NEUT_NOTE&&pairable?`<div class="stub" style="padding:2px 2px 8px">${NEUT_NOTE}</div>`:'';
+  renderNocand(NOCAND);
+  // 열 수는 카드 안쪽 폭에서 한 번 계산하고(칸 52 + 간격 10) 모든 카드가 같이 쓴다 — 숫자로 박지 않는다
+  const inner=document.getElementById('cands').clientWidth-26;const COLS=Math.max(1,Math.min(Object.keys(S).length,Math.floor((inner+10)/(52+10))));
+  CANDS.forEach((c,ci)=>{const d=document.createElement('div');d.className='cand1';
+    const head=c.rel==='자유'?`자유 배색 <span style="color:var(--text2);font-weight:400">· ${FREE_WHY}</span>`
+      :`${c.rel} <span style="color:var(--text2);font-weight:400">· ${esc(SLOTS[c.baseK].short)} 기준${c.changed&&c.met<c.changed?(c.met?' · 일부 칸은 범위 제한':' · 범위 제한으로 성립 안 함'):''}</span>`;
+    d.innerHTML=`<div class="tag">${head}</div>`;const row=document.createElement('div');row.className='slots';row.style.gridTemplateColumns=`repeat(${COLS},52px)`;const nms=[];
+    // 칸 상태는 셋 — 바뀜(강조 테두리) · 잠김(🔒, 위 잠금 목록과 같은 판정) · 후보 없음(풀려 있지만 조건에 맞는 색이 없어 그대로)
+    for(const k in S){const col=document.createElement('div');const st=c.pal[k]?'chg':LOCK[k]?'locked':'nocand';col.className='slotc '+st;const wrap=document.createElement('span');wrap.style.position='relative';const sw=document.createElement('span');sw.className='sw';
+      if(st==='chg'){sw.style.background=c.pal[k].hex;nms.push(esc(SLOTS[k].short+' '+c.pal[k].name));}else{paintSw(sw,parse(S[k]));if(sw.classList.contains('empty'))sw.textContent='';}
+      wrap.appendChild(sw);if(st==='locked')wrap.insertAdjacentHTML('beforeend','<span class="lockb">🔒</span>');col.appendChild(wrap);const m=c.meta[k];col.insertAdjacentHTML('beforeend',`<span class="sn">${esc(SLOTS[k].short)}</span>`+(st==='nocand'?'<span class="sn2">후보 없음</span>':m==='base'?'<span class="sn" style="color:var(--accent)">기준</span>':m==='met'?`<span class="sn" style="color:var(--accent)">✓ ${c.rel}</span>`:m==='limited'?'<span class="sn2">범위 제한</span>':m==='out'?'<span class="sn2">관계 밖</span>':''));row.appendChild(col);}
+    d.appendChild(row);d.insertAdjacentHTML('beforeend',`<div class="chg-names">${nms.length?'바뀜: '+nms.join(' · '):'바뀌는 칸이 없습니다'}</div>`);d.onclick=()=>applyPalette(ci);box.appendChild(d);});
+}
+function toggleCostume(on){const ks=['c1','c2','c3'],nm=['주색','보조색','포인트'];
+  if(on){ks.forEach((k,i)=>{SLOTS[k]={name:'의상 · '+nm[i],short:nm[i],range:'all'};S[k]='';});}else{ks.forEach(k=>{delete SLOTS[k];delete S[k];delete LOCK[k];});}
+  initLocks();syncAll();rollPalette(false);}
+// 되돌리기는 '그 배색'만 물린다 — 배색이 바꾼 칸의 이전 값만 들고, 전부 함께 돌린다(반쪽 되돌리기 없음, EntitySnapshots와 같은 원칙).
+// 배색이 바꾼 칸을 그 뒤에 손으로 고치면 되돌리기를 끝낸다 — 돌리면 그 수정이 지워지거나, 빼고 돌리면 반쪽이 된다.
+// 배색이 손대지 않은 칸의 수정은 되돌리기와 무관하다(그대로 남는다).
+function endUndoIf(keys){if(UNDO&&keys.some(k=>k in UNDO)){UNDO=null;const sn=document.getElementById('snack');sn.style.display='none';clearTimeout(sn._t);}}
+function applyPalette(ci){const prev={};for(const k in CANDS[ci].pal){if(CANDS[ci].pal[k]){prev[k]=S[k];S[k]=CANDS[ci].pal[k].hex;}}UNDO=prev;initLocks();syncAll();rollPalette(false);const sn=document.getElementById('snack');sn.style.display='flex';clearTimeout(sn._t);sn._t=setTimeout(()=>sn.style.display='none',4000);}
+function undo(){if(UNDO){Object.assign(S,UNDO);UNDO=null;initLocks();syncAll();rollPalette(false);}document.getElementById('snack').style.display='none';}
+
+// ---------- 설정 ----------
+function setMode(i){document.querySelectorAll('#modeSeg span').forEach((s,j)=>s.classList.toggle('on',i===j));document.getElementById('slotEdit').style.display=i===2?'block':'none';}
+
+// ---------- 읽기 ----------
+function renderRead(){const rows=[['머리색',[['',S.hair]]],['눈색',[['왼눈',S.eyeL],['오른눈',S.eyeR]]],['피부색',[['',S.skin]]],['퍼스널 컬러',LIST.map(v=>['',v])]];
+  const unit=v=>{const p=parse(v);const cls=p.kind==='rough'?' rough':p.kind==='unknown'?' unknown':'';const nm=p.kind==='exact'?(LABELS[p.hex]||'≈ '+p.near.name):v;
+    return `<span class="unit"><span class="sw sm${cls}" style="background:${p.hex||'transparent'};margin-top:2px"></span><span class="t"><span>${esc(nm)}</span>${p.kind==='exact'?'<span class="code">'+p.hex+'</span>':''}</span></span>`;};
+  const chip=v=>{const p=parse(v);const cls=p.kind==='rough'?' rough':p.kind==='unknown'?' unknown':'';const nm=p.kind==='exact'?(LABELS[p.hex]||'≈ '+p.near.name):v;return `<span class="rchip"><span class="sw sm${cls}" style="background:${p.hex||'transparent'}"></span>${esc(nm)}</span>`;};
+  const body=(k,vals)=>{if(k==='눈색')return vals.map(([sl,v])=>`<div class="slotline"><span class="sl">${esc(sl)}</span>${v?unit(v):'<span class="code">—</span>'}</div>`).join('');
+    if(k==='퍼스널 컬러')return vals.map(([,v])=>chip(v)).join('');return vals[0][1]?unit(vals[0][1]):'<span class="code">—</span>';};
+  document.getElementById('rrows').innerHTML=rows.map(([k,vals])=>`<div class="rrow"><span class="k">${k}</span><span class="v">${body(k,vals)}</span></div>`).join('');
+  const p=parse(S.hair);if(p.kind==='exact'){const zb=document.getElementById('zb');zb.style.background=p.hex;zb.style.color=fg(p.hex);zb.textContent=LABELS[p.hex]||p.near.name;const rgb=hexRgb(p.hex);const near=E.map(e=>[dist(e.lab,p.lab),e]).sort((a,b)=>a[0]-b[0]).slice(0,3).map(x=>x[1].name).join(' · ');document.getElementById('zt').innerHTML=`<tr><td>색 코드</td><td>${p.hex}</td></tr><tr><td>RGB</td><td>${rgb.join(', ')}</td></tr><tr><td>가까운 이름</td><td>${near}</td></tr>`;}}
+
+setMode(2); initLocks(); target('hair'); rollPalette(false);
+</script>
+</body>
+</html>
