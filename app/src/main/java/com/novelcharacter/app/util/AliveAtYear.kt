@@ -82,12 +82,18 @@ object AliveAtYear {
         if (declaredBirthYear != null && targetYear < declaredBirthYear) return Verdict.UNSET
 
         // 생존 여부 필드키로 적은 이력 중 이 해까지의 마지막 것 — 그 해부터의 상태다.
-        // 같은 해에 `__death`가 더 늦게 오면 그쪽이 이긴다(아래 비교) — 더 나중에 일어난 일이 이긴다.
+        // `__death`와 겹치면 **더 나중에 일어난 일이 이긴다** — 연·월·일 전부로 견준다(PR #470 리뷰:
+        // 연도만 보면 1400년 1월 '생존' 뒤 1400년 12월 사망에서 필드 행이 이겨 †가 끝내 안 떴다).
+        // 사망일은 사망연도(값이 가리키는 해)와 그 행의 월·일이고, 날짜가 완전히 같으면 필드 행이 이긴다.
         val fieldChange = aliveField?.let { f ->
             ordered.lastOrNull { it.fieldKey == f.key && it.year <= targetYear }
         }
+        val deathRow = SingletonStateChanges.pick(relevant, CharacterStateChange.KEY_DEATH)
+        fun dateKey(year: Int, month: Int?, day: Int?) = year * 10_000L + (month ?: 0) * 100L + (day ?: 0)
         if (aliveField != null && fieldChange != null &&
-            (deathYear == null || deathYear > targetYear || fieldChange.year >= deathYear)
+            (deathYear == null || deathYear > targetYear ||
+                dateKey(fieldChange.year, fieldChange.month, fieldChange.day) >=
+                dateKey(deathYear, deathRow?.month, deathRow?.day))
         ) {
             return when (SemanticAlivePrecedence.aliveMarker(fieldChange.newValue, aliveField.aliveValue, aliveField.deadValue)) {
                 CharacterStateChange.ALIVE_MARKER_DEAD -> Verdict.DEAD

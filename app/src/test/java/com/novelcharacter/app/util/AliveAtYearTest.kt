@@ -205,6 +205,19 @@ class AliveAtYearTest {
         assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(changes, 1400, aliveField))
     }
 
+    /** PR #470 리뷰가 든 예 — 같은 해 안에서도 월·일로 앞뒤를 가린다. */
+    @Test
+    fun `같은 해면 월일로 나중 일을 가린다`() {
+        val aliveJan = CharacterStateChange(id = 1, characterId = 1L, year = 1400, month = 1, day = 1, fieldKey = "alive", newValue = "생존")
+        val deathDec = CharacterStateChange(id = 2, characterId = 1L, year = 1400, month = 12, day = 1, fieldKey = DEATH, newValue = "1400")
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(listOf(aliveJan, deathDec), 1400, aliveField))
+        assertEquals(AliveAtYear.Verdict.DEAD, AliveAtYear.resolve(listOf(aliveJan, deathDec), 1500, aliveField))
+        // 반대로 사망(1월) 뒤 되살아남(12월)이면 생존이다.
+        val deathJan = deathDec.copy(month = 1)
+        val aliveDec = aliveJan.copy(month = 12)
+        assertEquals(AliveAtYear.Verdict.ALIVE, AliveAtYear.resolve(listOf(deathJan, aliveDec), 1400, aliveField))
+    }
+
     @Test
     fun `필드 이력의 다른 값은 모른다로 읽는다`() {
         val changes = listOf(change(ALIVE, 0, "alive"), change("alive", 1300, "행방불명"))
