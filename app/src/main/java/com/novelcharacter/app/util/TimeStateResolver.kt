@@ -73,7 +73,7 @@ class TimeStateResolver {
         //
         // `UNKNOWN`의 빈 문자열과 `UNSET`의 *키 없음*은 다르다 — 전자는 사용자가 '모른다'를
         // 고른 것이고 후자는 잴 재료가 없는 것이다. 화면이 그 둘을 다르게 그린다.
-        when (AliveAtYear.resolve(stateChanges, targetYear)) {
+        when (AliveAtYear.resolve(stateChanges, targetYear, SemanticAlivePrecedence.aliveFieldOf(fieldDefinitions))) {
             AliveAtYear.Verdict.DEAD -> result[CharacterStateChange.KEY_ALIVE] = "false"
             AliveAtYear.Verdict.ALIVE -> result[CharacterStateChange.KEY_ALIVE] = "true"
             AliveAtYear.Verdict.UNKNOWN -> result[CharacterStateChange.KEY_ALIVE] = ""

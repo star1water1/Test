@@ -2676,7 +2676,7 @@
     <string name="assistant_death_age_detail_one">%1$s — 사망 기준 나이를 %2$d로 적었지만 출생 %3$d년·사망 %4$d년으로는 %5$d입니다. 셋 중 하나가 오타일 수 있습니다.</string>
     <string name="assistant_death_age_detail_many">%1$s 외 %2$d명 — 적어 둔 사망 기준 나이가 출생·사망연도에서 나오는 나이와 다릅니다. 카드를 눌러 확인하세요.</string>
     <string name="assistant_alive_past_death_title">생존인데 사망연도가 이미 지난 캐릭터 %1$d명</string>
-    <string name="assistant_alive_past_death_detail_one">%1$s — 생존 여부는 \'생존\'인데 사망연도가 %2$d년이고 표준연도는 %3$d년입니다. 지금은 \'생존\'이 쓰이고 사망연도는 판정에 쓰이지 않습니다.</string>
+    <string name="assistant_alive_past_death_detail_one">%1$s — 생존 여부는 \'생존\'인데 사망연도가 %2$d년이고 표준연도는 %3$d년입니다. 시점 보기와 관계도는 %2$d년부터 사망으로 그리지만, 표준연도의 캐릭터 정보는 \'생존\'입니다.</string>
     <string name="assistant_alive_past_death_detail_many">%1$s 외 %2$d명 — 생존 여부는 \'생존\'인데 사망연도가 표준연도보다 앞섭니다. 카드를 눌러 확인하세요.</string>
     <string name="assistant_event_year_title">연표 연도가 캐릭터와 다른 곳 %1$d건</string>
     <string name="assistant_event_year_detail_one">%1$s — 연표는 %2$d년, 캐릭터는 %3$d년입니다. 같은 일을 두 자리에 적어 둔 것이라 한쪽이 오타입니다.</string>
