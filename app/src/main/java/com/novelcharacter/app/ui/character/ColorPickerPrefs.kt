@@ -3,6 +3,7 @@ package com.novelcharacter.app.ui.character
 import android.content.Context
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.ColorFieldConfig
+import com.novelcharacter.app.util.MultiValueInput
 import com.novelcharacter.app.util.color.ColorFamily
 
 internal class ColorPickerPrefs(context: Context) {
@@ -17,12 +18,12 @@ internal class ColorPickerPrefs(context: Context) {
     }
 
     fun setFamily(fieldId: Long, value: ColorFamily) { prefs.edit().putString("family_" + fieldId, value.name).apply() }
-    fun recent(): List<Int> = prefs.getString("recent", null).orEmpty().split(',').mapNotNull(String::toIntOrNull)
+    fun recent(): List<Int> = MultiValueInput.parse(prefs.getString("recent", null)).mapNotNull(String::toIntOrNull)
 
     fun record(colors: List<Int>) {
         if (colors.isEmpty()) return
         val updated = (colors.asReversed() + recent()).distinct().take(12)
-        prefs.edit().putString("recent", updated.joinToString(",")).apply()
+        prefs.edit().putString("recent", MultiValueInput.format(updated, Int::toString)).apply()
     }
 }
 
