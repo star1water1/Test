@@ -254,7 +254,7 @@ internal class ColorWheelView(context: Context) : View(context) {
                     hypot(event.x - x, event.y - y) <= 5 * dp
                 }
                 if (!nearGuide && hypot(event.x - width / 2f, event.y - height / 2f) > radius) return false
-                parent.requestDisallowInterceptTouchEvent(true)
+                parent?.requestDisallowInterceptTouchEvent(true)
                 lastRelation = currentRelation()
                 touchDownX = event.x
                 touchDownY = event.y
@@ -265,7 +265,7 @@ internal class ColorWheelView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressedGroup = null
-                parent.requestDisallowInterceptTouchEvent(false)
+                parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> Unit
@@ -277,7 +277,7 @@ internal class ColorWheelView(context: Context) : View(context) {
             if (!moved) {
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     pressedGroup = null
-                    parent.requestDisallowInterceptTouchEvent(false)
+                    parent?.requestDisallowInterceptTouchEvent(false)
                     onShowGroup(group.map { it.name })
                     performClick()
                 }
@@ -296,7 +296,7 @@ internal class ColorWheelView(context: Context) : View(context) {
         invalidate()
         onPick(rgb, finished)
         if (finished) {
-            parent.requestDisallowInterceptTouchEvent(false)
+            parent?.requestDisallowInterceptTouchEvent(false)
             performClick()
         }
         return true

@@ -62,10 +62,10 @@ internal class ColorImageSampler(context: Context) : View(context) {
         if (destination.isEmpty) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             if (!destination.contains(event.x, event.y)) return false
-            parent.requestDisallowInterceptTouchEvent(true)
+            parent?.requestDisallowInterceptTouchEvent(true)
         }
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            parent.requestDisallowInterceptTouchEvent(false)
+            parent?.requestDisallowInterceptTouchEvent(false)
             return true
         }
         val horizontal = ((event.x - destination.left) / destination.width()).coerceIn(0f, 1f)
@@ -76,7 +76,7 @@ internal class ColorImageSampler(context: Context) : View(context) {
         invalidate()
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             onPick(horizontal, vertical)
-            parent.requestDisallowInterceptTouchEvent(false)
+            parent?.requestDisallowInterceptTouchEvent(false)
             performClick()
         }
         return true
