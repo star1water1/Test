@@ -119,6 +119,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         root.addView(horizontal(quick))
         root.addView(horizontal(tabs))
         body = column()
+        // scroll-cap-exempt: 전체 높이 시트에서 머리와 적용 줄을 뺀 높이를 weight로 받는다.
         scroll = ScrollView(requireContext()).apply { addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         footer = line()
@@ -826,6 +827,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
 
     private fun column() = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
     private fun line() = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
+    // scroll-cap-exempt: 칸·탭·후보의 한 줄씩 가로로 스크롤한다.
     private fun horizontal(line: LinearLayout) = HorizontalScrollView(requireContext()).apply {
         isHorizontalScrollBarEnabled = false
         addView(line)

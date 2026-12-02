@@ -57,6 +57,7 @@ class ColorPackManageFragment : Fragment() {
                 setOnClickListener { openImport() }
             }.also(content::addView)
             packList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(content::addView)
+            // scroll-cap-exempt: 전체 화면에서 툴바 아래에 남은 높이를 받는다.
             addView(ScrollView(context).apply { addView(content) })
         }
     }

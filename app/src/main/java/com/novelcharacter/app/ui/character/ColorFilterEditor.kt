@@ -37,6 +37,7 @@ internal class ColorFilterEditor(
     init {
         orientation = VERTICAL
         visibility = GONE
+        // scroll-cap-exempt: 검색 필터 버튼 한 줄을 가로로 스크롤한다.
         addView(HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             addView(actions)

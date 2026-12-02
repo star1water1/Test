@@ -28,6 +28,7 @@ internal class ColorPaletteHeader(
     private val relationships = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
     private val size = (context.resources.displayMetrics.density * 16).toInt()
     private val touch = (context.resources.displayMetrics.density * 48).toInt()
+    // scroll-cap-exempt: 관계 칩 한 줄을 가로로 스크롤한다.
     private val relationsLine = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         addView(relationships)
@@ -49,6 +50,7 @@ internal class ColorPaletteHeader(
             setOnClickListener { recommend() }
         })
         addView(heading)
+        // scroll-cap-exempt: 견본 한 줄을 가로로 스크롤한다.
         addView(HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             addView(swatches)

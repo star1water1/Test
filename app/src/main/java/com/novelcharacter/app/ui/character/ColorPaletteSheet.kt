@@ -142,6 +142,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
             })
             check(getChildAt(relationIndex.coerceIn(relationNames.indices)).id)
         }
+        // scroll-cap-exempt: 배색 관계 선택 칩 한 줄을 가로로 스크롤한다.
         controls.addView(HorizontalScrollView(context).apply { addView(selector) })
         refresh.setOnClickListener { drawAgain() }
         val byKey = targets.associateBy { it.key }
