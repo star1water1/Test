@@ -175,7 +175,8 @@ class TrashRepository(
          * **스냅샷도 태우지 않는다** — 살아 있는 값과 백업의 값이 다를 수 있으므로, 남겨 두어야
          * 사용자가 내용을 확인하고 직접 고를 수 있다(R-4).
          */
-        ALREADY_EXISTS
+        ALREADY_EXISTS,
+        STALE_COLOR_SLOT_VALUES
     }
 
     /**
@@ -821,7 +822,8 @@ class TrashRepository(
     suspend fun snapshotFieldDefinitions(
         universeId: Long?,
         fields: List<FieldDefinition>,
-        sourceName: String
+        sourceName: String,
+        colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null
     ) {
         if (fields.isEmpty()) return
         // 전역 구역(무소속 — B-119 확장)의 백업은 세계관 code가 없다. 복원이 code로 세계관을
@@ -833,7 +835,8 @@ class TrashRepository(
             universeCode = uCode,
             sourceName = sourceName,
             refs = EntityRefs(universeCode = uCode),
-            globalScope = universeId == null
+            globalScope = universeId == null,
+            colorSlotRewrites = colorSlotRewrites?.takeIf { it.isNotEmpty() }
         )
         insertSnapshot(
             TrashSnapshot.TYPE_FIELD_DEFINITION,
@@ -3877,6 +3880,15 @@ class TrashRepository(
             missing = 0
         }
 
+        val slotRewrites = data.colorSlotRewrites.orEmpty()
+        val slotValuesChanged = if (previewOnly || slotRewrites.isEmpty()) false else {
+            val library = FieldValueLibraryRepository(db)
+            val livingByBackup = targets.associate { (living, backup) -> backup.id to living }
+            slotRewrites.any { (id, rewrites) ->
+                val living = livingByBackup[id]
+                living == null || living.id != id || !library.canApplyColorSlotRewrites(living, rewrites)
+            }
+        }
         return FieldDefinitionPlan(
             data = data,
             universeId = universeId,
@@ -3889,6 +3901,7 @@ class TrashRepository(
             legacyPayload = tally.legacyGuess,
             previewOnly = previewOnly,
             blocker = when {
+                slotValuesChanged -> RestoreBlocker.STALE_COLOR_SLOT_VALUES
                 // 전역 백업은 세계관이 없는 것이 정상 — universeId 없음이 막을 사유가 아니다.
                 data.globalScope -> if (targets.isEmpty()) RestoreBlocker.MISSING_UNIVERSE else null
                 universeId == null -> RestoreBlocker.MISSING_UNIVERSE
@@ -3915,10 +3928,16 @@ class TrashRepository(
         TrashRepository(db, operationKind).snapshotFieldDefinitions(
             universeId,
             plan.targets.map { it.first },
-            plan.data.sourceName.orEmpty()
+            plan.data.sourceName.orEmpty(),
+            plan.data.colorSlotRewrites?.mapValues { (_, rewrites) -> rewrites.map { it.reversed() } }
         )
 
+        val slotRewrites = plan.data.colorSlotRewrites.orEmpty()
+        val library = FieldValueLibraryRepository(db)
         for ((living, backup) in plan.targets) {
+            slotRewrites[backup.id]?.let { rewrites ->
+                check(library.applyColorSlotRewrites(living, rewrites)) { "Color slot values changed during restore" }
+            }
             // 되돌리는 것은 **정의뿐이다.** id·universeId·entityType·key는 살아 있는 행의 것을
             // 유지하고, `displayOrder`도 그렇다 — 덮어쓰기가 순서를 건드리지 않았으므로
             // 되돌리기가 건드리면 사용자가 그 뒤에 끌어다 정한 자리를 파괴한다.

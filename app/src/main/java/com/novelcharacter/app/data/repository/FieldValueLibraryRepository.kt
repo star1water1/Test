@@ -397,6 +397,229 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
 
     // ===== 큐레이션 =====
 
+    suspend fun previewColorSlotEdit(
+        field: FieldDefinition, edits: com.novelcharacter.app.util.color.ColorSlotEdits
+    ): com.novelcharacter.app.util.color.ColorSlotEdits.Preview = db.withTransaction {
+        val saved = requireNotNull(fieldDao.getFieldById(field.id))
+        check(saved == field)
+        val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(saved.config)
+        val impact = inspectColorSlotValues(saved, edits)
+        com.novelcharacter.app.util.color.ColorSlotEdits.Preview(
+            edits, mode.slots, impact.renamed, impact.detached, impact.signature
+        )
+    }
+
+    /** Called inside the transaction that saves the updated field definition. */
+    suspend fun propagateColorSlotEdit(
+        old: FieldDefinition, updated: FieldDefinition,
+        preview: com.novelcharacter.app.util.color.ColorSlotEdits.Preview
+    ): Boolean {
+        val rewrites = planColorSlotRewrites(old, updated, preview) ?: return false
+        return applyColorSlotRewrites(old, rewrites)
+    }
+
+    internal suspend fun planColorSlotRewrites(
+        old: FieldDefinition, updated: FieldDefinition,
+        preview: com.novelcharacter.app.util.color.ColorSlotEdits.Preview
+    ): List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>? {
+        val before = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(old.config)
+        val after = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(updated.config)
+        if (before.slots != preview.originalSlots || !before.slots.containsAll(preview.edits.renamed.keys) ||
+            !before.slots.containsAll(preview.edits.removed) || !after.slots.containsAll(preview.edits.renamed.values)
+        ) return null
+        val impact = inspectColorSlotValues(old, preview.edits)
+        if (impact.renamed != preview.renamed || impact.detached != preview.detached ||
+            impact.signature != preview.valueSignature) return null
+        return impact.rewrites
+    }
+
+    private data class ColorSlotImpact(
+        val renamed: Int, val detached: Int, val signature: String,
+        val rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
+    )
+
+    private suspend fun inspectColorSlotValues(
+        field: FieldDefinition, edits: com.novelcharacter.app.util.color.ColorSlotEdits
+    ): ColorSlotImpact {
+        var renamed = 0
+        var detached = 0
+        val affected = sortedMapOf<String, String>()
+        val rewrites = ArrayList<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>()
+        visitColorValueRows(field) { key, value, _ ->
+            val result = edits.apply(value)
+            renamed += result.renamedCount
+            detached += result.detachedCount
+            if (result.renamedCount != 0 || result.detachedCount != 0) affected[key] = value
+            if (result.value != value) {
+                rewrites.add(com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite(key, value, result.value))
+            }
+        }
+        // Keep the preview small enough for FragmentResult even when it affects a large world.
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for ((key, value) in affected) {
+            digest.update(("${key.length}:$key${value.length}:$value").toByteArray(Charsets.UTF_8))
+        }
+        return ColorSlotImpact(renamed, detached, android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP), rewrites)
+    }
+
+    /** Verify every target inside the caller's transaction before touching any row. */
+    internal suspend fun applyColorSlotRewrites(
+        field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
+    ): Boolean {
+        val writes = prepareColorSlotRewrites(field, rewrites) ?: return false
+        for (write in writes) write()
+        return true
+    }
+
+    internal suspend fun canApplyColorSlotRewrites(
+        field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
+    ): Boolean = prepareColorSlotRewrites(field, rewrites) != null
+
+    private suspend fun prepareColorSlotRewrites(
+        field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
+    ): List<suspend () -> Unit>? {
+        if (rewrites.isEmpty()) return emptyList()
+        val pending = rewrites.associateBy { it.rowKey }
+        if (pending.size != rewrites.size) return null
+        val writes = ArrayList<suspend () -> Unit>(pending.size)
+        visitColorValueRows(field) { key, value, save ->
+            val rewrite = pending[key] ?: return@visitColorValueRows
+            if (value == rewrite.before) writes.add { save(rewrite.after) }
+        }
+        return writes.takeIf { it.size == pending.size }
+    }
+
+    private suspend fun visitColorValueRows(
+        field: FieldDefinition, visit: suspend (String, String, suspend (String) -> Unit) -> Unit
+    ) {
+        for (row in charValueDao.getValuesByFieldDef(field.id)) {
+            visit("character/${row.id}", row.value) { charValueDao.update(row.copy(value = it)) }
+        }
+        for (row in novelValueDao.getValuesByFieldDef(field.id)) {
+            visit("novel/${row.id}", row.value) { novelValueDao.update(row.copy(value = it)) }
+        }
+        for (row in eventValueDao.getValuesByFieldDef(field.id)) {
+            visit("event/${row.id}", row.value) { eventValueDao.update(row.copy(value = it)) }
+        }
+        for (row in scanStateChanges(field).changes) {
+            visit("history/${row.id}", row.newValue) { stateChangeDao.update(row.copy(newValue = it)) }
+        }
+    }
+
+    data class ColorPackImpact(val tokenCount: Int, val characterCount: Int, private val signature: List<String>)
+
+    suspend fun colorPackImpact(
+        dictionary: com.novelcharacter.app.util.color.ColorDictionary,
+        removedId: String
+    ): ColorPackImpact = db.withTransaction {
+        scanColorPackImpact(dictionary, removedId, apply = false)
+    }
+
+    /** Recheck the exact rows shown for confirmation before replacing any color name. */
+    suspend fun preserveColorNamesBeforePackRemoval(
+        dictionary: com.novelcharacter.app.util.color.ColorDictionary,
+        removedId: String,
+        expected: ColorPackImpact
+    ): Boolean = db.withTransaction {
+        if (scanColorPackImpact(dictionary, removedId, apply = false) != expected) return@withTransaction false
+        scanColorPackImpact(dictionary, removedId, apply = true)
+        true
+    }
+
+    private suspend fun scanColorPackImpact(
+        dictionary: com.novelcharacter.app.util.color.ColorDictionary, removedId: String, apply: Boolean
+    ): ColorPackImpact {
+        var total = 0
+        val characterIds = HashSet<Long>()
+        val signature = ArrayList<String>()
+        val replacementsByField = linkedMapOf<Long, MutableSet<String>>()
+        val survivingIds = dictionary.packs.asSequence().map { it.id }.filter { it != removedId }.toSet()
+        for (field in fieldDao.getAllFieldsAllTypes().filter { it.fieldType == com.novelcharacter.app.data.model.FieldType.COLOR }) {
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+            val ownNames = com.novelcharacter.app.util.color.ColorNames.owned(entryDao.getByField(field.id))
+            val known = HashMap<String, Int?>()
+            fun lookup(raw: String, exclude: Boolean): com.novelcharacter.app.util.color.ColorValue =
+                com.novelcharacter.app.util.color.ColorValue.parse(raw) { text ->
+                    val mine = ownNames[com.novelcharacter.app.util.color.ColorNames.key(text)]
+                    mine ?: dictionary.named(text, if (exclude) survivingIds else null)?.entry?.rgb
+                }
+            fun replacement(raw: String): Int? {
+                if (known.containsKey(raw)) return known[raw]
+                val before = lookup(raw, false) as? com.novelcharacter.app.util.color.ColorValue.Approximate
+                val after = lookup(raw, true) as? com.novelcharacter.app.util.color.ColorValue.Approximate
+                val replace = before?.rgb?.takeIf { it != after?.rgb || before.family != after?.family }
+                known[raw] = replace
+                return replace
+            }
+            fun rewrite(raw: String, key: String, characterId: Long? = null, history: Boolean = false): String? {
+                val parts = com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)
+                val mapped = parts.map { part ->
+                    val rgb = replacement(part.raw) ?: return@map part
+                    total++
+                    characterId?.let(characterIds::add)
+                    val code = com.novelcharacter.app.util.color.ColorValue.format(rgb)
+                    if (apply && !history) replacementsByField.getOrPut(field.id) { linkedSetOf() }.add(code)
+                    part.copy(raw = code)
+                }
+                if (parts == mapped) return null
+                val next = com.novelcharacter.app.util.color.ColorValue.joinList(mapped, mode)
+                signature.add(field.id.toString() + " " + key + " " + raw.length + " " + raw + next)
+                return next
+            }
+            for (row in charValueDao.getValuesByFieldDef(field.id)) {
+                val next = rewrite(row.value, "character " + row.id, row.characterId)
+                if (apply && next != null) charValueDao.update(row.copy(value = next))
+            }
+            for (row in novelValueDao.getValuesByFieldDef(field.id)) {
+                val next = rewrite(row.value, "novel " + row.id)
+                if (apply && next != null) novelValueDao.update(row.copy(value = next))
+            }
+            for (row in eventValueDao.getValuesByFieldDef(field.id)) {
+                val next = rewrite(row.value, "event " + row.id)
+                if (apply && next != null) eventValueDao.update(row.copy(value = next))
+            }
+            for (row in scanStateChanges(field).changes) {
+                val next = rewrite(row.newValue, "history " + row.id, row.characterId, history = true)
+                if (apply && next != null) stateChangeDao.update(row.copy(newValue = next))
+            }
+        }
+        if (replacementsByField.isNotEmpty()) {
+            insertNewTokens(replacementsByField)
+            recountUsageForFieldsOrThrow(replacementsByField.keys)
+        }
+        return ColorPackImpact(total, characterIds.size, signature.sorted())
+    }
+
+    /** Save names for colors that actually reached storage in this form transaction. */
+    internal suspend fun saveColorNames(characterId: Long, edits: Map<Long, Map<String, String>>) {
+        for ((fieldId, labels) in edits) {
+            val field = fieldDao.getFieldById(fieldId) ?: continue
+            if (field.fieldType != com.novelcharacter.app.data.model.FieldType.COLOR) continue
+            val value = charValueDao.getValue(characterId, fieldId)?.value ?: continue
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+            val entries = entryDao.getByField(fieldId).toMutableList()
+            for (token in com.novelcharacter.app.util.color.ColorValue.parseList(value, mode).map { it.raw.trim() }.distinct()) {
+                val rgb = com.novelcharacter.app.util.color.ColorValue.exactRgb(token) ?: continue
+                val label = labels[com.novelcharacter.app.util.color.ColorValue.format(rgb)] ?: continue
+                // A historical alias can be a different exact color. Names belong to the RGB value.
+                val existing = entries.firstOrNull { it.value == token }
+                    ?: entries.firstOrNull { com.novelcharacter.app.util.color.ColorValue.exactRgb(it.value) == rgb }
+                if (existing == null) {
+                    if (label.isBlank()) continue
+                    val entry = FieldValueEntry(
+                        fieldDefinitionId = fieldId, value = token, displayLabel = label,
+                        source = FieldValueEntry.SOURCE_MANUAL
+                    )
+                    entries.add(entry.copy(id = entryDao.insert(entry)))
+                } else if (existing.displayLabel != label) {
+                    val updated = existing.copy(displayLabel = label, updatedAt = System.currentTimeMillis())
+                    entryDao.update(updated)
+                    entries[entries.indexOf(existing)] = updated
+                }
+            }
+        }
+    }
+
     sealed class AddResult {
         data class Added(val entry: FieldValueEntry) : AddResult()
         /** 이미 canonical 또는 별칭으로 존재 */
@@ -829,74 +1052,81 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         var whitespaceOnly = 0
         val affected = mutableListOf<Long>()
 
-        fun mapTokens(rawTokens: List<String>): List<String>? {
-            if (rawTokens.none { it in matchTokens }) return null
-            return rawTokens.mapNotNull { t -> if (t in matchTokens) replacement else t }.distinct()
+        val colorMode = if (fd.fieldType == com.novelcharacter.app.data.model.FieldType.COLOR) {
+            com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
+        } else null
+
+        fun rewrite(raw: String): Pair<String, Boolean>? {
+            if (colorMode != null) {
+                val tokens = com.novelcharacter.app.util.color.ColorValue.parseList(raw, colorMode)
+                if (tokens.none { it.raw.trim() in matchTokens }) return null
+                val updated = tokens.mapNotNull { token ->
+                    if (token.raw.trim() in matchTokens) replacement?.let { token.copy(raw = it) } else token
+                }
+                return com.novelcharacter.app.util.color.ColorValue.joinList(updated, colorMode) to
+                    (com.novelcharacter.app.util.color.ColorValue.joinList(tokens, colorMode) != raw)
+            }
+            val tokens = FieldValueTokenizer.tokenize(fd, raw)
+            if (tokens.none { it in matchTokens }) return null
+            val updated = tokens.mapNotNull { if (it in matchTokens) replacement else it }.distinct()
+            return FieldValueTokenizer.join(updated) to (FieldValueTokenizer.join(tokens) != raw)
         }
 
         for (row in charValueDao.getValuesByFieldDef(fd.id)) {
-            val tokens = FieldValueTokenizer.tokenize(fd, row.value)
-            val mapped = mapTokens(tokens) ?: continue
+            val (joined, reformatted) = rewrite(row.value) ?: continue
             affected.add(row.characterId)
-            if (mapped.isEmpty()) {
+            if (joined.isEmpty()) {
                 charValueDao.deleteValue(row.characterId, row.fieldDefinitionId)
                 charRows++
             } else {
-                val joined = FieldValueTokenizer.join(mapped)
                 if (joined != row.value) {
                     charValueDao.update(row.copy(value = joined))
                     charRows++
-                    if (FieldValueTokenizer.join(tokens) != row.value) whitespaceOnly++
+                    if (reformatted) whitespaceOnly++
                 }
             }
         }
         for (row in eventValueDao.getValuesByFieldDef(fd.id)) {
-            val tokens = FieldValueTokenizer.tokenize(fd, row.value)
-            val mapped = mapTokens(tokens) ?: continue
-            if (mapped.isEmpty()) {
+            val (joined, reformatted) = rewrite(row.value) ?: continue
+            if (joined.isEmpty()) {
                 eventValueDao.delete(row)
                 eventRows++
             } else {
-                val joined = FieldValueTokenizer.join(mapped)
                 if (joined != row.value) {
                     eventValueDao.update(row.copy(value = joined))
                     eventRows++
-                    if (FieldValueTokenizer.join(tokens) != row.value) whitespaceOnly++
+                    if (reformatted) whitespaceOnly++
                 }
             }
         }
         // 작품 필드값도 같은 규칙으로 고쳐 쓴다(확-3) — 빠뜨리면 이름을 바꾼 값이 작품에만
         // 옛 이름으로 남고, '데이터도 함께 삭제'가 작품 값을 남긴 채 지웠다고 말한다.
         for (row in novelValueDao.getValuesByFieldDef(fd.id)) {
-            val tokens = FieldValueTokenizer.tokenize(fd, row.value)
-            val mapped = mapTokens(tokens) ?: continue
-            if (mapped.isEmpty()) {
+            val (joined, reformatted) = rewrite(row.value) ?: continue
+            if (joined.isEmpty()) {
                 novelValueDao.delete(row)
                 novelRows++
             } else {
-                val joined = FieldValueTokenizer.join(mapped)
                 if (joined != row.value) {
                     novelValueDao.update(row.copy(value = joined))
                     novelRows++
-                    if (FieldValueTokenizer.join(tokens) != row.value) whitespaceOnly++
+                    if (reformatted) whitespaceOnly++
                 }
             }
         }
         // 상태변화 이력 — 연도 슬라이더·성장 그래프가 읽는 시간축 데이터 (A2: 무통보 이력 파손 방지)
         val stateScan = scanStateChanges(fd)
         for (change in stateScan.changes) {
-            val tokens = FieldValueTokenizer.tokenize(fd, change.newValue)
-            val mapped = mapTokens(tokens) ?: continue
+            val (joined, reformatted) = rewrite(change.newValue) ?: continue
             affected.add(change.characterId)
-            if (mapped.isEmpty()) {
+            if (joined.isEmpty()) {
                 stateChangeDao.delete(change)
                 stateRows++
             } else {
-                val joined = FieldValueTokenizer.join(mapped)
                 if (joined != change.newValue) {
                     stateChangeDao.update(change.copy(newValue = joined))
                     stateRows++
-                    if (FieldValueTokenizer.join(tokens) != change.newValue) whitespaceOnly++
+                    if (reformatted) whitespaceOnly++
                 }
             }
         }

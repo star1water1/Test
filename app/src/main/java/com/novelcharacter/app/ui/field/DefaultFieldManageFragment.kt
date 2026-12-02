@@ -140,8 +140,12 @@ class DefaultFieldManageFragment : Fragment() {
                     groupName = edited.groupName, isRequired = edited.isRequired,
                     entityType = edited.entityType
                 )
-                viewModel.saveTemplate(next)
-                showPropagateDialog(next, previous = template)
+                val colorEdits = bundle.getString(FieldEditDialog.RESULT_TEMPLATE_COLOR_SLOTS)?.let {
+                    Gson().fromJson(it, com.novelcharacter.app.util.color.ColorSlotEdits::class.java)
+                }
+                viewModel.saveTemplate(next, colorEdits) { saved ->
+                    if (_binding != null && isAdded) showPropagateDialog(saved, previous = template)
+                }
             }
         }
     }
@@ -280,6 +284,13 @@ class DefaultFieldManageFragment : Fragment() {
                 }
                 container.addView(box)
                 boxes[item.universeId] = box
+                if (plan.hasColorSlotChanges) container.addView(TextView(requireContext()).apply {
+                    val slots = item.colorSlots
+                    text = if (slots == null) getString(R.string.default_field_color_slots_differ)
+                        else getString(R.string.color_slot_change_count, slots.renamed, slots.detached)
+                    setTextAppearance(R.style.TextAppearance_App_Caption)
+                    setPadding(dp(32), 0, 0, dp(4))
+                })
                 // 타입이 바뀌면 **값이 몇 개나 새 타입과 맞지 않게 되는지** 그 세계관 줄에 붙인다.
                 // 세는 규칙은 단일 필드 편집과 같은 FieldTypeCompatibility이지만 **처분은 다르다** —
                 // 전파는 정의만 덮고 값 행은 손대지 않는다(B-137 사용자 확정). 그래서 문구도

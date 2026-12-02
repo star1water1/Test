@@ -94,7 +94,7 @@ data class FieldStatsConfig(
             fun forFieldType(fieldType: FieldType?): List<StatsType> = when (fieldType) {
                 FieldType.NUMBER, FieldType.CALCULATED, FieldType.BODY_SIZE ->
                     listOf(DISTRIBUTION, NUMERIC, RANKING)
-                FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.GRADE ->
+                FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.GRADE, FieldType.COLOR ->
                     listOf(DISTRIBUTION, RANKING)
                 null -> listOf(DISTRIBUTION, RANKING)
             }

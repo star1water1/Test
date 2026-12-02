@@ -1,5 +1,8 @@
 package com.novelcharacter.app.ai
 
+import com.novelcharacter.app.data.model.ColorFieldConfig
+import com.novelcharacter.app.util.color.ColorValue
+
 import com.novelcharacter.app.data.model.FieldAiPolicy
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldDescription
@@ -126,6 +129,7 @@ class CharacterFieldAiSuggester(
         val libraryEligible: Boolean = false,
         /** 콤마 복수 토큰 필드인가 — 용례·별칭 접기·허용 검증을 토큰 단위로 수행 */
         val multiToken: Boolean = false,
+        val colorMode: ColorFieldConfig.Mode = ColorFieldConfig.Mode.SINGLE,
         /** `inputMode=restricted` — 저장 시 검증과 같은 규칙을 추천에도 적용 */
         val restrictedToLibrary: Boolean = false,
         /** 프롬프트에 실을 기존 사용값 예시 (canonical, 중복 없음) — [withLibraryUsage]가 채운다 */
@@ -817,6 +821,7 @@ class CharacterFieldAiSuggester(
                 structured.enabled && structured.parts.isNotEmpty()
             val formatHint: String? = when {
                 isBirth -> "MM-DD (월-일, 예: 03-15)"
+                type == FieldType.COLOR -> "색 코드(#RRGGBB) 또는 계열 이름"
                 type == FieldType.MULTI_TEXT -> "콤마로 구분한 복수 값 (예: 값1, 값2)"
                 structuredActive ->
                     structured.parts.joinToString(structured.separator) { it.label } +
@@ -842,6 +847,7 @@ class CharacterFieldAiSuggester(
                 fieldId = field.id,
                 libraryEligible = libraryEligible,
                 multiToken = FieldValueTokenizer.isMultiToken(field),
+                colorMode = ColorFieldConfig.fromConfig(field.config).mode,
                 restrictedToLibrary = libraryEligible && libraryConfig.isRestricted
             )
         }
@@ -1009,6 +1015,11 @@ class CharacterFieldAiSuggester(
          */
         fun foldToLibrary(raw: String, spec: FieldSpec): String {
             if (spec.canonicalByVariant.isEmpty()) return raw
+            if (spec.type == FieldType.COLOR) {
+                val tokens = ColorValue.parseList(raw, spec.colorMode)
+                val mapped = tokens.map { it.copy(raw = spec.canonicalByVariant[it.raw.trim()] ?: it.raw) }
+                return if (tokens == mapped) raw else ColorValue.joinList(mapped, spec.colorMode)
+            }
             if (!spec.multiToken) return spec.canonicalByVariant[raw.trim()] ?: raw
             // **붙이는 쪽과 같은 규칙이어야 한다** — 아래 join이 구분자를 품은 토큰을 감싸므로,
             // 여기서 옛 규칙으로 쪼개면 감싼 값을 되쪼개 따옴표째 망가뜨린다(B-178).
@@ -1028,7 +1039,8 @@ class CharacterFieldAiSuggester(
         fun isAllowedByLibrary(value: String, spec: FieldSpec): Boolean {
             if (!spec.restrictedToLibrary || spec.canonicalByVariant.isEmpty()) return true
             val tokens = if (spec.multiToken) {
-                FieldValueTokenizer.splitMulti(value)
+                if (spec.type == FieldType.COLOR) ColorValue.parseList(value, spec.colorMode).map { it.raw }
+                else FieldValueTokenizer.splitMulti(value)
             } else {
                 listOf(value.trim())
             }
@@ -1437,6 +1449,14 @@ class CharacterFieldAiSuggester(
                 spec.type == FieldType.SELECT || spec.type == FieldType.GRADE ->
                     matchOption(folded, spec.options)
                 spec.type == FieldType.NUMBER -> normalizeNumber(folded)
+                spec.type == FieldType.COLOR -> {
+                    val tokens = ColorValue.parseList(folded, spec.colorMode)
+                    val parsed = tokens.map { ColorValue.parse(it.raw) }
+                    if (tokens.isEmpty() || parsed.any { it is ColorValue.Unreadable }) null
+                    else ColorValue.joinList(tokens.zip(parsed) { token, color ->
+                        if (color is ColorValue.Exact) token.copy(raw = ColorValue.format(color.rgb)) else token
+                    }, spec.colorMode)
+                }
                 spec.structuredPartCount != null -> normalizeStructured(folded, spec)
                 else -> folded
             } ?: return Normalized.Rejected(MissingCause.INVALID)
@@ -1515,6 +1535,7 @@ class CharacterFieldAiSuggester(
             FieldType.GRADE -> "등급"
             FieldType.CALCULATED -> "자동 계산"
             FieldType.BODY_SIZE -> "신체 사이즈"
+            FieldType.COLOR -> "색상"
         }
 
         private fun formatNumber(value: Double): String =

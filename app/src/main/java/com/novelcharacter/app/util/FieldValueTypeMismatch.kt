@@ -1,7 +1,9 @@
 package com.novelcharacter.app.util
 
+import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.util.color.ColorValue
 
 /**
  * **저장된 값이 지금 제 필드의 타입으로 읽히는가** — 타입 불일치 판정의 단일 소스 (B-156).
@@ -55,7 +57,10 @@ object FieldValueTypeMismatch {
         UNKNOWN_GRADE,
 
         /** 체형 필드인데 어느 파트에서도 수치를 하나도 읽을 수 없다. */
-        NOT_MEASUREMENTS
+        NOT_MEASUREMENTS,
+
+        NOT_A_COLOR,
+        UNQUOTED_COLOR_RGB
     }
 
     /**
@@ -63,7 +68,7 @@ object FieldValueTypeMismatch {
      *
      * 빈 값은 언제나 `null`이다(위 KDoc).
      */
-    fun reasonFor(fieldDef: FieldDefinition, value: String): Reason? {
+    fun reasonFor(fieldDef: FieldDefinition, value: String, namedColor: (String) -> Int? = { null }): Reason? {
         if (value.isBlank()) return null
         return when (fieldDef.fieldType) {
             // 같은 질문이라 위임한다 — 두 벌로 적으면 전파가 센 것을 건강도가 못 찾는다.
@@ -86,6 +91,15 @@ object FieldValueTypeMismatch {
             // 글자·선택·복수 텍스트는 어떤 값이든 그 타입의 값이다 — 안 맞을 수가 없다.
             // CALCULATED는 저장 행이 아니라 파생이라 잴 값이 없고, 모르는 타입은 잣대가 없다
             // (있지도 않은 잣대로 "안 맞는다"고 하면 건강도가 거짓을 말한다 — B-55).
+            FieldType.COLOR -> {
+                val mode = ColorFieldConfig.fromConfig(fieldDef.config).mode
+                val tokens = ColorValue.parseList(value, mode)
+                when {
+                    ColorValue.hasUnquotedRgb(value, mode) -> Reason.UNQUOTED_COLOR_RGB
+                    tokens.isEmpty() || tokens.any { ColorValue.parse(it.raw, namedColor) is ColorValue.Unreadable } -> Reason.NOT_A_COLOR
+                    else -> null
+                }
+            }
             FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT,
             FieldType.CALCULATED, null -> null
         }

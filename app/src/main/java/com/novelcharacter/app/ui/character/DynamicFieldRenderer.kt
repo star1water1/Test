@@ -1,5 +1,14 @@
 package com.novelcharacter.app.ui.character
 
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import com.novelcharacter.app.data.model.ColorFieldConfig
+import com.novelcharacter.app.util.color.ColorNames
+import com.novelcharacter.app.util.color.ColorValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Typeface
@@ -105,6 +114,159 @@ class DynamicFieldRenderer(
         com.novelcharacter.app.data.model.StructuredInputConfig.readDisplay(field, value)
             ?: displayToken(field, value)
 
+    private fun addColorField(
+        content: LinearLayout, context: Context, density: Float, field: FieldDefinition, raw: String
+    ) {
+        val config = ColorFieldConfig.fromConfig(field.config)
+        val mode = config.mode
+        val namedSlots = mode == ColorFieldConfig.Mode.SLOTS
+        val tokens = if (namedSlots) {
+            com.novelcharacter.app.util.color.ColorPickerState(raw, config).targets
+                .filter { it.slot != null || it.originalIndex != null }
+                .map { ColorValue.Token(it.slot ?: context.getString(R.string.color_detail_unassigned), it.original) }
+        } else ColorValue.parseList(raw, mode)
+        val label = TextView(context).apply {
+            text = if (tokens.isEmpty()) field.name + ": -" else field.name
+            textSize = 14f
+        }
+        addFieldView(content, context, density, field, label)
+        if (tokens.isEmpty()) return
+
+        val app = context.applicationContext as? com.novelcharacter.app.NovelCharacterApp
+        val chips = if (mode == ColorFieldConfig.Mode.LIST) ChipGroup(context).also(content::addView) else null
+        val titlePaint = android.text.TextPaint().apply { textSize = 14f * context.resources.displayMetrics.scaledDensity }
+        val slotWidth = tokens.maxOf { titlePaint.measureText(it.slot.orEmpty()) }
+            .toInt().plus((12 * density).toInt()).coerceAtMost((108 * density).toInt())
+        val rows = tokens.map { token ->
+            val row = when {
+                chips != null -> Chip(context).also(chips::addView)
+                namedSlots -> {
+                    val aligned = LinearLayout(context).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(TextView(context).apply {
+                            text = token.slot
+                            textSize = 14f
+                            setPaddingRelative(0, 0, (6 * density).toInt(), 0)
+                        }, LinearLayout.LayoutParams(slotWidth, -2))
+                    }
+                    content.addView(aligned)
+                    TextView(context).also { aligned.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+                }
+                else -> TextView(context).also(content::addView)
+            }
+            row.apply {
+                textSize = 14f
+                minHeight = (48 * density).toInt()
+                gravity = Gravity.CENTER_VERTICAL
+                if (this is Chip) setEnsureMinTouchTargetSize(true)
+                compoundDrawablePadding = (6 * density).toInt()
+                setPaddingRelative((8 * density).toInt(), 0, 0, (4 * density).toInt())
+            } to token
+        }
+        fun bind(
+            dictionary: com.novelcharacter.app.util.color.ColorDictionary?,
+            entries: List<com.novelcharacter.app.data.model.FieldValueEntry>
+        ) {
+            val resolveName = ColorNames.resolver(entries, dictionary)
+            val labels = buildMap {
+                for (entry in entries) {
+                    val rgb = ColorValue.exactRgb(entry.value) ?: continue
+                    if (entry.displayLabel.isNotBlank()) putIfAbsent(rgb, entry.displayLabel)
+                }
+            }
+            for ((row, token) in rows) {
+                val value = ColorValue.parse(token.raw, resolveName)
+                val drawable = ColorSwatchDrawable.selectionIcon(context, value).takeIf { token.raw.isNotBlank() }?.apply {
+                    val size = (16 * density).toInt()
+                    setBounds(0, 0, size, size)
+                }
+                if (row is com.google.android.material.chip.Chip) row.chipIcon = drawable
+                else row.setCompoundDrawablesRelative(drawable, null, null, null)
+                val shown = when (value) {
+                    is ColorValue.Exact -> {
+                        val code = ColorValue.format(value.rgb)
+                        val name = labels[value.rgb]
+                        val nearest = if (name == null) dictionary?.nearest(value.rgb) else null
+                        val prefix = name ?: nearest?.entry?.let { if (it.rgb == value.rgb) it.name else "≈ " + it.name }
+                        row.setOnClickListener { showColorDetail(context, field.name, prefix ?: code, value, dictionary) }
+                        row.setOnLongClickListener {
+                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(field.name, code))
+                            clipboard != null
+                        }
+                        if (prefix.isNullOrBlank()) code else if (row is com.google.android.material.chip.Chip) prefix else prefix + " · " + code
+                    }
+                    is ColorValue.Approximate -> {
+                        row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, dictionary) }
+                        token.raw + " · " + context.getString(R.string.color_approximate)
+                    }
+                    is ColorValue.Unreadable -> {
+                        if (token.raw.isNotBlank()) row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, null) }
+                        token.raw.ifBlank { context.getString(R.string.color_current_empty) }
+                    }
+                }
+                row.text = shown
+            }
+        }
+        bind(null, emptyList())
+        containerGetter().findViewTreeLifecycleOwner()?.lifecycleScope?.launch {
+            val (dictionary, entries) = withContext(Dispatchers.IO) {
+                runCatching { app?.colorPackRepository?.dictionary }.getOrNull() to
+                    app?.fieldValueLibraryRepository?.entriesForField(field.id).orEmpty()
+            }
+            bind(dictionary, entries)
+        }
+    }
+
+    private fun showColorDetail(
+        context: Context, field: String, name: String, value: ColorValue,
+        dictionary: com.novelcharacter.app.util.color.ColorDictionary?
+    ) {
+        val rgb = when (value) {
+            is ColorValue.Exact -> value.rgb
+            is ColorValue.Approximate -> value.rgb
+            is ColorValue.Unreadable -> null
+        }
+        val code = rgb?.let(ColorValue::format)
+        val scale = context.resources.displayMetrics.density
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * scale).toInt()
+            setPadding(pad, pad, pad, pad)
+            if (value is ColorValue.Unreadable) {
+                addView(TextView(context).apply { setText(R.string.color_input_unreadable_help) })
+                return@apply
+            }
+            addView(View(context).apply { background = ColorSwatchDrawable.of(context, value) },
+                LinearLayout.LayoutParams(-1, (92 * scale).toInt()))
+            if (value is ColorValue.Approximate) addView(TextView(context).apply {
+                text = context.getString(R.string.color_detail_approximate, value.family.label)
+            })
+            requireNotNull(rgb)
+            addView(TextView(context).apply {
+                text = context.getString(R.string.color_detail_rgb, code, rgb shr 16 and 255, rgb shr 8 and 255, rgb and 255)
+                setTextIsSelectable(true)
+            })
+            for (near in dictionary?.nearby(rgb, count = 3).orEmpty()) {
+                addView(TextView(context).apply {
+                    text = near.entry.name + " · " + ColorValue.format(near.entry.rgb) + " · " + near.pack.name
+                })
+            }
+        }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(name)
+            .setView(com.novelcharacter.app.util.cappedScrollView(context).apply { addView(panel) })
+            .setNegativeButton(R.string.close, null)
+        if (code != null) {
+            val action = if (value is ColorValue.Approximate) R.string.color_copy_proxy_code else R.string.color_copy_code
+            dialog.setPositiveButton(action) { _, _ ->
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText(field, code))
+            }
+        }
+        dialog.show()
+    }
+
     /**
      * 필드 한 줄을 카드에 넣는다 — 설명이 있고 설정이 켜져 있으면 ⓘ를 나란히 붙인다(B-44).
      *
@@ -195,10 +357,19 @@ class DynamicFieldRenderer(
             }
 
             val titleView = createGroupTitle(context, density, groupName)
-            cardContent.addView(titleView)
+            val colors = groupFields.filter { it.fieldType == FieldType.COLOR }
+            if (colors.size >= 2) {
+                cardContent.addView(ColorPaletteHeader(context, groupName, colors).apply {
+                    bind { valueMap[it.id]?.value.orEmpty() }
+                })
+            } else cardContent.addView(titleView)
 
             for (field in groupFields) {
                 val fieldValue = valueMap[field.id]?.value ?: ""
+                if (field.fieldType == FieldType.COLOR) {
+                    addColorField(cardContent, context, density, field, fieldValue)
+                    continue
+                }
                 val isCalculated = field.fieldType == FieldType.CALCULATED
                 val format = DisplayFormat.fromConfig(field.config)
 
@@ -445,10 +616,19 @@ class DynamicFieldRenderer(
             }
 
             val titleView = createGroupTitle(context, density, groupName)
-            cardContent.addView(titleView)
+            val colors = groupFields.filter { it.fieldType == FieldType.COLOR }
+            if (colors.size >= 2) {
+                cardContent.addView(ColorPaletteHeader(context, groupName, colors).apply {
+                    bind { resolvedState[it.key].orEmpty() }
+                })
+            } else cardContent.addView(titleView)
 
             for (field in groupFields) {
                 val resolvedValue = resolvedState[field.key] ?: ""
+                if (field.fieldType == FieldType.COLOR) {
+                    addColorField(cardContent, context, density, field, resolvedValue)
+                    continue
+                }
                 val displayValue = if (resolvedValue.isEmpty()) "-" else readValue(field, resolvedValue.trim())
 
                 val rowView = TextView(context).apply {

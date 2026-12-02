@@ -340,6 +340,7 @@ class CharacterListFragment : Fragment() {
     }
 
     private var searchJob: kotlinx.coroutines.Job? = null
+    private var colorDotsJob: kotlinx.coroutines.Job? = null
 
     private fun setupSearch() {
         binding.searchEdit.addTextChangedListener(object : TextWatcher {
@@ -636,6 +637,11 @@ class CharacterListFragment : Fragment() {
             // 인덱스는 bind에서 없을 때만 배정·저장되며, 표시는 `idx % paths.size`로 항상 안전하다.
             // 재추첨은 화면 진입 1회(위)만 — 여기서 다시 부르면 P2-1 회귀다.
             adapter.submitList(characters)
+            colorDotsJob?.cancel()
+            colorDotsJob = viewLifecycleOwner.lifecycleScope.launch {
+                val dots = viewModel.colorCardDots(characters)
+                if (_binding != null) adapter.setColorDots(dots)
+            }
             lastListEmpty = characters.isEmpty()
             updateEmptyState()
             // 대결 점수표는 정렬이 실제로 돌 때 만들어진다 — 결과가 나온 뒤에야 셀 것이 생긴다(B-117).
@@ -849,7 +855,7 @@ class CharacterListFragment : Fragment() {
         }
         for (f in viewModel.fieldFilters.value ?: emptyList()) {
             binding.filterChipGroup.addView(Chip(ctx).apply {
-                text = getString(R.string.filter_chip_field_format, f.fieldName, f.values.joinToString(", "))
+                text = getString(R.string.filter_chip_field_format, f.fieldName, colorFilterCaption(ctx, f))
                 isCloseIconVisible = true
                 setOnCloseIconClickListener { viewModel.removeFieldFilter(f) }
             })
@@ -968,6 +974,7 @@ class CharacterListFragment : Fragment() {
             batchViewModel.deselectAll()
         }
         searchJob?.cancel()
+        colorDotsJob?.cancel()
         itemTouchHelper?.attachToRecyclerView(null)
         itemTouchHelper = null
         binding.characterRecyclerView.adapter = null

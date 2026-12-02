@@ -29,7 +29,8 @@ enum class FieldType(val label: String) {
     MULTI_TEXT("복수 텍스트"),
     GRADE("등급"),
     CALCULATED("자동 계산"),
-    BODY_SIZE("신체 사이즈");
+    BODY_SIZE("신체 사이즈"),
+    COLOR("색상");
 
     companion object {
         /**

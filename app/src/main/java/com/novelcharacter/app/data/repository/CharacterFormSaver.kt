@@ -23,7 +23,8 @@ class CharacterFormSaver(
         coveredIds: Set<Long>,
         updating: Boolean,
         crossUniverseId: Long?,
-        leavingUniverse: Boolean
+        leavingUniverse: Boolean,
+        colorNames: Map<Long, Map<String, String>> = emptyMap()
     ): Saved {
         val saved = db.withTransaction {
             // This synchronizer belongs to this transaction. A shared synchronizer can hold its
@@ -60,6 +61,9 @@ class CharacterFormSaver(
             val universeId = character.novelId?.let { novels.getNovelById(it)?.universeId }
             semantic.syncFieldToStateChange(id, universeId, syncedValues, clearable)
             characters.replaceAllTagsForCharacter(id, tags.map { CharacterTag(characterId = id, tag = it) })
+            if (colorNames.isNotEmpty()) {
+                FieldValueLibraryRepository(db).saveColorNames(id, colorNames.filterKeys { it in coveredIds })
+            }
             Saved(id, preserved, keptGlobal)
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

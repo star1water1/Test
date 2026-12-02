@@ -21,7 +21,9 @@ import kotlinx.coroutines.withContext
 class StatsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as NovelCharacterApp
-    private val provider = StatsDataProvider()
+    private val provider = StatsDataProvider {
+        runCatching { app.colorPackRepository.dictionary }.getOrNull()
+    }
 
     @Volatile private var cachedSnapshot: StatsSnapshot? = null
     private val snapshotMutex = Mutex()

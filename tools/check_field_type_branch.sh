@@ -40,7 +40,7 @@ REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$REPO"
 
 SRC="app/src/main/java"
-TYPES='TEXT|NUMBER|SELECT|MULTI_TEXT|GRADE|CALCULATED|BODY_SIZE'
+TYPES='TEXT|NUMBER|SELECT|MULTI_TEXT|GRADE|CALCULATED|BODY_SIZE|COLOR'
 
 echo "── 필드 타입 분기 단일 소스 검사 (B-55 · R-52) ──"
 

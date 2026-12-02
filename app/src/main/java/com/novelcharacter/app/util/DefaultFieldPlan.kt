@@ -50,7 +50,11 @@ object DefaultFieldPlan {
      * 2. **연결 표식을 적는다**([DefaultFieldRef]). 이것이 심긴 필드가 원본을 가리키는 유일한 끈이다.
      */
     fun linkedConfig(template: DefaultFieldTemplate): String =
-        DefaultFieldRef.write(FieldConfigTransfer.demoteAcrossUniverse(template.config), template.code)
+        DefaultFieldRef.write(
+            FieldConfigTransfer.demoteAcrossUniverse(
+                com.novelcharacter.app.util.color.ColorSlotTemplateHistory.withoutHistory(template.config)
+            ), template.code
+        )
 
     /**
      * 템플릿을 한 세계관의 **보통 필드**로 구체화한다 — 이 함수가 "구체화형"의 실체다(설계 1-2).
@@ -258,7 +262,8 @@ object DefaultFieldPlan {
         val field: FieldDefinition,
         val divergence: Divergence,
         val changes: Set<PresetMerge.Change>,
-        val incompatibleValues: Int = 0
+        val incompatibleValues: Int = 0,
+        val colorSlots: com.novelcharacter.app.util.color.ColorSlotEdits.Preview? = null
     ) {
         val typeChanges: Boolean get() = PresetMerge.Change.TYPE in changes
     }
@@ -276,7 +281,7 @@ object DefaultFieldPlan {
      * 직전 템플릿을 알 수 없는 자리(관리 화면의 '전파' 단추)에서는 아무것도 켜지 않는다 —
      * 모르는 것을 안다고 하지 않는 쪽이 안전한 기본이다.
      */
-    data class PropagatePlan(val items: List<PropagateItem>) {
+    data class PropagatePlan(val items: List<PropagateItem>, val hasColorSlotChanges: Boolean = false) {
         val same: List<PropagateItem> get() = items.filter { it.divergence == Divergence.SAME }
         val outdated: List<PropagateItem> get() = items.filter { it.divergence == Divergence.OUTDATED }
         val diverged: List<PropagateItem> get() = items.filter { it.divergence == Divergence.DIVERGED }

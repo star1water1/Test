@@ -205,6 +205,16 @@ class StatsDataHealthDetailFragment : Fragment() {
                 )
             )
             row.addView(makeCaptionTextView(reasonText(item.reason)))
+            if (item.reason == FieldValueTypeMismatch.Reason.NOT_A_COLOR) {
+                row.addView(com.google.android.material.button.MaterialButton(row.context, null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    setText(R.string.color_import_pack)
+                    setOnClickListener {
+                        findNavController().navigateSafe(R.id.statsDataHealthDetailFragment, R.id.colorPackManageFragment,
+                            Bundle().apply { putBoolean("importNow", true) })
+                    }
+                })
+            }
             // 갈 곳이 없는 줄(모르는 종류·임자를 잃은 값)은 그대로 둔다 — 누를 수 있는 줄과
             // 없는 줄이 한 목록에 섞이므로 **보여서 알 수 있어야 한다**(원칙 04).
             val route = FieldValueFixRoute.of(
@@ -252,6 +262,8 @@ class StatsDataHealthDetailFragment : Fragment() {
             FieldValueTypeMismatch.Reason.NOT_A_NUMBER -> R.string.stats_type_mismatch_reason_number
             FieldValueTypeMismatch.Reason.UNKNOWN_GRADE -> R.string.stats_type_mismatch_reason_grade
             FieldValueTypeMismatch.Reason.NOT_MEASUREMENTS -> R.string.stats_type_mismatch_reason_body
+            FieldValueTypeMismatch.Reason.NOT_A_COLOR -> R.string.color_value_maybe_dictionary
+            FieldValueTypeMismatch.Reason.UNQUOTED_COLOR_RGB -> R.string.color_value_rgb_quote
         }
     )
 

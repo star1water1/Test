@@ -982,6 +982,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         createdNewCounts.clear()
         typeMismatchMessages.clear()
         typeMismatchCounts.clear()
+        colorNamesForWarning.clear()
         missingSheetNames.clear()
         truncatedDetails.clear()
         mergedCellMaps.clear()
@@ -13813,13 +13814,26 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
      * 완전성은 `tools/check_field_value_type_warning.sh`가 본다(R-43) — 새 쓰기 경로가
      * 이 함수를 부르지 않으면 **실패가 아니라 침묵**이라 기계가 세어야 한다.
      */
-    private fun warnTypeMismatch(
+    private val colorNamesForWarning = HashMap<Long, Map<String, Int>>()
+    private val colorDictionaryForWarning by lazy {
+        val application = appContext?.applicationContext as? com.novelcharacter.app.NovelCharacterApp
+        runCatching { application?.colorPackRepository?.dictionary }.getOrNull()
+    }
+
+    private suspend fun warnTypeMismatch(
         rowLabel: String,
         sheetLabel: String,
         field: FieldDefinition,
         value: String
     ) {
-        val reason = FieldValueTypeWarning.messageOf(field, value) ?: return
+        val names = if (field.fieldType == FieldType.COLOR) {
+            colorNamesForWarning[field.id] ?: com.novelcharacter.app.util.color.ColorNames
+                .owned(db.fieldValueEntryDao().getByField(field.id))
+                .also { colorNamesForWarning[field.id] = it }
+        } else emptyMap()
+        val reason = FieldValueTypeWarning.messageOf(field, value) { label ->
+            names[com.novelcharacter.app.util.color.ColorNames.key(label)] ?: colorDictionaryForWarning?.named(label)?.entry?.rgb
+        } ?: return
         val n = (typeMismatchCounts[sheetLabel] ?: 0) + 1
         typeMismatchCounts[sheetLabel] = n
         if (n <= ImportWarningFold.LIST_CAP) {

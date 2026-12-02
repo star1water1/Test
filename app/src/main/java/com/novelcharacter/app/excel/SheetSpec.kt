@@ -589,7 +589,7 @@ fun estimateWrapLines(text: String, columnWidthUnits: Int): Int {
  */
 fun customFieldColumnWidth(type: FieldType?, multiToken: Boolean): Int = when {
     multiToken -> 8000
-    type == FieldType.NUMBER || type == FieldType.GRADE -> 4000
+    type == FieldType.NUMBER || type == FieldType.GRADE || type == FieldType.COLOR -> 4000
     type == FieldType.SELECT || type == FieldType.CALCULATED || type == FieldType.BODY_SIZE -> 4500
     else -> 6000
 }
@@ -871,7 +871,7 @@ fun customFieldDropdownOptions(
             } else null
         // 나머지는 값 집합이 열려 있어 목록을 세울 수 없다.
         FieldType.TEXT, FieldType.MULTI_TEXT, FieldType.NUMBER,
-        FieldType.CALCULATED, FieldType.BODY_SIZE -> null
+        FieldType.CALCULATED, FieldType.BODY_SIZE, FieldType.COLOR -> null
         null -> null
     } ?: return null
     return withValuesInUse(defined, valuesInUse)

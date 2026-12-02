@@ -365,6 +365,21 @@ function fieldNode(f) {
     t.value = f.value || '';
     t.addEventListener('input', touch);
     w.appendChild(t);
+    if (f.colorMode) {
+      var color = el('input', { type:'color', 'aria-label':'색 고르기' });
+      function syncSwatch() {
+        var text = t.value.trim();
+        if (/^#[A-Fa-f0-9]{6}$/.test(text)) color.value = text;
+      }
+      syncSwatch();
+      t.addEventListener('input', syncSwatch);
+      color.addEventListener('change', function () {
+        var code = color.value.toUpperCase();
+        t.value = f.colorMode === 'single' || !t.value.trim() ? code : t.value + ', ' + code;
+        touch();
+      });
+      w.appendChild(color);
+    }
   }
   if (f.description) w.appendChild(el('p', { class:'desc' }, f.description));
   return w;

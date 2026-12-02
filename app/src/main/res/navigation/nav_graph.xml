@@ -328,6 +328,13 @@
         tools:layout="@layout/fragment_operation_history" />
 
     <fragment
+        android:id="@+id/colorPackManageFragment"
+        android:name="com.novelcharacter.app.ui.settings.ColorPackManageFragment"
+        android:label="@string/color_packs_manage">
+        <argument android:name="importNow" app:argType="boolean" android:defaultValue="false" />
+    </fragment>
+
+    <fragment
         android:id="@+id/aiSettingsFragment"
         android:name="com.novelcharacter.app.ui.settings.AiSettingsFragment"
         android:label="@string/ai_settings_title"

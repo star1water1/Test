@@ -186,6 +186,18 @@ class BatchFieldValueBottomSheet : BottomSheetDialogFragment() {
     private fun setupValueInput(field: FieldDefinition?) {
         if (field == null) return
         val count = batchViewModel.selectedCount
+        val canPickColor = !isClearMode && field.fieldType == FieldType.COLOR
+        binding.btnPickColor.visibility = if (canPickColor) View.VISIBLE else View.GONE
+        if (canPickColor) {
+            val picker = com.novelcharacter.app.ui.character.ColorPickerSheet
+            val key = picker.resultKey(field.id)
+            childFragmentManager.setFragmentResultListener(key, viewLifecycleOwner) { _, result ->
+                if (selectedField?.id == field.id) binding.valueInput.setText(result.getString(picker.RESULT_VALUE))
+            }
+            binding.btnPickColor.setOnClickListener {
+                picker.open(childFragmentManager, field, binding.valueInput.text?.toString().orEmpty(), allowName = false)
+            }
+        }
 
         if (isClearMode) {
             binding.valueInputLayout.visibility = View.GONE
@@ -227,7 +239,7 @@ class BatchFieldValueBottomSheet : BottomSheetDialogFragment() {
             // 자유 입력 + 라이브러리 제안. **CALCULATED는 여기 못 온다** — 목록을 채우는
             // 쪽이 이미 걸렀다(위 `allFields.filter { it.fieldType != FieldType.CALCULATED }`).
             // 모르는 타입도 이 경로가 맞다: 글자로 받아 그대로 저장하는 것이 가장 덜 잃는다(B-55).
-            FieldType.TEXT, FieldType.MULTI_TEXT, FieldType.BODY_SIZE,
+            FieldType.TEXT, FieldType.MULTI_TEXT, FieldType.BODY_SIZE, FieldType.COLOR,
             FieldType.CALCULATED, null -> {
                 binding.valueInputLayout.visibility = View.VISIBLE
                 binding.valueSpinner.visibility = View.GONE
@@ -263,7 +275,7 @@ class BatchFieldValueBottomSheet : BottomSheetDialogFragment() {
         // 갈리면 사용자가 고른 값 대신 빈 문자열이 일괄 저장된다(B-55).
         return when (field.fieldType) {
             FieldType.SELECT, FieldType.GRADE -> binding.valueSpinner.selectedItem?.toString() ?: ""
-            FieldType.TEXT, FieldType.NUMBER, FieldType.MULTI_TEXT, FieldType.BODY_SIZE,
+            FieldType.TEXT, FieldType.NUMBER, FieldType.MULTI_TEXT, FieldType.BODY_SIZE, FieldType.COLOR,
             FieldType.CALCULATED, null -> binding.valueInput.text?.toString()?.trim() ?: ""
         }
     }

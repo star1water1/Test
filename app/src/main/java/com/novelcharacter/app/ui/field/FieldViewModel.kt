@@ -136,12 +136,25 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** @param defaultField [insertField]와 같은 뜻 — null이면 전역 기본 필드 상태를 건드리지 않는다. */
-    fun updateField(field: FieldDefinition, defaultField: Boolean? = null) = viewModelScope.launch {
+    fun updateField(
+        field: FieldDefinition, defaultField: Boolean? = null,
+        colorSlots: com.novelcharacter.app.util.color.ColorSlotEdits.Preview? = null
+    ) = viewModelScope.launch {
         try {
             // 키 변경 자동 감지: 참조 수식·상태변화 이력이 무통보로 파손되지 않도록 함께 갱신한다
             val old = app.database.fieldDefinitionDao().getFieldById(field.id)
+            suspend fun <T> updateWithColorSlots(update: suspend () -> T): T {
+                if (colorSlots == null) return update()
+                return app.database.withTransaction {
+                    val current = app.database.fieldDefinitionDao().getFieldById(field.id)
+                    check(current != null && current == old &&
+                        app.fieldValueLibraryRepository.propagateColorSlotEdit(current, field, colorSlots)
+                    ) { app.getString(R.string.color_slot_stale) }
+                    update()
+                }
+            }
             if (old != null && old.key != field.key) {
-                val migration = migrateFieldKey(old, field)
+                val migration = updateWithColorSlots { migrateFieldKey(old, field) }
                 // 자동 교정이 일어났으면 상세로 노출 (조용한 파급 방지)
                 val detail = if (migration.changedSomething) app.getString(
                     R.string.result_field_key_migrated,
@@ -157,7 +170,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     app.getString(R.string.result_field_updated, field.name),
                     listOfNotNull(detail, unresolved, note).joinToString("\n").ifBlank { null }))
             } else {
-                universeRepository.updateField(field)
+                updateWithColorSlots { universeRepository.updateField(field) }
                 val note = syncDefaultField(field, defaultField)
                 reportResult(_result, OpResult.success(OpResult.CAT_FIELD,
                     app.getString(R.string.result_field_updated, field.name), note))

@@ -41,6 +41,7 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
 
     /** 전파 결과 — 실제로 덮은 세계관 수. **고른 수가 아니라 반영된 수다.** */
     data class PropagateResult(val changed: Int)
+    class StaleColorPropagation : IllegalStateException()
 
     val all: LiveData<List<DefaultFieldTemplate>> get() = templateDao.getAll()
 
@@ -232,7 +233,18 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
      * *내용*을 강제하는 것이 아니다. 세계관마다 고쳐 둔 것을 편집 한 번이 조용히 되돌리면
      * 그것은 자율성을 되가져가는 것이다.
      */
-    suspend fun updateTemplate(template: DefaultFieldTemplate) = templateDao.update(template)
+    suspend fun updateTemplate(
+        template: DefaultFieldTemplate,
+        colorEdits: com.novelcharacter.app.util.color.ColorSlotEdits? = null
+    ): DefaultFieldTemplate = db.withTransaction {
+        val previous = requireNotNull(templateDao.getByCode(template.code))
+        val history = com.novelcharacter.app.util.color.ColorSlotTemplateHistory
+        val config = if (com.novelcharacter.app.data.model.FieldType.fromName(previous.type) == com.novelcharacter.app.data.model.FieldType.COLOR &&
+            com.novelcharacter.app.data.model.FieldType.fromName(template.type) == com.novelcharacter.app.data.model.FieldType.COLOR
+        ) history.record(previous.config, template.config, colorEdits)
+        else history.withoutHistory(template.config)
+        template.copy(config = config).also { templateDao.update(it) }
+    }
 
     /**
      * 전파 미리보기 — 세계관별 상태와, 타입이 바뀔 때 **못 버티는 값의 수**를 함께 싣는다.
@@ -267,7 +279,22 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                 else emptyList()
             )
         }
-        return DefaultFieldPlan.planPropagate(template, previous, linked)
+        val plan = DefaultFieldPlan.planPropagate(template, previous, linked)
+        val history = com.novelcharacter.app.util.color.ColorSlotTemplateHistory
+        if (com.novelcharacter.app.data.model.FieldType.fromName(template.type) != com.novelcharacter.app.data.model.FieldType.COLOR ||
+            !history.hasChanges(template.config)) return plan
+        val after = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(template.config)
+        val named = com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS
+        if (after.mode != named) return plan
+        val library = FieldValueLibraryRepository(db)
+        return plan.copy(items = plan.items.map { item ->
+            val config = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(item.field.config)
+            if (item.divergence == DefaultFieldPlan.Divergence.SAME || item.typeChanges || config.mode != named) {
+                return@map item
+            }
+            val edits = history.pending(template.config, config.slots, after.slots) ?: return@map item
+            item.copy(colorSlots = library.previewColorSlotEdit(item.field, edits))
+        }, hasColorSlotChanges = true)
     }
 
     /**
@@ -280,7 +307,7 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
      * 스냅샷은 **세계관마다 하나**다. 휴지통 항목이 세계관 단위로 서고, 되돌리기가 그 단위로
      * 이뤄져야 *"두 세계관에 밀었는데 하나만 되돌리고 싶다"*가 가능해진다.
      *
-     * ## 이 트랜잭션이 값 표를 건드리지 않는 것은 설계다 (B-137, 사용자 확정 — 설계 1-11)
+     * ## 타입이 맞지 않는 값은 보존한다 (B-137, 사용자 확정 — 설계 1-11)
      *
      * 타입이 바뀌어 못 버티는 값이 있어도 **지우지 않는다.** 미리보기가 그 수를 세어 보이므로
      * *"세었으면 지워야 할 것 같은"* 자리인데, 지우면 셋이 함께 무너진다: ⓐ 이 기능의 불변식
@@ -288,8 +315,8 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
      * 정의만 담고 *"되돌리기가 값의 해석을 되돌린다"*고 적는다 — 값을 지우면 돌아올 것이 없다)
      * ⓒ 폼 계층의 관행(`DynamicFieldFormBuilder`가 목록에 없는 값을 **되레 보태어 보존한다**).
      *
-     * 지우려면 스냅샷 형식부터 바꿔야 하므로 **사용자 판정 없이 열지 않는다.**
-     * 되살아나는 것을 `tools/check_propagate_value_parity.sh`가 막는다.
+     * 색상 칸 이름을 편집한 직후 명시적으로 전파하는 경우(색상 설계 2-2)만 적용 전후의
+     * 원문을 함께 백업한다. 그 경우도 값 행 삭제나 타입 변환은 없다.
      */
     suspend fun applyPropagate(
         template: DefaultFieldTemplate,
@@ -299,12 +326,35 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
         val writes = DefaultFieldPlan.resolvePropagate(template, plan, selected)
         if (writes.isEmpty) return PropagateResult(0)
         val trash = TrashRepository(db)
+        val library = FieldValueLibraryRepository(db)
+        val previews = plan.items.mapNotNull { item -> item.colorSlots?.let { item.field.id to it } }.toMap()
         db.withTransaction {
+            val oldById = writes.backups.associateBy { it.id }
+            val colorRewrites = writes.updates.mapNotNull { row ->
+                val preview = previews[row.id] ?: return@mapNotNull null
+                val old = oldById.getValue(row.id)
+                if (fieldDao.getFieldById(row.id) != old) throw StaleColorPropagation()
+                val rewrites = library.planColorSlotRewrites(old, row, preview) ?: throw StaleColorPropagation()
+                row.id to rewrites
+            }.toMap()
+            if (colorRewrites.isNotEmpty() && templateDao.getByCode(template.code) != template) {
+                throw StaleColorPropagation()
+            }
             // 덮기 **전에** 백업한다 — 순서가 뒤집히면 백업이 덮인 값을 담는다.
             for ((universeId, backups) in writes.backups.groupBy { it.universeId }) {
-                trash.snapshotFieldDefinitions(universeId, backups, template.name)
+                val restore = backups.mapNotNull { field ->
+                    colorRewrites[field.id]?.takeIf { it.isNotEmpty() }?.let { changes ->
+                        field.id to changes.map { it.reversed() }
+                    }
+                }.toMap()
+                trash.snapshotFieldDefinitions(universeId, backups, template.name, restore)
             }
-            for (row in writes.updates) fieldDao.update(row)
+            for (row in writes.updates) {
+                colorRewrites[row.id]?.let { changes ->
+                    if (!library.applyColorSlotRewrites(oldById.getValue(row.id), changes)) throw StaleColorPropagation()
+                }
+                fieldDao.update(row)
+            }
         }
         return PropagateResult(writes.updates.size)
     }

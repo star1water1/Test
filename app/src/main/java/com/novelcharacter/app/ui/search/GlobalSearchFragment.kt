@@ -326,7 +326,8 @@ class GlobalSearchFragment : Fragment() {
         binding.btnAddFilterCompact.visibility = View.GONE
 
         for (filter in filters) {
-            val label = getString(R.string.search_filter_chip_format, filter.fieldName, filter.values.joinToString(", "))
+            val label = getString(R.string.search_filter_chip_format, filter.fieldName,
+                com.novelcharacter.app.ui.character.colorFilterCaption(requireContext(), filter))
             val chip = Chip(requireContext()).apply {
                 text = label
                 isCloseIconVisible = true

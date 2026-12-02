@@ -109,15 +109,22 @@ object CsvTokens {
     fun <T> join(values: Collection<T>, selector: (T) -> String): String =
         values.joinToString(", ") { quote(selector(it)) }
 
+    /** Write values whose full-width punctuation must round-trip literally. */
+    fun <T> joinPreservingWidth(values: Collection<T>, selector: (T) -> String): String =
+        values.joinToString(", ") { quote(selector(it), normalizeFullWidth = false) }
+
     /**
      * 한 값의 감싸기 판정. **감쌀지는 정규화한 모양으로 정한다** — 읽는 쪽이 [toHalfWidth] 뒤에
      * 파싱하므로 전각 쉼표(，)를 품은 값도 감싸지 않으면 그쪽에서 쪼개진다.
      */
-    fun quote(value: String): String {
-        if (!needsQuoting(value)) return value
+    fun quote(value: String): String = quote(value, normalizeFullWidth = true)
+
+    private fun quote(value: String, normalizeFullWidth: Boolean): String {
+        val source = if (normalizeFullWidth) value.replace('＂', '"') else value
+        if (!(if (normalizeFullWidth) needsQuoting(value) else source.any { it == ',' || it == '"' })) return value
         // 따옴표만 반각으로 고정한다 — 전각 따옴표를 그대로 두면 읽는 쪽의 정규화가
         // 그것을 따옴표로 바꿔 이스케이프 자리와 어긋난다(다른 전각 글자는 건드리지 않는다).
-        return "\"" + value.replace('＂', '"').replace("\"", "\"\"") + "\""
+        return "\"" + source.replace("\"", "\"\"") + "\""
     }
 
     /** 이 값은 감싸야 하는가 — [quote]와 [split]의 좁힌 판정이 **같은 술어**를 보게 한다. */

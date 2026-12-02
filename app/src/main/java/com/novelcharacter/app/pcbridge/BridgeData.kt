@@ -136,6 +136,7 @@ class BridgeData(
             .put("description", f.description)
             .put("readOnly", f.readOnly)
             .put("notice", f.notice ?: JSONObject.NULL)
+        f.colorMode?.let { o.put("colorMode", it) }
         when (val input = f.input) {
             is BridgeForm.Input.Line -> o.put("kind", "line").put("value", input.value)
             is BridgeForm.Input.Numeric -> o.put("kind", "numeric").put("value", input.value)

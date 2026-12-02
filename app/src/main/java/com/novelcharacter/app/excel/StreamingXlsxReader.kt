@@ -179,7 +179,7 @@ class StreamingXlsxReader(file: File) : Closeable {
                 var seq = -1
                 val handler = object : DefaultHandler() {
                     override fun startElement(uri: String?, local: String?, qName: String, a: Attributes?) {
-                        if (qName == "row") {
+                        if (qName.substringAfter(':') == "row") {
                             val r = a?.getValue("r")?.toIntOrNull()
                             seq = if (r != null) r - 1 else seq + 1
                             if (seq > last) last = seq
@@ -264,7 +264,7 @@ class StreamingXlsxReader(file: File) : Closeable {
         private val inlineBuf = StringBuilder()  // 인라인 문자열의 모든 <t> 런 누적
 
         override fun startElement(uri: String?, local: String?, qName: String, a: Attributes?) {
-            when (qName) {
+            when (qName.substringAfter(':')) {
                 "row" -> {
                     rowIndex = (a?.getValue("r")?.toIntOrNull() ?: (rowIndex + 2)) - 1 // r은 1-기반
                     cells = HashMap()
@@ -293,7 +293,7 @@ class StreamingXlsxReader(file: File) : Closeable {
         }
 
         override fun endElement(uri: String?, local: String?, qName: String) {
-            when (qName) {
+            when (qName.substringAfter(':')) {
                 "v" -> inValue = false
                 "t" -> { inText = false; inlineBuf.append(buf) } // 런 누적(rich text 다중 <t> 대응)
                 "c" -> if (colIndex >= 0) cells[colIndex] = cellPrimitives()

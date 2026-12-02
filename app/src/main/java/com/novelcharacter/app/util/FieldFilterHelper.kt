@@ -6,6 +6,11 @@ import com.novelcharacter.app.data.dao.CharacterFieldValueDao
 import com.novelcharacter.app.data.dao.FieldDefinitionDao
 import com.novelcharacter.app.data.dao.FieldValueEntryDao
 import com.novelcharacter.app.data.model.FieldFilter
+import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.util.color.ColorAnalytics
+import com.novelcharacter.app.util.color.ColorDictionary
+import com.novelcharacter.app.util.color.ColorNames
+import com.novelcharacter.app.util.color.ColorValue
 import com.novelcharacter.app.data.repository.sanitizeLikeQuery
 
 /**
@@ -35,7 +40,8 @@ object FieldFilterHelper {
         dao: CharacterFieldValueDao,
         fieldDefinitionDao: FieldDefinitionDao,
         entryDao: FieldValueEntryDao,
-        filters: List<FieldFilter>
+        filters: List<FieldFilter>,
+        colorDictionary: suspend () -> ColorDictionary? = { null }
     ): Set<Long> {
         var resultIds: Set<Long>? = null
         for (filter in filters) {
@@ -44,7 +50,7 @@ object FieldFilterHelper {
             val fieldIds = resolveFieldIds(fieldDefinitionDao, filter)
             var evaluated = false
             for (fieldId in fieldIds) {
-                if (matchOneField(dao, fieldDefinitionDao, entryDao, filter, fieldId, idsForFilter)) {
+                if (matchOneField(dao, fieldDefinitionDao, entryDao, filter, fieldId, idsForFilter, colorDictionary)) {
                     evaluated = true
                 }
             }
@@ -98,7 +104,8 @@ object FieldFilterHelper {
         entryDao: FieldValueEntryDao,
         filter: FieldFilter,
         fieldId: Long,
-        into: MutableSet<Long>
+        into: MutableSet<Long>,
+        colorDictionary: suspend () -> ColorDictionary?
     ): Boolean {
         if (filter.matchMode == "contains") {
             // contains는 종전에도 값을 거르지 않았다(빈 값은 LIKE '%%'로 그 필드를 가진 전원) —
@@ -109,7 +116,25 @@ object FieldFilterHelper {
             return true
         }
         val fd = fieldDefinitionDao.getFieldById(fieldId)
-        val resolver = FieldValueResolver(entryDao.getByField(fieldId))
+        val entries = entryDao.getByField(fieldId)
+        if (ColorAnalytics.isColorFilter(filter.matchMode)) {
+            // A same-key text field in another world cannot satisfy a color condition.
+            if (fd?.fieldType != FieldType.COLOR) return true
+            val matcher = ColorAnalytics.filter(filter.matchMode, filter.values) ?: return true
+            val dictionary = colorDictionary()
+            val labels = ColorNames.owned(entries)
+            val results = HashMap<String, Boolean>()
+            for (row in dao.getValuesByFieldDef(fieldId)) {
+                val match = FieldValueTokenizer.tokenize(fd, row.value).any { raw ->
+                    results.getOrPut(raw) {
+                        matcher(ColorValue.parse(raw) { name -> labels[ColorNames.key(name)] ?: dictionary?.named(name)?.entry?.rgb })
+                    }
+                }
+                if (match) into.add(row.characterId)
+            }
+            return true
+        }
+        val resolver = FieldValueResolver(entries)
         val targets = filter.values
             // 구버전 프리셋은 다중값 원문("서울, 부산")을 통째로 저장했다 — 토큰 단위로 분해해
             // 새 토큰 매칭에서도 계속 동작하게 한다 (필터 내 값 간 OR 규칙과 합치)

@@ -228,7 +228,9 @@ class FieldEditDialog : DialogFragment() {
             Gson().fromJson(prefillJson, FieldDefinition::class.java) else null
 
         setupTabSwitching(binding)
+        setupColorSettings(binding, savedInstanceState?.getStringArrayList(STATE_COLOR_SLOTS))
         setupTypeSpinner(binding)
+        suggestColorConversion(binding)
         setupSemanticRoleSpinner(binding)
         setupStatsSection(binding)
         setupRandomSection(binding)
@@ -879,10 +881,39 @@ class FieldEditDialog : DialogFragment() {
         }
     }
 
+    private lateinit var colorSettings: ColorFieldSettings
+
+    private var stagedColorSlots: com.novelcharacter.app.util.color.ColorSlotEdits.Preview? = null
+    private var stagedTemplateColorSlots: com.novelcharacter.app.util.color.ColorSlotEdits? = null
+
+    private fun setupColorSettings(binding: DialogFieldEditBinding, restoredSlots: ArrayList<String>?) {
+        val stored = restoredConfig ?: existingField?.config ?: prefillField?.config.orEmpty()
+        colorSettings = ColorFieldSettings(
+            requireContext(), com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(stored),
+            com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(existingField?.config.orEmpty()).slots,
+            restoredSlots
+        ) { binding.editFieldName.text?.toString().orEmpty() }
+        val parent = binding.selectOptionsLayout.parent as LinearLayout
+        parent.addView(colorSettings.root, parent.indexOfChild(binding.selectOptionsLayout))
+        val app = requireActivity().application as com.novelcharacter.app.NovelCharacterApp
+        lifecycleScope.launch {
+            val packs = withContext(Dispatchers.IO) { runCatching { app.colorPackRepository.dictionary.packs }.getOrDefault(emptyList()) }
+            if (formBinding === binding) colorSettings.updatePacks(packs)
+        }
+    }
+
     private fun setupTypeSpinner(binding: DialogFieldEditBinding) {
         val types = FieldType.entries.toTypedArray()
         val labels = types.map { it.label }
-        val spinnerAdapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item, labels)
+        val spinnerAdapter = object : ArrayAdapter<String>(requireContext(), android.R.layout.simple_spinner_item, labels) {
+            override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                if (types[position] != FieldType.COLOR) return super.getDropDownView(position, null, parent)
+                return layoutInflater.inflate(android.R.layout.simple_list_item_2, parent, false).apply {
+                    findViewById<TextView>(android.R.id.text1).setText(R.string.color_type_label)
+                    findViewById<TextView>(android.R.id.text2).setText(R.string.color_type_help)
+                }
+            }
+        }
         spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         binding.spinnerFieldType.adapter = spinnerAdapter
         fieldTypeSpinner = binding.spinnerFieldType
@@ -913,6 +944,8 @@ class FieldEditDialog : DialogFragment() {
         binding.spinnerFieldType.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val selectedType = types[position]
+                colorSettings.root.visibility = if (selectedType == FieldType.COLOR) View.VISIBLE else View.GONE
+                if (selectedType == FieldType.COLOR) colorConversionBanner?.visibility = View.GONE
                 binding.selectOptionsLayout.visibility =
                     if (selectedType == FieldType.SELECT) View.VISIBLE else View.GONE
                 binding.gradeLayout.visibility =
@@ -946,6 +979,7 @@ class FieldEditDialog : DialogFragment() {
                 // 체형 분석 설정: BODY_SIZE 전용
                 binding.bodyAnalysisSettingsLayout.visibility =
                     if (selectedType == FieldType.BODY_SIZE) View.VISIBLE else View.GONE
+                setupCardDisplaySection(binding, selectedType)
                 // 상위 % 표기: NUMBER, CALCULATED, BODY_SIZE, GRADE — **그리고 그 종류에 소비처가 있을 때만**
                 val isNumericType = selectedType == FieldType.NUMBER || selectedType == FieldType.CALCULATED || selectedType == FieldType.BODY_SIZE || selectedType == FieldType.GRADE
                 val entityType = currentEntityType()
@@ -960,6 +994,60 @@ class FieldEditDialog : DialogFragment() {
                 updateFieldLibraryVisibility(binding)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+    }
+
+    private var colorConversionBanner: View? = null
+
+    private fun suggestColorConversion(binding: DialogFieldEditBinding) {
+        val field = existingField ?: return
+        if (field.id == 0L || field.fieldType !in setOf(FieldType.TEXT, FieldType.MULTI_TEXT)) return
+        val app = requireActivity().application as com.novelcharacter.app.NovelCharacterApp
+        val prefs = app.getSharedPreferences("color_picker_ui_state", android.content.Context.MODE_PRIVATE)
+        val key = "conversion_dismissed_" + field.id + "_" + field.key
+        if (prefs.getBoolean(key, false) || restoredType?.let(FieldType::fromName) == FieldType.COLOR) return
+        val list = com.novelcharacter.app.util.FieldValueTokenizer.isMultiToken(field)
+        val mode = if (list) com.novelcharacter.app.data.model.ColorFieldConfig.Mode.LIST
+            else com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SINGLE
+        lifecycleScope.launch {
+            val counts = withContext(Dispatchers.IO) {
+                val values = fieldValueAccess(app, field.entityType).loadNonEmpty(field.id)
+                if (values.isEmpty()) return@withContext 0 to 0
+                val resolveName = colorNameResolver(app, field.id)
+                val cache = HashMap<String, Boolean>()
+                values.size to values.count { raw ->
+                    cache.getOrPut(raw) {
+                        val tokens = com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)
+                        tokens.isNotEmpty() && tokens.all { token ->
+                            com.novelcharacter.app.util.color.ColorValue.parse(token.raw, resolveName) !is
+                                com.novelcharacter.app.util.color.ColorValue.Unreadable
+                        }
+                    }
+                }
+            }
+            if (formBinding !== binding || currentFieldType() == FieldType.COLOR || counts.second <= counts.first / 2) return@launch
+            val ctx = context ?: return@launch
+            val banner = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(ctx).apply { text = getString(R.string.color_conversion_summary, counts.first, counts.second) })
+                addView(com.google.android.material.button.MaterialButton(ctx).apply {
+                    setText(R.string.color_convert_action)
+                    setOnClickListener {
+                        if (list) colorSettings.selectListMode()
+                        binding.spinnerFieldType.setSelection(FieldType.COLOR.ordinal)
+                    }
+                })
+                addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    setText(R.string.close)
+                    setOnClickListener {
+                        prefs.edit().putBoolean(key, true).apply()
+                        colorConversionBanner?.visibility = View.GONE
+                    }
+                })
+            }
+            val parent = binding.spinnerFieldType.parent as LinearLayout
+            parent.addView(banner, parent.indexOfChild(binding.spinnerFieldType))
+            colorConversionBanner = banner
         }
     }
 
@@ -1214,16 +1302,17 @@ class FieldEditDialog : DialogFragment() {
      * 캐릭터 목록 카드가 같은 설정을 쓰게 되면 조건에 한 줄만 붙이면 된다(설정 자체는 필드
      * 종류를 가리지 않는다). **잣대는 *요약을 그리는 목록이 있는가*이지 종류의 목록이 아니다.**
      */
-    private fun setupCardDisplaySection(binding: DialogFieldEditBinding) {
+    private fun setupCardDisplaySection(binding: DialogFieldEditBinding, type: FieldType = currentFieldType()) {
         // **요약을 실제로 그리는 목록이 있는 종류만 연다** — 사건 카드(B-5)와 작품 카드(B-67)다.
         // 캐릭터에도 열면 켜도 아무 데도 나오지 않는 스위치가 되어 겉핥기가 된다(원칙 02).
         // 캐릭터 목록이 같은 요약을 쓰게 되는 날 이 조건에 한 줄이 붙는다.
+        val characterColor = currentEntityType() == FieldDefinition.ENTITY_CHARACTER && type == FieldType.COLOR
         val hasCardSummary = currentEntityType() == FieldDefinition.ENTITY_EVENT ||
-            currentEntityType() == FieldDefinition.ENTITY_NOVEL
+            currentEntityType() == FieldDefinition.ENTITY_NOVEL || characterColor
         binding.cardDisplayLayout.visibility = if (hasCardSummary) View.VISIBLE else View.GONE
         // 상한은 상수가 단일 소스다 — 문구에 숫자를 박아 두면 상한을 옮길 때 안내가 거짓이 된다.
         binding.textCardDisplayDesc.text = getString(
-            R.string.label_card_display_desc,
+            if (characterColor) R.string.color_card_display_desc else R.string.label_card_display_desc,
             com.novelcharacter.app.data.model.CardDisplayConfig.MAX_ON_CARD
         )
     }
@@ -2349,6 +2438,7 @@ class FieldEditDialog : DialogFragment() {
         super.onSaveInstanceState(outState)
         val b = formBinding ?: return
         outState.putInt(STATE_FORM_TAB, b.tabLayout.selectedTabPosition.coerceAtLeast(0))
+        outState.putStringArrayList(STATE_COLOR_SLOTS, colorSettings.slotState())
         // **저장이 쓰는 그 함수로 접는다**(R-33) — 담는 규칙과 쓰는 규칙이 갈릴 수 없다.
         val type = currentFieldType()
         runCatching { buildConfig(b, type) }.getOrNull()?.let {
@@ -2731,6 +2821,7 @@ class FieldEditDialog : DialogFragment() {
             }
         }
 
+        if (selectedType == FieldType.COLOR && !colorSettings.validate()) return false
         val config = buildConfig(binding, selectedType)
 
         val field = if (existingField != null) {
@@ -2868,6 +2959,8 @@ class FieldEditDialog : DialogFragment() {
     /** 타입 변경 영향 분석(비동기) 또는 즉시 전달로 저장을 마무리한다. @return true면 다이얼로그를 닫아도 된다. */
     private fun finishSave(field: FieldDefinition): Boolean {
         val oldType = existingField?.type
+        stagedColorSlots = null
+        if (previewColorSlotsIfNeeded(field)) return false
         return if (existingField != null && oldType != null && oldType != field.type) {
             // 분석 중 재클릭으로 인한 중복 실행을 막고, 완료 시점에 checkTypeChangeImpact가 저장·닫기를 처리한다
             setSaveButtonEnabled(false)
@@ -2877,6 +2970,48 @@ class FieldEditDialog : DialogFragment() {
             deliverResult(field)
             true
         }
+    }
+
+    private fun previewColorSlotsIfNeeded(field: FieldDefinition): Boolean {
+        val old = existingField ?: return false
+        if (old.fieldType != FieldType.COLOR || field.fieldType != FieldType.COLOR) return false
+        val before = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(old.config)
+        val after = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config)
+        val named = com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS
+        if (before.mode != named || after.mode != named) return false
+        val edits = colorSettings.slotEdits()
+        if (edits.renamed.isEmpty() && edits.removed.isEmpty()) return false
+        if (old.id == 0L) {
+            stagedTemplateColorSlots = edits
+            return false
+        }
+        val application = requireActivity().application as com.novelcharacter.app.NovelCharacterApp
+        setSaveButtonEnabled(false)
+        lifecycleScope.launch {
+            try {
+                // Preset templates have no value rows; they use the same edit dialog.
+                if (application.database.fieldDefinitionDao().getFieldById(old.id) == null) {
+                    completeSave(field)
+                    return@launch
+                }
+                val preview = application.fieldValueLibraryRepository.previewColorSlotEdit(old, edits)
+                val ctx = context ?: return@launch
+                MaterialAlertDialogBuilder(ctx).setTitle(R.string.color_slot_change_title)
+                    .setMessage(getString(R.string.color_slot_change_count, preview.renamed, preview.detached))
+                    .setPositiveButton(R.string.save) { _, _ ->
+                        stagedColorSlots = preview
+                        completeSave(field)
+                    }.setNegativeButton(R.string.cancel) { _, _ -> setSaveButtonEnabled(true) }
+                    .setOnCancelListener { setSaveButtonEnabled(true) }
+                    .show()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                context?.let { android.widget.Toast.makeText(it, R.string.color_slot_stale, android.widget.Toast.LENGTH_LONG).show() }
+                setSaveButtonEnabled(true)
+            }
+        }
+        return true
     }
 
     /**
@@ -2922,6 +3057,12 @@ class FieldEditDialog : DialogFragment() {
             ?.get("formula") as? String
     } catch (_: Exception) { null }
 
+    private suspend fun colorNameResolver(app: com.novelcharacter.app.NovelCharacterApp, fieldId: Long): (String) -> Int? {
+        return com.novelcharacter.app.util.color.ColorNames.resolver(
+            app.fieldValueLibraryRepository.entriesForField(fieldId), app.colorPackRepository.dictionary
+        )
+    }
+
     private fun checkTypeChangeImpact(field: FieldDefinition, oldType: String, newType: String) {
         // **글자와 타입을 갈라 쓴다** (B-55): 값이 살아남는가의 판정은 enum으로 하고,
         // 한 번만 풀어 두 자리가 같은 답을 보게 한다(값마다 다시 풀면 목록이 길 때 비용이
@@ -2955,6 +3096,22 @@ class FieldEditDialog : DialogFragment() {
                     return@launch
                 }
 
+                if (newFieldType == FieldType.COLOR) {
+                    val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+                    val counts = withContext(Dispatchers.IO) {
+                        val resolveName = colorNameResolver(app, field.id)
+                        com.novelcharacter.app.util.color.ColorValue.count(nonEmptyValues, mode, resolveName)
+                    }
+                    val ctx = context ?: return@launch
+                    MaterialAlertDialogBuilder(ctx)
+                        .setTitle(R.string.field_type_change_title)
+                        .setMessage(getString(R.string.color_type_change_counts, counts.exact, counts.approximate, counts.unreadable))
+                        .setPositiveButton(R.string.field_type_change_proceed) { _, _ -> completeSave(field) }
+                        .setNegativeButton(R.string.cancel) { _, _ -> setSaveButtonEnabled(true) }
+                        .setOnCancelListener { setSaveButtonEnabled(true) }
+                        .show()
+                    return@launch
+                }
                 val compatible = nonEmptyValues.count { isValueCompatible(it, newFieldType) }
                 val incompatible = nonEmptyValues.size - compatible
 
@@ -3154,7 +3311,9 @@ class FieldEditDialog : DialogFragment() {
             // 필드 JSON에 담기지 않는다. 스위치 상태를 그대로 넘기고, 승격·해제는
             // 저장 뒤 호출부가 저장소를 통해 한다.
             // 스위치를 열지 않은 호출부는 늘 false라 아무 일도 일어나지 않는다.
-            RESULT_DEFAULT_FIELD to stagedDefaultField
+            RESULT_DEFAULT_FIELD to stagedDefaultField,
+            RESULT_COLOR_SLOTS to stagedColorSlots?.let { Gson().toJson(it) },
+            RESULT_TEMPLATE_COLOR_SLOTS to stagedTemplateColorSlots?.let { Gson().toJson(it) }
         ))
     }
 
@@ -3326,7 +3485,10 @@ class FieldEditDialog : DialogFragment() {
 
         // Stats config (모든 타입 지원)
         val statsConfig = collectStatsConfig(binding, type)
-        val configJson = Gson().toJson(config)
+        val configJson = Gson().toJson(config).let { base ->
+            if (type == FieldType.COLOR) org.json.JSONObject(base).also { colorSettings.read().writeTo(it) }.toString()
+            else base
+        }
         val withStats = FieldStatsConfig.applyToConfig(configJson, statsConfig)
         // Random config (NUMBER, SELECT, GRADE)
         val withRandom = if (type == FieldType.NUMBER || type == FieldType.SELECT || type == FieldType.GRADE) {
@@ -3527,6 +3689,8 @@ class FieldEditDialog : DialogFragment() {
         const val RESULT_INITIAL_VALUES = "initial_values"
         /** 저장 시점의 '전역 기본 필드' 스위치 상태 (B-119). 스위치를 열지 않은 호출부는 늘 false다. */
         const val RESULT_DEFAULT_FIELD = "default_field"
+        const val RESULT_COLOR_SLOTS = "color_slot_changes"
+        const val RESULT_TEMPLATE_COLOR_SLOTS = "template_color_slot_changes"
         private const val ARG_UNIVERSE_ID = "universeId"
         private const val ARG_FIELD_JSON = "fieldJson"
         private const val ARG_ENTITY_TYPE = "entityType"
@@ -3538,6 +3702,7 @@ class FieldEditDialog : DialogFragment() {
         /** 회전 너머로 폼을 나르는 키 — 담는 쪽과 꺼내는 쪽이 이 상수를 쓴다. */
         private const val STATE_FORM_CONFIG = "formConfig"
         private const val STATE_FORM_TYPE = "formType"
+        private const val STATE_COLOR_SLOTS = "colorSlotRows"
         private const val STATE_FORM_TAB = "formTab"
 
         /**
