@@ -1,9 +1,11 @@
 package com.novelcharacter.app.pcbridge
 
 import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.repository.CharacterFieldValueMerge
+import com.novelcharacter.app.util.color.ColorValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,6 +72,36 @@ class BridgeFormTest {
         val stored = """"별칭, 둘", 본명"""
         val v = viewOf(field(5, FieldType.MULTI_TEXT.name), stored)
         assertEquals(BridgeForm.Input.Line(stored), v.input)
+    }
+
+    @Test
+    fun colorPickerChangesOnlyTheNamedSlotAndKeepsOtherTokens() {
+        val config = """{"color":{"mode":"slots","slots":["왼눈","오른눈","가운데"]}}"""
+        val field = field(5, FieldType.COLOR.name, config = config)
+        val raw = """"왼눈: rgb(12, 34, 56)", 오른눈: #abc, 예전 칸: 무지갯빛, ": 기억: 푸른빛""""
+        val view = viewOf(field, raw)
+        assertEquals(BridgeForm.Input.Line(raw), view.input)
+        assertEquals(listOf(
+            BridgeForm.ColorSlot("왼눈", "#0C2238"),
+            BridgeForm.ColorSlot("오른눈", "#AABBCC"),
+            BridgeForm.ColorSlot("가운데", null)
+        ), view.colorSlots)
+
+        val picks = BridgeForm.Submitted.SlotColors(raw, mapOf(
+            "오른눈" to "#2e5a9c", "가운데" to "#B8322A", "없는 칸" to "#000000", "왼눈" to "잘못된 값"
+        ))
+        val saved = BridgeForm.collect(listOf(field), mapOf(field.id to picks), 1).single()
+        val tokens = ColorValue.parseList(saved.value, ColorFieldConfig.Mode.SLOTS)
+        assertEquals(listOf(
+            ColorValue.Token("왼눈", "rgb(12, 34, 56)"),
+            ColorValue.Token("오른눈", "#2E5A9C"),
+            ColorValue.Token("예전 칸", "무지갯빛"),
+            ColorValue.Token(null, "기억: 푸른빛"),
+            ColorValue.Token("가운데", "#B8322A")
+        ), tokens)
+        assertEquals(saved.value, BridgeForm.collect(listOf(field), mapOf(
+            field.id to BridgeForm.Submitted.Text(saved.value)
+        ), 1).single().value)
     }
 
     /** R-16 — 계산 필드는 저장 행이 없고, 웹에서도 읽기 전용이다. */

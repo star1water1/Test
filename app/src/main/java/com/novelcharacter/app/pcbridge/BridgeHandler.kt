@@ -159,6 +159,7 @@ internal object BridgeHandler {
                 // 화면에 없던 값이 몇 개 남았는가 — 유실은 막았으니 **존재를 알린다**(원칙 04).
                 .put("preserved", outcome.preserved)
                 .put("keptGlobal", outcome.keptGlobal)
+                .put("updatedColorFields", JSONObject(outcome.updatedColorFields))
         )
 
         BridgeData.SaveOutcome.NotFound -> json(404, JSONObject().put("message", "그 캐릭터가 없습니다."))
