@@ -1,5 +1,6 @@
 package com.novelcharacter.app.pcbridge
 
+import com.novelcharacter.app.util.RelationshipLabels
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterRelationship
 import com.novelcharacter.app.data.repository.RelationshipRules
@@ -94,7 +95,11 @@ object BridgeRelationships {
          * 고칠 수는 있지만 **알아 둘 것이 있다**는 사유 코드. 지금은
          * [ADVISORY_CROSS_UNIVERSE] 하나다. [notice]와 달리 단추를 막지 않는다.
          */
-        val advisory: String? = null
+        val advisory: String? = null,
+        /** 보고 있는 인물이 **상대를 부르는** 호칭 — 저장 축(캐릭터1/2)을 [RelationshipLabels.orient]로 돌린 값. */
+        val labelMine: String = "",
+        /** 상대가 **보고 있는 인물을 부르는** 호칭. */
+        val labelTheirs: String = ""
     )
 
     /**
@@ -119,7 +124,13 @@ object BridgeRelationships {
         val intensity: Int,
         val bidirectional: Boolean,
         /** 단방향일 때 보고 있는 캐릭터가 출발점인가. 양방향이면 쓰이지 않는다. */
-        val outgoing: Boolean
+        val outgoing: Boolean,
+        /**
+         * 보고 있는 인물 축의 호칭 두 개. **null = 본문에 키가 없다**(호칭 칸이 없던 옛 웹) — 저장된
+         * 호칭을 *주인에 맞춰* 그대로 둔다. 빈 글자는 "지운다"이다.
+         */
+        val labelMine: String? = null,
+        val labelTheirs: String? = null
     )
 
     /** 본문을 읽지 못한 사유. [parseDraft]가 null 대신 이것을 낸다. */
@@ -183,6 +194,8 @@ object BridgeRelationships {
                     notice = notice,
                     factionName = if (automatic) row.factionId?.let(factionNames::get) else null,
                     // 이미 사유가 있는 줄에는 겹쳐 적지 않는다(위 KDoc).
+                    labelMine = RelationshipLabels.orient(row.labelFrom1, row.labelFrom2, row.characterId1 == selfId).mine,
+                    labelTheirs = RelationshipLabels.orient(row.labelFrom1, row.labelFrom2, row.characterId1 == selfId).theirs,
                     advisory = if (notice == null && otherId in crossUniverseOtherIds) {
                         ADVISORY_CROSS_UNIVERSE
                     } else {
@@ -249,7 +262,9 @@ object BridgeRelationships {
                 intensity = intensity,
                 // 적혀 있지 않으면 양방향이다 — 엔티티의 기본값과 같게 둔다.
                 bidirectional = root.optBoolean("bidirectional", true),
-                outgoing = root.optBoolean("outgoing", true)
+                outgoing = root.optBoolean("outgoing", true),
+                labelMine = if (root.has("labelMine")) root.stringOr("labelMine").trim() else null,
+                labelTheirs = if (root.has("labelTheirs")) root.stringOr("labelTheirs").trim() else null
             )
         )
     }
@@ -298,6 +313,15 @@ object BridgeRelationships {
         existing: CharacterRelationship?
     ): CharacterRelationship {
         val (end1, end2) = endpointsFor(selfId, draft, existing)
+        // **호칭은 말하는 사람에게 붙는다** — 양 끝이 뒤집히면 두 칸도 따라 옮겨야 한다. 종전에는
+        // 캐릭터1·2만 바꾸고 호칭 칸을 그대로 둬, A가 B를 부르던 말이 B가 A를 부르는 말로 저장됐다
+        // (코덱스 검토 2026.12.04). 저장 축 → 보는 축 → 새 저장 축으로 한 번 돌려 적는다.
+        val kept = existing?.let { RelationshipLabels.orient(it.labelFrom1, it.labelFrom2, it.characterId1 == selfId) }
+        val labels = RelationshipLabels.toStorage(
+            mine = draft.labelMine ?: kept?.mine,
+            theirs = draft.labelTheirs ?: kept?.theirs,
+            viewerIsFirst = end1 == selfId
+        )
         val base = existing ?: CharacterRelationship(
             characterId1 = end1,
             characterId2 = end2,
@@ -309,7 +333,9 @@ object BridgeRelationships {
             relationshipType = draft.type,
             description = draft.description,
             intensity = draft.intensity,
-            isBidirectional = draft.bidirectional
+            isBidirectional = draft.bidirectional,
+            labelFrom1 = labels.from1.ifBlank { null },
+            labelFrom2 = labels.from2.ifBlank { null }
         )
     }
 }

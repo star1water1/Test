@@ -94,7 +94,29 @@ object TimelineSameDateRank {
             requestById[event.id]?.date ?: TimelineDisplayOrder.dateKeyOf(event)
         }
         val result = HashMap<Long, Int>()
-        for ((_, members) in chronological.groupBy(effectiveDate)) {
+        for ((date, members) in chronological.groupBy(effectiveDate)) {
+            // **묶음 전원이 파일에 있으면 숫자의 뜻을 가리지 않고 차례만 본다** (코덱스 검토 2026.12.04).
+            // 옛 저장값(0, 1)과 새 차례(1, 2)는 숫자가 겹친다 — 저장값 0·1인 A·B를 2·1로 바꾸면 B의 1이
+            // "저장값 그대로"로 읽혀 요청에서 빠지고, 남은 A(2)만 보고 원래 순서가 남았다. 숫자가 어느 체계든
+            // 파일 안에서의 **크고 작음**은 원하는 차례이므로, 전원이 적혀 있으면 그 차례를 지금 차례와 견준다.
+            // 같으면 손대지 않는다(안 고친 왕복은 어느 체계든 지금 차례와 같다). 일부만 적힌 묶음은 빈 자리의
+            // 사건을 어디에 끼울지 숫자의 뜻이 필요하므로 아래 행 단위 판정을 그대로 쓴다.
+            val listed = members.all { requestById[it.id]?.fileValue != null }
+            if (listed) {
+                val wanted = members.sortedWith(
+                    compareBy<TimelineEvent>(
+                        { requestById.getValue(it.id).fileValue!! },
+                        // 같은 숫자면 **바꾸라고 한 사건이 앞**(아래 갈래와 같다) — 어느 체계로도 지금과 같은 숫자는 안 바꾼 것이다.
+                        { val v = requestById.getValue(it.id).fileValue; if (v == ranks[it.id] || v == it.displayOrder) 1 else 0 },
+                        { ranks[it.id] ?: Int.MAX_VALUE },
+                        { it.id }
+                    )
+                )
+                val moved = members.any { TimelineDisplayOrder.dateKeyOf(it) != date }
+                if (!moved && wanted.map { it.id } == members.map { it.id }) continue
+                wanted.forEachIndexed { index, event -> result[event.id] = index + 1 }
+                continue
+            }
             if (members.none(::isReorder)) continue
             val ordered = members.sortedWith(
                 compareBy<TimelineEvent>(

@@ -112,6 +112,26 @@ object UnassignedHistoryScope {
     }
 
     /**
+     * **전역 구역 필드**(`universeId IS NULL`)의 판정 — [plan]의 거울이다 (코덱스 검토 2026.12.04).
+     *
+     * 전역 구역은 세계관이 없는 캐릭터의 필드라, 단서가 **없는** 것이 곧 이 구역의 것이라는 뜻이다
+     * (위 KDoc이 [Skip.UNATTRIBUTED]로 적은 *"처음부터 미분류로 만들어져 전역 구역 필드에 이력을 쓴
+     * 캐릭터"*가 바로 옮길 대상이다). 보관 값이 어느 세계관이든 가리키면 같은 키의 이력이 그 세계관
+     * 것일 수 있으므로 [Skip.AMBIGUOUS]로 남기고 센다 — 모르는 것을 앱이 정하지 않는다.
+     *
+     * 종전 호출부는 전역 필드를 *"이력이 없다"*고 보고 건너뛰어, 값 이름을 바꾸면 값만 새 표기가 되고
+     * 그 값의 이력은 옛 표기로 남았다.
+     */
+    fun planGlobal(candidates: List<Long>, attribution: Map<Long, Set<Long>>): Plan {
+        val migrate = ArrayList<Long>()
+        val skipped = LinkedHashMap<Long, Skip>()
+        for (id in candidates) {
+            if (attribution[id].isNullOrEmpty()) migrate.add(id) else skipped[id] = Skip.AMBIGUOUS
+        }
+        return Plan(migrate, skipped)
+    }
+
+    /**
      * **고지에 실을 캐릭터** — 손대지 않을 이력 중 *이번에 바뀌는 값을 실제로 든* 행의 주인만.
      *
      * [Plan.reportable]은 *이 필드에 이력이 있다*까지만 가린다. 값 이름변경·병합·삭제는 그중

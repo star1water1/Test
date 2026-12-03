@@ -469,6 +469,8 @@ class BridgeData(
             .put("notice", v.notice ?: JSONObject.NULL)
             .put("factionName", v.factionName ?: JSONObject.NULL)
             .put("advisory", v.advisory ?: JSONObject.NULL)
+            .put("labelMine", v.labelMine)
+            .put("labelTheirs", v.labelTheirs)
 
     /** 이 세계관의 관계 유형 — 세계관이 없으면 기본 유형이다(`CharacterViewModel`과 같다). */
     private suspend fun typesFor(universeId: Long?): List<String> =

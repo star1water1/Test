@@ -129,6 +129,18 @@ interface CharacterStateChangeDao {
     """)
     suspend fun getUnassignedCharactersWithFieldKey(oldKey: String): List<Long>
 
+    /**
+     * **전역 구역 필드를 쓰는** 캐릭터 중 이 키의 이력을 든 것 — 작품이 없거나, 작품이 세계관에 들지 않았다.
+     * 둘 다 폼이 전역 구역 필드를 받는 갈래다(`CharacterFormFields`). 처분은 `UnassignedHistoryScope.planGlobal`이 정한다.
+     */
+    @Query("""
+        SELECT DISTINCT c.id FROM characters c
+        JOIN character_state_changes s ON s.characterId = c.id
+        LEFT JOIN novels n ON n.id = c.novelId
+        WHERE (c.novelId IS NULL OR n.universeId IS NULL) AND s.fieldKey = :fieldKey
+    """)
+    suspend fun getGlobalScopeCharactersWithFieldKey(fieldKey: String): List<Long>
+
     /** 가려낸 캐릭터만 이관한다 (B-13) — 대상은 `UnassignedHistoryScope`가 고른다. */
     @Query("""
         UPDATE character_state_changes SET fieldKey = :newKey

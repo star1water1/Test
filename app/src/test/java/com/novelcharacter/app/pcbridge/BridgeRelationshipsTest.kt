@@ -492,4 +492,41 @@ class BridgeRelationshipsTest {
         assertEquals(10, row.intensity)
         assertFalse(row.isBidirectional)
     }
+
+    /**
+     * **방향을 뒤집어도 호칭의 주인은 그대로다** (코덱스 검토 2026.12.04). 10이 20을 '형'이라 부르고
+     * 20이 10을 '동생'이라 부르는 단방향 10→20 관계를 20 쪽에서 보며 '이 인물에서 상대로'(20→10)로
+     * 바꾸면 양 끝이 뒤집힌다 — 호칭 칸도 따라 옮겨야 한다.
+     */
+    @Test
+    fun toRow_flippingDirectionKeepsWhoSaysWhichLabel() {
+        val existing = rel(end1 = 10, end2 = 20, bidirectional = false).copy(labelFrom1 = "형", labelFrom2 = "동생")
+        val row = BridgeRelationships.toRow(20, draft(other = 10, bidirectional = false, outgoing = true), existing)
+        assertEquals(20, row.characterId1)
+        assertEquals("동생", row.labelFrom1)
+        assertEquals("형", row.labelFrom2)
+    }
+
+    /** 웹이 적은 호칭은 **보는 인물 축**이다 — 저장 축으로 돌려 적고, 빈 글자는 지운다. */
+    @Test
+    fun toRow_submittedLabelsAreFromTheViewersSide() {
+        val existing = rel(end1 = 10, end2 = 20).copy(labelFrom1 = "형", labelFrom2 = "동생")
+        val edited = draft(other = 10).copy(labelMine = "누나", labelTheirs = "")
+        val row = BridgeRelationships.toRow(20, edited, existing)
+        assertEquals(10, row.characterId1)
+        assertNull(row.labelFrom1)
+        assertEquals("누나", row.labelFrom2)
+    }
+
+    @Test
+    fun describe_and_parseDraft_carryLabelsOnTheViewersSide() {
+        val existing = rel(end1 = 10, end2 = 20).copy(labelFrom1 = "형", labelFrom2 = "동생")
+        val view = BridgeRelationships.describe(listOf(existing), 20, mapOf(10L to "A", 20L to "B"), emptyMap()).single()
+        assertEquals("동생", view.labelMine)
+        assertEquals("형", view.labelTheirs)
+        val parsed = BridgeRelationships.parseDraft("""{"otherCharacterId":10,"type":"연인","intensity":5,"labelMine":" 누나 "}""")
+            as BridgeRelationships.DraftResult.Parsed
+        assertEquals("누나", parsed.draft.labelMine)
+        assertNull(parsed.draft.labelTheirs)
+    }
 }
