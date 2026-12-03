@@ -112,7 +112,7 @@ class CharacterFormSaveTest {
         val renamedValue = requireNotNull(values.getValue(characterId, field.id))
         val renamedHistory = history.getChangesByFieldKeyForUniverse(1, "hair").single()
         val restore = listOf(
-            ColorSlotEdits.Rewrite("character/${renamedValue.id}", "root: #112233, tip: blue", renamedValue.value),
+            ColorSlotEdits.Rewrite("character-of/$characterId", "root: #112233, tip: blue", renamedValue.value),
             ColorSlotEdits.Rewrite("history/${renamedHistory.id}", "root: #DDEEFF", renamedHistory.newValue)
         ).map(ColorSlotEdits.Rewrite::reversed)
         val trash = TrashRepository(db)
@@ -124,6 +124,9 @@ class CharacterFormSaveTest {
         assertNull(trash.restoreSnapshot(snapshot.id, consentedRevert = true))
         assertEquals(renamedValue.value, values.getValue(characterId, field.id)?.value)
         history.update(renamedHistory)
+        // 캐릭터 저장은 값 행을 지우고 새 id로 다시 넣는다 — 백업은 행 id가 아니라 주인으로 대상을 찾아야 한다.
+        values.replaceAllByCharacter(characterId, listOf(renamedValue.copy(id = 0)))
+        assertTrue(values.getValue(characterId, field.id)!!.id != renamedValue.id)
         assertNull(trash.previewRestore(snapshot.id)?.blocker)
         assertNotNull(trash.restoreSnapshot(snapshot.id, consentedRevert = true))
         assertEquals(field.config, db.fieldDefinitionDao().getFieldById(field.id)?.config)

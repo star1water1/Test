@@ -445,7 +445,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         var detached = 0
         val affected = sortedMapOf<String, String>()
         val rewrites = ArrayList<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>()
-        visitColorValueRows(field) { key, value, _ ->
+        visitColorValueRows(field) { key, _, value, _ ->
             val result = edits.apply(value)
             renamed += result.renamedCount
             detached += result.detachedCount
@@ -482,27 +482,33 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         val pending = rewrites.associateBy { it.rowKey }
         if (pending.size != rewrites.size) return null
         val writes = ArrayList<suspend () -> Unit>(pending.size)
-        visitColorValueRows(field) { key, value, save ->
-            val rewrite = pending[key] ?: return@visitColorValueRows
+        visitColorValueRows(field) { key, legacyKey, value, save ->
+            val rewrite = pending[key] ?: pending[legacyKey] ?: return@visitColorValueRows
             if (value == rewrite.before) writes.add { save(rewrite.after) }
         }
         return writes.takeIf { it.size == pending.size }
     }
 
+    /**
+     * 키는 값 행의 id가 아니라 "주인"이다. 캐릭터 저장(replaceAllByCharacter)은 값 행을 지우고 새 id로 다시 넣으므로
+     * 행 id를 키로 삼으면 이름 바꾸기 백업이 영영 복원 불가(STALE_COLOR_SLOT_VALUES)가 된다. 필드는 호출마다 하나이고
+     * (주인, 필드)는 유일 색인이라 주인 id만으로 한 행이 정해진다. 덮어쓰기 전 "before 값 일치" 검사는 그대로 둔다.
+     * 두 번째 키(행 id)는 옛 백업을 읽기 위한 것이다. 이력 행은 저장 때 다시 넣지 않으므로 id가 곧 주인이다.
+     */
     private suspend fun visitColorValueRows(
-        field: FieldDefinition, visit: suspend (String, String, suspend (String) -> Unit) -> Unit
+        field: FieldDefinition, visit: suspend (String, String, String, suspend (String) -> Unit) -> Unit
     ) {
         for (row in charValueDao.getValuesByFieldDef(field.id)) {
-            visit("character/${row.id}", row.value) { charValueDao.update(row.copy(value = it)) }
+            visit("character-of/${row.characterId}", "character/${row.id}", row.value) { charValueDao.update(row.copy(value = it)) }
         }
         for (row in novelValueDao.getValuesByFieldDef(field.id)) {
-            visit("novel/${row.id}", row.value) { novelValueDao.update(row.copy(value = it)) }
+            visit("novel-of/${row.novelId}", "novel/${row.id}", row.value) { novelValueDao.update(row.copy(value = it)) }
         }
         for (row in eventValueDao.getValuesByFieldDef(field.id)) {
-            visit("event/${row.id}", row.value) { eventValueDao.update(row.copy(value = it)) }
+            visit("event-of/${row.eventId}", "event/${row.id}", row.value) { eventValueDao.update(row.copy(value = it)) }
         }
         for (row in scanStateChanges(field).changes) {
-            visit("history/${row.id}", row.newValue) { stateChangeDao.update(row.copy(newValue = it)) }
+            visit("history/${row.id}", "history/${row.id}", row.newValue) { stateChangeDao.update(row.copy(newValue = it)) }
         }
     }
 
