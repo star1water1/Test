@@ -10,18 +10,28 @@ internal class ColorPickerPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("color_picker_ui_state", Context.MODE_PRIVATE)
 
     /**
-     * 창에서 바꾼 '사전 색에 맞추기'는 **그때의 필드 기본값과 함께** 적는다. 필드 설정의 기본값이 그 뒤에 바뀌면
-     * 창의 기억은 버리고 새 기본값을 따른다 — 설정에서 방금 바꾼 것이 무시되지 않는다(설계 3-C v0.22).
-     * 기본값이 함께 적히지 않은 옛 기억도 같은 이유로 버린다.
+     * '사전 색에 맞추기'는 **나중에 바꾼 쪽이 이긴다**(설계 3-C v0.23). 창의 기억은 바꾼 시각과 함께 적고,
+     * 필드 설정은 기본값을 바꾼 시각(`snapDefaultChangedAt`)을 설정에 함께 적는다. 기억이 그보다 늦을 때만 쓰고,
+     * 아니면 **지운다** — 다시 비교하지 않는다. 앞 판은 "기억할 때의 기본값과 같은가"로 순서를 흉내 내어,
+     * 기본값이 끔→켬→끔으로 돌아오면 버렸어야 할 기억이 되살아났다(코덱스 검토 2026.12.04).
+     * 시각 없이 적힌 옛 기억(`snap_default_`)도 지운다.
      */
-    fun snap(fieldId: Long, default: Boolean): Boolean {
-        val overridden = "snap_default_" + fieldId
-        if (!prefs.contains(overridden) || prefs.getBoolean(overridden, default) != default) return default
-        return prefs.getBoolean("snap_" + fieldId, default)
+    fun snap(fieldId: Long, config: ColorFieldConfig): Boolean {
+        val at = prefs.getLong(SNAP_AT + fieldId, 0L)
+        if (at > config.snapDefaultChangedAt) return prefs.getBoolean(SNAP + fieldId, config.snapDefault)
+        prefs.edit().remove(SNAP + fieldId).remove(SNAP_AT + fieldId).remove(LEGACY_SNAP_DEFAULT + fieldId).apply()
+        return config.snapDefault
     }
 
-    fun setSnap(fieldId: Long, value: Boolean, default: Boolean) {
-        prefs.edit().putBoolean("snap_" + fieldId, value).putBoolean("snap_default_" + fieldId, default).apply()
+    fun setSnap(fieldId: Long, value: Boolean, now: Long = System.currentTimeMillis()) {
+        prefs.edit().putBoolean(SNAP + fieldId, value).putLong(SNAP_AT + fieldId, now)
+            .remove(LEGACY_SNAP_DEFAULT + fieldId).apply()
+    }
+
+    private companion object {
+        const val SNAP = "snap_"
+        const val SNAP_AT = "snap_at_"
+        const val LEGACY_SNAP_DEFAULT = "snap_default_"
     }
 
     fun family(fieldId: Long): ColorFamily {

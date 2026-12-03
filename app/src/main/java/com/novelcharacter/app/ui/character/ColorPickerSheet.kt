@@ -686,7 +686,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     private fun snapControl() = MaterialSwitch(requireContext()).apply {
         setText(R.string.color_settings_snap)
         isChecked = snap
-        setOnCheckedChangeListener { _, checked -> snap = checked; prefs.setSnap(fieldId, checked, config.snapDefault) }
+        setOnCheckedChangeListener { _, checked -> snap = checked; prefs.setSnap(fieldId, checked) }
     }
 
     private fun chooseFamily() {
@@ -863,7 +863,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         tab = saved?.getString("tab")?.let { name -> Tab.entries.firstOrNull { it.name == name } }
             ?: if (requireArguments().getBoolean("random")) Tab.RANDOM else Tab.FAMILY
         range = saved?.getString("range")?.let { name -> ColorFieldConfig.Range.entries.firstOrNull { it.name == name } }
-        snap = saved?.getBoolean("snap") ?: prefs.snap(fieldId, config.snapDefault)
+        snap = saved?.getBoolean("snap") ?: prefs.snap(fieldId, config)
         reference = saved?.getString("reference")
         image = saved?.getInt("image") ?: 0
         zoom.addAll(saved?.getIntArray("zoom")?.toList().orEmpty())

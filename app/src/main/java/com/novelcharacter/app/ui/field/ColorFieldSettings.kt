@@ -173,6 +173,8 @@ internal class ColorFieldSettings(
         mode = modes.getOrElse(mode.selectedItemPosition) { ColorFieldConfig.Mode.SINGLE },
         slots = slots.map { it.name.trim() },
         snapDefault = snap.isChecked,
+        // 기본값을 바꾼 저장만 시각을 새로 적는다 — 그 앞의 창 기억은 이 시각보다 이르므로 버려진다(설계 3-C).
+        snapDefaultChangedAt = if (snap.isChecked != initial.snapDefault) System.currentTimeMillis() else initial.snapDefaultChangedAt,
         packs = packs,
         random = initial.random.copy(
             enabled = randomSwitch.isChecked,
