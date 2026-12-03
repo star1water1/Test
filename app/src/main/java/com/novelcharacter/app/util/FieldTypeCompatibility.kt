@@ -48,7 +48,7 @@ object FieldTypeCompatibility {
     fun isValueCompatible(value: String, newType: FieldType?): Boolean = when (newType) {
         FieldType.NUMBER -> value.toDoubleOrNull() != null
         FieldType.GRADE -> value.toIntOrNull() != null
-        FieldType.SELECT, FieldType.TEXT, FieldType.MULTI_TEXT -> true
+        FieldType.SELECT, FieldType.TEXT, FieldType.MULTI_TEXT, FieldType.COLOR -> true
         // 구조화 입력은 기존 텍스트와 호환되지 않는다.
         FieldType.BODY_SIZE -> false
         // 수식 필드의 값은 파생이라 기존 저장값과 무관하다.

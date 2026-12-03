@@ -103,6 +103,7 @@
 
     <!-- 일치 기준 (B-179 — '매칭'은 엑셀 왕복의 레코드 대응 하나로 못박혀 있다. R-48) -->
     <TextView
+        android:id="@+id/matchModeLabel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/search_filter_match_mode"

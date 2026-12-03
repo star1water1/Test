@@ -224,6 +224,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
         )
         // ✨ 필드별 AI 진입 (A-3) — 편집 화면과 같은 분기(서술형/짧은 값), 같은 컨텍스트 조립기.
         // 핸들러를 설정하면 폼 빌더가 편집 가능 필드에 ✨을 자동으로 붙인다.
+        formBuilder.colorImages = { imageStrip.paths.toList() }
         formBuilder.aiSuggestHandler = { field ->
             val targetId = displayedCharacter?.id ?: -1L
             if (com.novelcharacter.app.data.model.NarrativeMode.isNarrative(field)) {
@@ -257,6 +258,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                 )
 
                 override fun collectFieldValues(characterId: Long) = formBuilder.collectFieldValues(characterId)
+                override fun colorNamesForSave() = formBuilder.colorNamesForSave()
                 override fun coveredFieldDefinitionIds() = formBuilder.coveredFieldDefinitionIds()
                 override fun validateRequiredFields() = formBuilder.validateRequiredFields()
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()

@@ -134,6 +134,7 @@ class StatsFieldInsightFragment : Fragment() {
             }
 
             // 각 분석 결과 렌더링
+            insight.colorDistribution?.let { cardContent.addView(ColorAnalysisPanel(requireContext(), it)) }
             insight.analysisResults.forEach { result ->
                 cardContent.addView(renderAnalysisResult(result, insight))
             }

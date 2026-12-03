@@ -82,9 +82,13 @@ class DefaultFieldViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /** 템플릿 정의만 고친다 — **퍼뜨리지 않는다**(명시적 전파. 설계 1-3). */
-    fun saveTemplate(template: DefaultFieldTemplate) = viewModelScope.launch {
+    fun saveTemplate(
+        template: DefaultFieldTemplate,
+        colorEdits: com.novelcharacter.app.util.color.ColorSlotEdits?,
+        onSaved: (DefaultFieldTemplate) -> Unit
+    ) = viewModelScope.launch {
         try {
-            repository.updateTemplate(template)
+            onSaved(repository.updateTemplate(template, colorEdits))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save default field", e)
             reportResult(_result, OpResult.failure(OpResult.CAT_FIELD,
@@ -158,8 +162,11 @@ class DefaultFieldViewModel(application: Application) : AndroidViewModel(applica
                 app.getString(R.string.default_field_propagated, r.changed)))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to propagate default field", e)
+            val detail = if (e is com.novelcharacter.app.data.repository.DefaultFieldTemplateRepository.StaleColorPropagation) {
+                app.getString(R.string.color_slot_stale)
+            } else e.message
             reportResult(_result, OpResult.failure(OpResult.CAT_FIELD,
-                app.getString(R.string.result_field_update_failed), e.message))
+                app.getString(R.string.result_field_update_failed), detail))
         }
     }
 

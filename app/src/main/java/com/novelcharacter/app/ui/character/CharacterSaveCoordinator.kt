@@ -88,6 +88,7 @@ class CharacterSaveCoordinator(
         /** 현재 폼 입력의 스냅샷 (중복 다이얼로그 결과가 회전 후 도착해도 최신 폼 기준으로 재구성) */
         fun snapshot(): FormSnapshot
         fun collectFieldValues(characterId: Long): List<CharacterFieldValue>
+        fun colorNamesForSave(): Map<Long, Map<String, String>> = emptyMap()
 
         /**
          * 폼이 실제로 렌더한 필드 정의 id 집합 — 저장 시 **폼의 권한 범위**가 된다 (N2).
@@ -473,6 +474,7 @@ class CharacterSaveCoordinator(
         val nameBankEntryId = host.requestedNameBankEntryId()
         // 뷰 수명을 떠나기 전에 폼의 토글 값을 얼린다(위 스냅샷과 같은 이유).
         val deathLinked = host.deathWhileAliveLinked()
+        val colorNames = host.colorNamesForSave()
         val updating = isUpdate && targetCharacterId != -1L
         val fieldValues = resolvedFieldValues?.map { it.copy(characterId = if (updating) targetCharacterId else -1L) }
             ?: host.collectFieldValues(if (updating) targetCharacterId else -1L)
@@ -495,7 +497,7 @@ class CharacterSaveCoordinator(
         // Freeze every form input before leaving the view lifetime. File effects follow commit.
         viewModel.startFormSave {
             val saved = viewModel.persistForm(character, fieldValues, tagList, coveredIds, updating,
-                crossUniv, scopeMove.leavingUniverse)
+                crossUniv, scopeMove.leavingUniverse, colorNames)
             val deleted = withContext(Dispatchers.IO) {
                 resyncAutoLink()
                 if (updating) cleanupRemovedImages(previousPaths, snapshot.imagePaths)

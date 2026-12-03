@@ -35,6 +35,7 @@ object HelpDialog {
         INPUT_MODE(R.string.help_input_mode_title, R.string.help_input_mode_body),
         INITIAL_VALUES(R.string.help_initial_values_title, R.string.help_initial_values_body),
         GRADE_VALUES(R.string.help_grade_values_title, R.string.help_grade_values_body),
+        COLOR_FIELD(R.string.color_settings_title, R.string.help_color_field_body),
 
         /**
          * 정리 폴더 사용법 — H1~H12와 달리 **기능 전체**를 설명하므로 본문이 길다.

@@ -198,3 +198,19 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.room:room-testing:2.7.0")
 }
+
+tasks.register<JavaExec>("generateBundledColorPacks") {
+    group = "build setup"
+    description = "Regenerates the bundled color packs from the approved color workbook."
+    val source = providers.gradleProperty("colorDictionaryWorkbook")
+    val output = layout.projectDirectory.file("src/main/assets/color_packs/bundled.tsv.gzip")
+    val unitTest = tasks.named<Test>("testDebugUnitTest")
+    dependsOn("compileDebugUnitTestKotlin", "bundleDebugClassesToRuntimeJar")
+    mainClass.set("com.novelcharacter.app.util.color.BundledColorPackGenerator")
+    doFirst {
+        require(source.isPresent) { "Pass -PcolorDictionaryWorkbook=<path to the source workbook>" }
+        classpath = project.files(unitTest.get().classpath.files)
+        workingDir(rootProject.projectDir)
+        args(source.get(), output.asFile.absolutePath)
+    }
+}

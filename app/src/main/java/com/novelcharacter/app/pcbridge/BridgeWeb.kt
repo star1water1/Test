@@ -365,6 +365,39 @@ function fieldNode(f) {
     t.value = f.value || '';
     t.addEventListener('input', touch);
     w.appendChild(t);
+    if (f.colorMode === 'slots') {
+      f.slotColors = Object.create(null);
+      (f.colorSlots || []).forEach(function (slot, index) {
+        var pickerId = 'color_' + f.id + '_' + index;
+        var picker = el('input', { type:'color', id:pickerId });
+        if (slot.code) picker.value = slot.code;
+        var row = el('div');
+        row.appendChild(el('label', { for:pickerId }, slot.name));
+        row.appendChild(picker);
+        w.appendChild(row);
+        picker.addEventListener('change', function () {
+          f.slotColors[slot.name] = picker.value.toUpperCase();
+          touch();
+        });
+      });
+      if (f.colorSlots && f.colorSlots.length) {
+        w.appendChild(el('p', { class:'desc' }, '선택한 색은 저장할 때 해당 칸에 적용됩니다.'));
+      }
+    } else if (f.colorMode) {
+      var color = el('input', { type:'color', 'aria-label':'색 고르기' });
+      function syncSwatch() {
+        var text = t.value.trim();
+        if (/^#[A-Fa-f0-9]{6}$/.test(text)) color.value = text;
+      }
+      syncSwatch();
+      t.addEventListener('input', syncSwatch);
+      color.addEventListener('change', function () {
+        var code = color.value.toUpperCase();
+        t.value = f.colorMode === 'single' || !t.value.trim() ? code : t.value + ', ' + code;
+        touch();
+      });
+      w.appendChild(color);
+    }
   }
   if (f.description) w.appendChild(el('p', { class:'desc' }, f.description));
   return w;
@@ -399,7 +432,10 @@ function collect() {
       fields[f.id] = parts;
     } else {
       var n2 = document.getElementById('fd_' + f.id);
-      fields[f.id] = n2 ? n2.value : '';
+      var raw = n2 ? n2.value : '';
+      fields[f.id] = f.slotColors && Object.keys(f.slotColors).length
+        ? { raw:raw, slotColors:Object.assign(Object.create(null), f.slotColors) }
+        : raw;
     }
   });
   function v(id) { var n = document.getElementById('f_' + id); return n ? n.value : ''; }
@@ -416,27 +452,46 @@ function collect() {
 function submit(advance) {
   if (state.saving || state.id === null) return;
   state.saving = true;
+  var savingState = state;
+  var payload = collect();
   setStatus('저장하는 중입니다.');
   api('/api/character/' + state.id, {
     method:'POST',
     headers:{ 'Content-Type':'application/json' },
-    body: JSON.stringify(collect())
+    body: JSON.stringify(payload)
   }).then(function (r) {
     return r.json().then(function (d) { return { ok:r.ok, status:r.status, body:d }; });
   }).then(function (res) {
+    if (state !== savingState) return;
     state.saving = false;
     if (res.ok) {
       state.dirty = false; state.resolve = {};
+      var updated = res.body.updatedColorFields || {};
+      state.fields.forEach(function (f) {
+        if (!Object.prototype.hasOwnProperty.call(updated, f.id)) return;
+        var sent = payload.fields[f.id];
+        var input = document.getElementById('fd_' + f.id);
+        if (!input || input.value !== sent.raw) {
+          state.dirty = true;
+          return;
+        }
+        input.value = updated[f.id];
+        Object.keys(sent.slotColors).forEach(function (name) {
+          if (f.slotColors[name] === sent.slotColors[name]) delete f.slotColors[name];
+        });
+        if (Object.keys(f.slotColors).length) state.dirty = true;
+      });
       var extra = '';
       if (res.body.preserved > 0) extra = ' 화면에 없는 값 ' + res.body.preserved + '개는 그대로 두었습니다.';
-      setStatus('저장했습니다.' + extra, 'saved');
+      setStatus(state.dirty ? '저장 후 새 변경이 있습니다.' : '저장했습니다.' + extra, state.dirty ? '' : 'saved');
       loadList(document.getElementById('novel').value);
-      if (advance) goNext();
+      if (advance && !state.dirty) goNext();
       return;
     }
     if (res.body && res.body.gate) { showGate(res.body); return; }
     setStatus('저장하지 못했습니다. ' + ((res.body && res.body.message) || ''), 'failed');
   }).catch(function () {
+    if (state !== savingState) return;
     state.saving = false;
     setStatus('폰과 연결이 끊겼습니다. 케이블이나 와이파이를 확인해 주십시오.', 'failed');
   });

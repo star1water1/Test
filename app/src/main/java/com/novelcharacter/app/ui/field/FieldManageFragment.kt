@@ -95,6 +95,9 @@ class FieldManageFragment : Fragment() {
         ) { _, bundle ->
             val json = bundle.getString(FieldEditDialog.RESULT_FIELD_JSON) ?: return@setFragmentResultListener
             val savedField = Gson().fromJson(json, FieldDefinition::class.java)
+            val slots = bundle.getString(FieldEditDialog.RESULT_COLOR_SLOTS)?.let {
+                Gson().fromJson(it, com.novelcharacter.app.util.color.ColorSlotEdits.Preview::class.java)
+            }
             val wantsDefault = bundle.getBoolean(FieldEditDialog.RESULT_DEFAULT_FIELD, false)
             // 스위치를 끈 것이 **해제**인지 아닌지는 종전 상태가 정한다. 다이얼로그는 config를
             // 건드리지 않으므로 돌아온 필드의 표식이 곧 종전 상태다(B-119).
@@ -106,9 +109,9 @@ class FieldManageFragment : Fragment() {
             } else if (!wantsDefault && wasLinked) {
                 // 해제는 **모든 세계관**에 걸린다 — 스위치 하나가 그만큼 넓게 미치므로 먼저 묻는다.
                 // 되돌릴 수 있는 조작이지만(다시 켜면 된다), 되돌릴 수 있음과 예고 없음은 다르다.
-                confirmUnlinkDefaultField(savedField)
+                confirmUnlinkDefaultField(savedField, slots)
             } else {
-                viewModel.updateField(savedField, defaultField = wantsDefault)
+                viewModel.updateField(savedField, defaultField = wantsDefault, colorSlots = slots)
             }
         }
     }
@@ -119,17 +122,17 @@ class FieldManageFragment : Fragment() {
      * 취소가 저장까지 물리지 않는 것은, 사용자가 고친 이름·설정은 스위치와 무관하게 그 세계관에
      * 저장하려던 것이기 때문이다. 물리는 것은 스위치 하나뿐이다.
      */
-    private fun confirmUnlinkDefaultField(field: FieldDefinition) {
+    private fun confirmUnlinkDefaultField(field: FieldDefinition, slots: com.novelcharacter.app.util.color.ColorSlotEdits.Preview?) {
         com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.default_field_unlink_confirm_title)
             .setMessage(R.string.default_field_unlink_confirm)
             .setPositiveButton(R.string.default_field_action_unlink) { _, _ ->
-                viewModel.updateField(field, defaultField = false)
+                viewModel.updateField(field, defaultField = false, colorSlots = slots)
             }
             .setNegativeButton(R.string.cancel) { _, _ ->
-                viewModel.updateField(field, defaultField = true)
+                viewModel.updateField(field, defaultField = true, colorSlots = slots)
             }
-            .setOnCancelListener { viewModel.updateField(field, defaultField = true) }
+            .setOnCancelListener { viewModel.updateField(field, defaultField = true, colorSlots = slots) }
             .show()
     }
 

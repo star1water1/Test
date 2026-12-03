@@ -35,6 +35,17 @@ class CharacterAdapter(
 
     private var isSelectionMode = false
     private var selectedIds = setOf<Long>()
+    private var colorDots: Map<Long, List<com.novelcharacter.app.ui.character.CharacterViewModel.ColorDot>> = emptyMap()
+
+    fun setColorDots(dots: Map<Long, List<com.novelcharacter.app.ui.character.CharacterViewModel.ColorDot>>) {
+        val previous = colorDots
+        if (dots == previous) return
+        colorDots = dots
+        for (position in 0 until itemCount) {
+            val id = itemAt(position).id
+            if (dots[id] != previous[id]) notifyItemChanged(position, COLOR_DOTS)
+        }
+    }
 
     // Thumbnail cache - max 20MB
     private val thumbnailCache: LruCache<String, Bitmap> = run {
@@ -110,6 +121,11 @@ class CharacterAdapter(
         holder.bind(itemAt(position))
     }
 
+    override fun onBindViewHolder(holder: CharacterViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == COLOR_DOTS }) holder.bindColorDots(itemAt(position).id)
+        else super.onBindViewHolder(holder, position, payloads)
+    }
+
     override fun onViewRecycled(holder: CharacterViewHolder) {
         super.onViewRecycled(holder)
         holder.cancelLoad()
@@ -145,6 +161,7 @@ class CharacterAdapter(
         }
 
         fun bind(character: Character) {
+            bindColorDots(character.id)
             binding.characterName.text = if (character.isPinned) {
                 binding.root.context.getString(R.string.pinned_name_format, character.name)
             } else {
@@ -281,6 +298,23 @@ class CharacterAdapter(
             loadCharacterImage(character, paths, idx)
         }
 
+        fun bindColorDots(characterId: Long) {
+            val row = binding.characterColorDots
+            row.removeAllViews()
+            val dots = colorDots[characterId].orEmpty()
+            row.visibility = if (dots.isEmpty()) View.GONE else View.VISIBLE
+            val density = row.resources.displayMetrics.density
+            val size = (9 * density).toInt()
+            for ((name, value) in dots) {
+                row.addView(View(row.context).apply {
+                    background = com.novelcharacter.app.ui.character.ColorSwatchDrawable.of(row.context, value)
+                        ?.apply { shape = android.graphics.drawable.GradientDrawable.OVAL }
+                    contentDescription = name + " · " + value.raw
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                }, android.widget.LinearLayout.LayoutParams(size, size).apply { marginEnd = (4 * density).toInt() })
+            }
+        }
+
         private fun loadCharacterImage(character: Character, paths: List<String>, idx: Int) {
             loadJob?.cancel()
             binding.characterImage.setImageResource(R.drawable.ic_character_placeholder)
@@ -327,6 +361,7 @@ class CharacterAdapter(
     }
 
     companion object {
+        private const val COLOR_DOTS = "color_dots"
         private val gson = Gson()
         private val imagePathsType = object : TypeToken<List<String>>() {}.type
     }

@@ -249,6 +249,9 @@ data class FieldDefinitionSnapshot(
      */
     val globalScope: Boolean = false,
 
+    /** Changes required when restoring names of existing color slots. Null for older snapshots. */
+    val colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null,
+
     // ── 삭제 갈래(KIND_DELETE) 전용 — 덮어쓰기 백업에서는 전부 비어 있다 (R-2: 전부 nullable) ──
 
     /**

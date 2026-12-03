@@ -41,11 +41,15 @@ open class Context {
     fun getString(id: Int): String = ""
     fun getString(id: Int, vararg args: Any?): String = ""
     val resources: android.content.res.Resources get() = android.content.res.Resources()
+    val theme: android.content.res.Resources.Theme get() = android.content.res.Resources.Theme()
 }
 EOF
 cat > "$WORK/ResourcesStub.kt" <<'EOF'
 package android.content.res
 class Resources {
+    class Theme {
+        fun resolveAttribute(resId: Int, outValue: android.util.TypedValue, resolveRefs: Boolean): Boolean = false
+    }
     val displayMetrics: android.util.DisplayMetrics get() = android.util.DisplayMetrics()
     val configuration: Configuration get() = Configuration()
 }
@@ -73,6 +77,7 @@ annotation class SuppressLint(vararg val value: String)
 EOF
 cat > "$WORK/OsStub.kt" <<'EOF'
 package android.os
+object SystemClock { fun elapsedRealtime(): Long = 0L }
 // 길게 누르기 타이머용 — View.getHandler()가 돌려주는 것이다.
 class Handler {
     fun removeCallbacks(r: Runnable) {}
@@ -83,9 +88,18 @@ cat > "$WORK/UtilStub.kt" <<'EOF'
 package android.util
 class DisplayMetrics {
     @JvmField var density: Float = 1f
+    @JvmField var scaledDensity: Float = 1f
     @JvmField var heightPixels: Int = 0
 }
 interface AttributeSet
+class TypedValue {
+    @JvmField var resourceId: Int = 0
+    @JvmField var data: Int = 0
+    companion object {
+        const val COMPLEX_UNIT_SP: Int = 2
+        fun applyDimension(unit: Int, value: Float, metrics: DisplayMetrics): Float = value
+    }
+}
 // 실제 API는 int를 돌려주는 static 메서드다.
 object Log {
     fun w(tag: String, msg: String): Int = 0
@@ -97,19 +111,30 @@ package android.graphics
 class Color {
     companion object {
         const val BLACK: Int = 0; const val WHITE: Int = 0; const val TRANSPARENT: Int = 0
+        const val RED: Int = 0xFFFF0000.toInt()
+        const val YELLOW: Int = 0xFFFFFF00.toInt()
+        const val GREEN: Int = 0xFF00FF00.toInt()
+        const val CYAN: Int = 0xFF00FFFF.toInt()
+        const val BLUE: Int = 0xFF0000FF.toInt()
+        const val MAGENTA: Int = 0xFFFF00FF.toInt()
         fun rgb(red: Int, green: Int, blue: Int): Int = 0
         fun argb(alpha: Int, red: Int, green: Int, blue: Int): Int = 0
         fun red(color: Int): Int = 0
         fun green(color: Int): Int = 0
         fun blue(color: Int): Int = 0
+        fun alpha(color: Int): Int = 0
+        fun colorToHSV(color: Int, hsv: FloatArray) {}
         // 실제 API는 형식이 어긋나면 IllegalArgumentException을 던진다 — 부르는 쪽이
         // try/catch로 감싸는 것이 그래서다(코틀린은 검사 예외가 없어 시그니처에 안 적힌다).
         fun parseColor(colorString: String): Int = 0
     }
 }
-class Paint(flags: Int) {
+open class Paint(flags: Int) {
     constructor() : this(0)
-    companion object { const val ANTI_ALIAS_FLAG: Int = 1 }
+    companion object {
+        const val ANTI_ALIAS_FLAG: Int = 1
+        const val FILTER_BITMAP_FLAG: Int = 2
+    }
     enum class Style { FILL, STROKE, FILL_AND_STROKE }
     enum class Join { MITER, ROUND, BEVEL }
     enum class Cap { BUTT, ROUND, SQUARE }
@@ -124,6 +149,13 @@ class Paint(flags: Int) {
     var textAlign: Align = Align.LEFT
     var isFakeBoldText: Boolean = false
     var pathEffect: PathEffect? = null
+    var shader: Shader? = null
+    var isFilterBitmap: Boolean = false
+    class FontMetrics {
+        @JvmField var ascent: Float = 0f
+        @JvmField var descent: Float = 0f
+    }
+    val fontMetrics: FontMetrics get() = FontMetrics()
     fun measureText(text: String): Float = 0f
     fun descent(): Float = 0f
     fun ascent(): Float = 0f
@@ -133,6 +165,9 @@ open class PathEffect
 class DashPathEffect(intervals: FloatArray, phase: Float) : PathEffect()
 class CornerPathEffect(radius: Float) : PathEffect()
 class Path {
+    enum class Direction { CW, CCW }
+    fun addOval(oval: RectF, dir: Direction) {}
+    fun addCircle(x: Float, y: Float, radius: Float, dir: Direction) {}
     fun reset() {}
     fun rewind() {}
     fun moveTo(x: Float, y: Float) {}
@@ -157,6 +192,46 @@ class RectF() {
     fun set(left: Float, top: Float, right: Float, bottom: Float) {}
     fun centerX(): Float = 0f
     fun centerY(): Float = 0f
+    val isEmpty: Boolean get() = true
+    fun width(): Float = 0f
+    fun height(): Float = 0f
+    fun contains(x: Float, y: Float): Boolean = false
+}
+class Rect(@JvmField var left: Int, @JvmField var top: Int, @JvmField var right: Int, @JvmField var bottom: Int)
+open class Shader { enum class TileMode { CLAMP, REPEAT, MIRROR, DECAL } }
+class SweepGradient(cx: Float, cy: Float, colors: IntArray, positions: FloatArray?) : Shader()
+class RadialGradient(cx: Float, cy: Float, radius: Float, color0: Int, color1: Int, tileMode: Shader.TileMode) : Shader()
+class Typeface { companion object { const val BOLD: Int = 1 } }
+class ColorSpace {
+    enum class Named { SRGB }
+    companion object { fun get(name: Named): ColorSpace = ColorSpace() }
+}
+class Bitmap {
+    enum class Config { ARGB_8888 }
+    val width: Int get() = 0
+    val height: Int get() = 0
+    fun recycle() {}
+    fun getPixel(x: Int, y: Int): Int = 0
+    companion object {
+        fun createBitmap(source: Bitmap, x: Int, y: Int, width: Int, height: Int, matrix: Matrix?, filter: Boolean): Bitmap = Bitmap()
+    }
+}
+class BitmapFactory {
+    class Options {
+        @JvmField var inPreferredConfig: Bitmap.Config? = null
+        @JvmField var inPreferredColorSpace: ColorSpace? = null
+        @JvmField var inJustDecodeBounds: Boolean = false
+        @JvmField var outWidth: Int = 0
+        @JvmField var outHeight: Int = 0
+    }
+    companion object { fun decodeFile(pathName: String, opts: Options?): Bitmap? = null }
+}
+class BitmapRegionDecoder {
+    val width: Int get() = 0
+    val height: Int get() = 0
+    fun decodeRegion(rect: Rect, options: BitmapFactory.Options?): Bitmap? = null
+    fun recycle() {}
+    companion object { fun newInstance(pathName: String, isShareable: Boolean): BitmapRegionDecoder? = null }
 }
 class Canvas {
     fun save(): Int = 0
@@ -174,6 +249,7 @@ class Canvas {
     // 좌표 7개짜리 오버로드는 API 21에 들어왔다(앱의 minSdk는 26이라 쓸 수 있다).
     fun drawRoundRect(left: Float, top: Float, right: Float, bottom: Float, rx: Float, ry: Float, paint: Paint) {}
     fun drawText(text: String, x: Float, y: Float, paint: Paint) {}
+    fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {}
 }
 // 확대·이동을 다루는 뷰가 쓰는 행렬 (B-166 — `ui/character/ZoomableImageView.kt`).
 // 실제 API는 `post*`가 **Boolean을 돌려준다**(성공 여부). void로 적으면 반환값을 쓰는
@@ -182,10 +258,17 @@ class Matrix {
     fun reset() {}
     fun postScale(sx: Float, sy: Float, px: Float, py: Float): Boolean = true
     fun postTranslate(dx: Float, dy: Float): Boolean = true
+    fun postScale(sx: Float, sy: Float): Boolean = true
+    fun postRotate(degrees: Float): Boolean = true
 }
 EOF
 cat > "$WORK/ViewStub.kt" <<'EOF'
 package android.view
+object HapticFeedbackConstants { const val CLOCK_TICK: Int = 4 }
+class ViewConfiguration {
+    val scaledTouchSlop: Int get() = 0
+    companion object { fun get(context: android.content.Context): ViewConfiguration = ViewConfiguration() }
+}
 class MotionEvent {
     companion object {
         const val ACTION_DOWN: Int = 0
@@ -262,10 +345,15 @@ open class View(context: android.content.Context, attrs: android.util.AttributeS
     val paddingRight: Int get() = 0
     val paddingBottom: Int get() = 0
     var contentDescription: CharSequence? = null
+    var isFocusable: Boolean = false
+    fun performHapticFeedback(feedbackConstant: Int): Boolean = false
+    fun setBackgroundColor(color: Int) {}
+    fun setPadding(left: Int, top: Int, right: Int, bottom: Int) {}
     // 실제 API는 붙어 있지 않으면 null을 준다 — 그래서 부르는 쪽이 `handler?.`로 쓴다.
     val handler: android.os.Handler? get() = null
     fun invalidate() {}
     protected open fun onDraw(canvas: android.graphics.Canvas) {}
+    protected open fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {}
     open fun onTouchEvent(event: android.view.MotionEvent): Boolean = false
     open fun performClick(): Boolean = false
     open fun performLongClick(): Boolean = false
@@ -360,6 +448,80 @@ object ContextCompat {
     fun getColor(context: android.content.Context, id: Int): Int = 0
 }
 EOF
+cat > "$WORK/TextStub.kt" <<'EOF'
+package android.text
+class TextPaint(paint: android.graphics.Paint) : android.graphics.Paint()
+object TextUtils {
+    enum class TruncateAt { START, MIDDLE, END, MARQUEE }
+    fun ellipsize(text: CharSequence, paint: TextPaint, available: Float, where: TruncateAt): CharSequence = text
+}
+EOF
+cat > "$WORK/ExifStub.kt" <<'EOF'
+package android.media
+class ExifInterface {
+    constructor(filename: String)
+    constructor(inputStream: java.io.InputStream)
+    fun getAttributeInt(tag: String, defaultValue: Int): Int = defaultValue
+    fun setAttribute(tag: String, value: String?) {}
+    fun saveAttributes() {}
+    companion object { const val TAG_ORIENTATION: String = "Orientation" }
+}
+EOF
+cat > "$WORK/ColorAnalysisWidgetsStub.kt" <<'EOF'
+package android.widget
+import android.content.Context
+import android.graphics.Typeface
+import android.view.View
+import android.view.ViewGroup
+
+open class LinearLayout(context: Context) : ViewGroup(context) {
+    var orientation: Int = HORIZONTAL
+    var weightSum: Float = 0f
+    fun addView(child: View) {}
+    fun addView(child: View, params: LayoutParams) {}
+    fun removeAllViews() {}
+    class LayoutParams(val width: Int, val height: Int, val weight: Float) {
+        constructor(width: Int, height: Int) : this(width, height, 0f)
+        var bottomMargin: Int = 0
+        companion object { const val MATCH_PARENT: Int = -1 }
+    }
+    companion object { const val HORIZONTAL: Int = 0; const val VERTICAL: Int = 1 }
+}
+interface Adapter
+interface SpinnerAdapter : Adapter
+open class AdapterView<T : Adapter>(context: Context) : ViewGroup(context) {
+    interface OnItemSelectedListener {
+        fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long)
+        fun onNothingSelected(parent: AdapterView<*>?)
+    }
+    var onItemSelectedListener: OnItemSelectedListener? = null
+}
+class ArrayAdapter<T>(context: Context, resource: Int, objects: List<T>) : SpinnerAdapter {
+    fun setDropDownViewResource(resource: Int) {}
+}
+class Spinner(context: Context) : AdapterView<SpinnerAdapter>(context) {
+    var adapter: SpinnerAdapter? = null
+}
+class TextView(context: Context) : View(context) {
+    var text: CharSequence = ""
+    var textSize: Float = 0f
+    val typeface: Typeface? get() = null
+    fun setTypeface(typeface: Typeface?, style: Int) {}
+}
+EOF
+cat > "$WORK/PlatformResourcesStub.kt" <<'EOF'
+package android
+object R {
+    object layout {
+        const val simple_spinner_item: Int = 0
+        const val simple_spinner_dropdown_item: Int = 0
+    }
+}
+EOF
+cat > "$WORK/MaterialResourcesStub.kt" <<'EOF'
+package com.google.android.material
+object R { object attr { const val colorOnSurface: Int = 0 } }
+EOF
 
 # R은 aapt가 만드는 것이라 소스에 없다 — **실제 strings.xml·colors.xml에서 이름을 뽑아** 세운다
 # (손으로 적으면 리소스가 늘 때 낡고, 없는 이름을 통과시켜 거짓 안심을 준다).
@@ -395,6 +557,21 @@ M="$REPO/app/src/main/java/com/novelcharacter/app"
   # (Matrix·ImageView·AppCompatImageView)을 먼저 세우고 여기 넣는다 — 순서를 뒤집어
   # 등재부터 하면 프로브가 못 서는 것을 요구해 빨간불이 되고, 다음 사람이 검사를 끈다.
   echo "$M/ui/character/ZoomableImageView.kt"
+  echo "$M/ui/character/ColorWheelView.kt"
+  echo "$M/ui/character/ColorImageSampler.kt"
+  echo "$M/ui/stats/ColorAnalysisPanel.kt"
+  echo "$M/util/ExifOrientation.kt"
+  echo "$M/util/ImageOrientationIo.kt"
+  echo "$M/util/ImagePathMatch.kt"
+  echo "$M/util/color/ColorAnalytics.kt"
+  echo "$M/util/color/ColorDictionary.kt"
+  echo "$M/util/color/ColorFamily.kt"
+  echo "$M/util/color/ColorHarmony.kt"
+  echo "$M/util/color/ColorLexicon.kt"
+  echo "$M/util/color/ColorNames.kt"
+  echo "$M/util/color/ColorSpace.kt"
+  echo "$M/util/color/ColorSlotEdits.kt"
+  echo "$M/util/color/ColorValue.kt"
   echo "$M/util/DialogScrollCap.kt"
   echo "$M/util/BodySilhouetteSpec.kt"
   echo "$M/util/BodyMeasurements.kt"
@@ -414,6 +591,8 @@ M="$REPO/app/src/main/java/com/novelcharacter/app"
   # 딸린 것을 함께 넣지 않으면 가짜 오류 1건이 되살아나고, 그러면 아래 "오류 0인데 클래스도 0"
   # 가드가 다시 죽는다(실제로 이 판에서 그 1건이 떴다).
   echo "$M/util/CsvTokens.kt"
+  echo "$M/util/JsonText.kt"
+  echo "$M/util/RegexCharClasses.kt"
   # `RelationshipGraphView`가 배치 계산을 이것에 위임한다(관계도 노드 상한 판). 바로 위
   # 세 줄과 **같은 부류의 등재**다 — 딸린 것을 함께 넣지 않으면 가짜 오류가 되살아나고,
   # 그러면 아래 "오류 0인데 클래스도 0" 가드가 다시 죽는다(실제로 이 판에서 2건이 떴다).
@@ -432,6 +611,11 @@ M="$REPO/app/src/main/java/com/novelcharacter/app"
   echo "$WORK/AppCompatImageViewStub.kt"
   echo "$WORK/ToastStub.kt"
   echo "$WORK/ContextCompatStub.kt"
+  echo "$WORK/TextStub.kt"
+  echo "$WORK/ExifStub.kt"
+  echo "$WORK/ColorAnalysisWidgetsStub.kt"
+  echo "$WORK/PlatformResourcesStub.kt"
+  echo "$WORK/MaterialResourcesStub.kt"
   echo "$WORK/RProbe.kt"
 } > "$WORK/files.txt"
 

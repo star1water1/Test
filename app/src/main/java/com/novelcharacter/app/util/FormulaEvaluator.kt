@@ -287,7 +287,7 @@ class FormulaEvaluator(
             FieldType.NUMBER, FieldType.GRADE, FieldType.CALCULATED -> true
             // BODY_SIZE는 파트를 먼저 골라야 하는 복합 값이라 통째로는 수가 아니다.
             // TEXT·SELECT·MULTI_TEXT는 값 집합이 열려 있어 **보장되지 않는다**.
-            FieldType.BODY_SIZE, FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT -> false
+            FieldType.BODY_SIZE, FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.COLOR -> false
             null -> false
         }
 

@@ -14,6 +14,8 @@ import com.google.android.material.chip.Chip
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldFilter
+import com.novelcharacter.app.ui.character.ColorFilterEditor
+import com.novelcharacter.app.util.FieldFilterHelper
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.databinding.BottomSheetSearchFilterBinding
 import kotlinx.coroutines.Job
@@ -47,6 +49,7 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
     private var universes: List<Universe> = emptyList()
     private var fields: List<FieldDefinition> = emptyList()
     private var fieldValues: List<String> = emptyList()
+    private var colorFilter: ColorFilterEditor? = null
 
     /** 조회 회차 — 늦게 온 답이 지금 고른 것을 덮지 않게 앞 회차를 끊는다(쌍둥이 시트와 같은 규약). */
     private var fieldLoadJob: Job? = null
@@ -66,6 +69,12 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        val values = binding.valueChipGroup
+        val parent = values.parent as? android.widget.LinearLayout
+        val restoredColor = FieldFilterHelper.filtersFromJson(savedInstanceState?.getString("color_filter").orEmpty()).singleOrNull()
+        colorFilter = ColorFilterEditor(requireContext(), values, restoredColor, binding.matchModeLabel, binding.matchModeGroup).also {
+            parent?.addView(it, parent.indexOfChild(values))
+        }
         savedInstanceState?.let { state ->
             if (state.containsKey(STATE_UNIVERSE_ID)) pendingUniverseId = state.getLong(STATE_UNIVERSE_ID)
             if (state.containsKey(STATE_FIELD_ID)) pendingFieldId = state.getLong(STATE_FIELD_ID)
@@ -132,6 +141,7 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
             val ctx = context ?: return@launch
 
             if (fields.isEmpty()) {
+                colorFilter?.bind(null)
                 binding.spinnerField.adapter = ArrayAdapter(
                     ctx, android.R.layout.simple_spinner_dropdown_item,
                     listOf(getString(R.string.search_filter_no_fields))
@@ -174,6 +184,7 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
      */
     private fun loadValuesForField(fieldDefId: Long) {
         valueLoadJob?.cancel()
+        colorFilter?.bind(fields.firstOrNull { it.id == fieldDefId })
         valueLoadJob = viewLifecycleOwner.lifecycleScope.launch {
             fieldValues = viewModel.getFieldValues(fieldDefId)
             if (!isAdded || _binding == null) return@launch
@@ -204,6 +215,11 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
         binding.btnApplyFilter.setOnClickListener {
             val fieldPosition = binding.spinnerField.selectedItemPosition
             val field = fields.getOrNull(fieldPosition) ?: return@setOnClickListener
+            colorFilter?.condition()?.takeIf { it.fieldId == field.id }?.let {
+                viewModel.addFieldFilter(it)
+                dismiss()
+                return@setOnClickListener
+            }
 
             val selectedValues = mutableListOf<String>()
             for (i in 0 until binding.valueChipGroup.childCount) {
@@ -248,11 +264,15 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
             .filter { it.isChecked }
             .map { it.text.toString() }
         outState.putStringArray(STATE_VALUES, checked.toTypedArray())
+        colorFilter?.condition()?.let {
+            outState.putString("color_filter", FieldFilterHelper.filtersToJson(listOf(it)))
+        }
     }
 
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+        colorFilter = null
     }
 
     companion object {

@@ -18,20 +18,27 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
+import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.FieldValueEntry
 import com.novelcharacter.app.data.model.FieldValueLibraryConfig
 import com.novelcharacter.app.data.repository.FieldValueLibraryRepository
 import com.novelcharacter.app.databinding.FragmentFieldValueListBinding
 import com.novelcharacter.app.databinding.ItemFieldValueEntryBinding
 import com.novelcharacter.app.databinding.SheetFieldValueDetailBinding
+import com.novelcharacter.app.ui.character.ColorSwatchDrawable
 import com.novelcharacter.app.util.MultiValueInput
+import com.novelcharacter.app.util.color.ColorNames
+import com.novelcharacter.app.util.color.ColorValue
 import com.novelcharacter.app.util.notifyResult
 import com.novelcharacter.app.util.setValidatedPositiveButton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 한 필드의 값 카탈로그 화면 — 검색/정렬/필터, 직접 편집(라벨·별칭·분류·설명),
@@ -45,6 +52,7 @@ class FieldValueListFragment : Fragment() {
 
     private var field: FieldDefinition? = null
     private var allEntries: List<FieldValueEntry> = emptyList()
+    private var resolveColorName: (String) -> Int? = { null }
     private lateinit var adapter: EntryAdapter
 
     private var searchQuery = ""
@@ -120,12 +128,19 @@ class FieldValueListFragment : Fragment() {
                 return@launch
             }
             field = fd
+            val isColorField = fd.fieldType == FieldType.COLOR
+            binding.toolbar.menu.findItem(R.id.action_ai_organize)?.isVisible = !isColorField
             binding.toolbar.title = fd.name
             binding.toolbar.subtitle = inputModeLabel(fd)
             // 진입 시 usageCount 최신화 (diff-only)
             viewModel.refreshUsage(fd.id)
+            val dictionary = if (isColorField) {
+                val app = requireActivity().application as NovelCharacterApp
+                withContext(Dispatchers.IO) { app.colorPackRepository.dictionary }
+            } else null
             viewModel.entriesLive(fd.id).observe(viewLifecycleOwner) { entries ->
                 allEntries = entries
+                if (isColorField) resolveColorName = ColorNames.resolver(entries, dictionary)
                 render()
             }
         }
@@ -193,7 +208,10 @@ class FieldValueListFragment : Fragment() {
         val fd = field ?: return false
         when (id) {
             R.id.action_merge_selected -> startMergeFlow(fd)
-            R.id.action_ai_organize -> AiOrganizeSheet.show(this, fd, viewModel)
+            R.id.action_ai_organize -> {
+                if (fd.fieldType == FieldType.COLOR) return false
+                AiOrganizeSheet.show(this, fd, viewModel)
+            }
             R.id.action_sort -> showSortDialog()
             R.id.action_input_mode -> showInputModeDialog(fd)
             R.id.action_prune_unused -> showPruneDialog(fd)
@@ -585,6 +603,15 @@ class FieldValueListFragment : Fragment() {
             val b = holder.b
             b.valueText.text = if (e.displayLabel.isNotBlank()) "${e.value} → ${e.displayLabel}" else e.value
             b.valueText.alpha = if (e.isHidden) 0.5f else 1f
+            val sample = if (field?.fieldType == FieldType.COLOR) {
+                val value = ColorValue.parse(e.value, resolveColorName)
+                ColorSwatchDrawable.of(b.root.context, value)?.apply {
+                    val size = (16 * b.root.resources.displayMetrics.density).toInt()
+                    setBounds(0, 0, size, size)
+                }
+            } else null
+            b.valueText.compoundDrawablePadding = (6 * b.root.resources.displayMetrics.density).toInt()
+            b.valueText.setCompoundDrawablesRelative(sample, null, null, null)
             b.metaText.text = buildList {
                 if (e.category.isNotBlank()) add(e.category)
                 val aliasCount = e.aliases().size

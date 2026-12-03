@@ -575,6 +575,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 }
                 // NUMBER·BODY_SIZE는 저장 원문이 곧 수다. 나머지 타입은 위 `isNumericSortType`이
                 // 이미 걸러 여기 못 온다 — 그래도 적는 것은 `when`을 전부 덮게 하기 위해서다.
+                FieldType.COLOR -> null
                 FieldType.NUMBER, FieldType.BODY_SIZE,
                 FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, null ->
                     valueMap[field.id]?.value?.toDoubleOrNull()

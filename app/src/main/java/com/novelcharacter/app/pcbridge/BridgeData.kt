@@ -136,6 +136,14 @@ class BridgeData(
             .put("description", f.description)
             .put("readOnly", f.readOnly)
             .put("notice", f.notice ?: JSONObject.NULL)
+        f.colorMode?.let { o.put("colorMode", it) }
+        if (f.colorSlots.isNotEmpty()) {
+            val slots = JSONArray()
+            for (slot in f.colorSlots) {
+                slots.put(JSONObject().put("name", slot.name).put("code", slot.code ?: JSONObject.NULL))
+            }
+            o.put("colorSlots", slots)
+        }
         when (val input = f.input) {
             is BridgeForm.Input.Line -> o.put("kind", "line").put("value", input.value)
             is BridgeForm.Input.Numeric -> o.put("kind", "numeric").put("value", input.value)
@@ -219,7 +227,10 @@ class BridgeData(
 
     /** 저장 결과. 관문이 걸리면 **쓰지 않고** 사유를 낸다. */
     sealed class SaveOutcome {
-        data class Saved(val characterId: Long, val preserved: Int, val keptGlobal: Int) : SaveOutcome()
+        data class Saved(
+            val characterId: Long, val preserved: Int, val keptGlobal: Int,
+            val updatedColorFields: Map<String, String> = emptyMap()
+        ) : SaveOutcome()
 
         /** 캐릭터가 없다. */
         object NotFound : SaveOutcome()
@@ -318,7 +329,9 @@ class BridgeData(
             crossUniverseId = crossUniv,
             leavingUniverse = leavingUniverse
         )
-        return SaveOutcome.Saved(saved.id, saved.preserved, saved.keptGlobal)
+        val updatedColorFields = values.filter { submitted[it.fieldDefinitionId] is BridgeForm.Submitted.SlotColors }
+            .associate { it.fieldDefinitionId.toString() to it.value }
+        return SaveOutcome.Saved(saved.id, saved.preserved, saved.keptGlobal, updatedColorFields)
     }
 
     /**
@@ -340,7 +353,7 @@ class BridgeData(
         return "$lost 가 사라집니다.$kept"
     }
 
-    /** `fields` 객체를 [BridgeForm.Submitted]로. 글자는 글자로, 배열은 파트로 읽는다. */
+    /** `fields` 객체를 [BridgeForm.Submitted]로 읽는다. 색상 칸 수정에는 원문도 함께 온다. */
     private fun parseSubmitted(obj: JSONObject?): Map<Long, BridgeForm.Submitted> {
         if (obj == null) return emptyMap()
         val out = HashMap<Long, BridgeForm.Submitted>()
@@ -351,6 +364,13 @@ class BridgeData(
                     val parts = ArrayList<String>(v.length())
                     for (i in 0 until v.length()) parts.add(v.stringOr(i))
                     out[id] = BridgeForm.Submitted.Parts(parts)
+                }
+                is JSONObject -> {
+                    val colors = v.optJSONObject("slotColors")
+                    val edits = colors?.keys()?.asSequence()?.mapNotNull { slot ->
+                        (colors.opt(slot) as? String)?.let { slot to it }
+                    }?.toMap().orEmpty()
+                    out[id] = BridgeForm.Submitted.SlotColors(v.stringOr("raw"), edits)
                 }
                 else -> out[id] = BridgeForm.Submitted.Text(v?.toString().orEmpty())
             }

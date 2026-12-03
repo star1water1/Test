@@ -1,9 +1,11 @@
 package com.novelcharacter.app.util
 
 import com.novelcharacter.app.data.model.DisplayFormat
+import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.StructuredInputConfig
+import com.novelcharacter.app.util.color.ColorValue
 import org.json.JSONObject
 
 /**
@@ -49,10 +51,11 @@ object FieldValueTokenizer {
      * (R-52 · `tools/check_field_type_branch.sh`).
      */
     fun supportsLibrary(type: FieldType?, structuredEnabled: Boolean): Boolean =
-        isLibraryType(type) && !structuredEnabled
+        isLibraryType(type) && (!structuredEnabled || type == FieldType.COLOR)
 
     /** 한 캐릭터/사건이 이 필드에 여러 토큰(콤마 구분)을 가질 수 있는가 */
     fun isMultiToken(fd: FieldDefinition): Boolean {
+        if (fd.fieldType == FieldType.COLOR) return ColorFieldConfig.fromConfig(fd.config).mode != ColorFieldConfig.Mode.SINGLE
         if (fd.fieldType == FieldType.MULTI_TEXT) return true
         val format = DisplayFormat.fromConfig(fd.config)
         return format == DisplayFormat.COMMA_LIST || format == DisplayFormat.BULLET_LIST
@@ -61,6 +64,9 @@ object FieldValueTokenizer {
     /** 라이브러리·검색·자동완성용 토큰화: trim + 빈 토큰 제거 */
     fun tokenize(fd: FieldDefinition, rawValue: String): List<String> {
         if (rawValue.isBlank()) return emptyList()
+        if (fd.fieldType == FieldType.COLOR) {
+            return ColorValue.parseList(rawValue, ColorFieldConfig.fromConfig(fd.config).mode).map { it.raw.trim() }
+        }
         return if (isMultiToken(fd)) splitTokens(rawValue) else listOf(rawValue.trim())
     }
 
@@ -91,6 +97,7 @@ object FieldValueTokenizer {
      */
     fun splitForStats(fd: FieldDefinition, rawValue: String): List<String> {
         return when {
+            fd.fieldType == FieldType.COLOR -> tokenize(fd, rawValue)
             fd.fieldType == FieldType.BODY_SIZE || StructuredInputConfig.fromConfig(fd.config).enabled -> {
                 // 구조화 입력: config의 파트 라벨로 개별 분석
                 val structuredConfig = StructuredInputConfig.fromConfig(fd.config)
@@ -126,7 +133,7 @@ object FieldValueTokenizer {
      * 사용자는 그것이 의도인지 빠뜨린 것인지 알 길이 없다(원칙 02).
      */
     private fun isLibraryType(type: FieldType?): Boolean = when (type) {
-        FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.GRADE -> true
+        FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.GRADE, FieldType.COLOR -> true
         // CALCULATED = 파생값 · NUMBER = 연속값(통계 binning 담당) ·
         // BODY_SIZE = 파트별 측정치라 카탈로그 값이 아니다.
         FieldType.CALCULATED, FieldType.NUMBER, FieldType.BODY_SIZE -> false

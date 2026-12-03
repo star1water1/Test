@@ -52,7 +52,8 @@ cd "$REPO"
 # 본성이 바이너리인 확장자 — 이것만 건너뛴다. **나머지는 전부 텍스트여야 한다(fail-closed).**
 # 목록에 없는 새 확장자가 NUL을 물고 들어오면 실패하고, 작성자가 한 번 판단하게 된다:
 # 진짜 바이너리면 이 목록에 사유와 함께 올리고, 아니면 이스케이프로 고친다.
-BINARY_EXT="jks jar keystore png jpg jpeg webp gif ico ttf otf so zip apk aab pdf bin"
+# .gzip는 앱에 탑재하는 압축 색 사전이다. .gz 확장자는 APK 패키징에서 풀린다.
+BINARY_EXT="jks jar keystore png jpg jpeg webp gif ico ttf otf so zip gzip apk aab pdf bin"
 
 echo "── 소스 날 NUL 바이트 검사 (B-146, R-37) ──"
 

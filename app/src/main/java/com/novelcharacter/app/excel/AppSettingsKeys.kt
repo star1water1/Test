@@ -753,6 +753,7 @@ object AppSettingsKeys {
         "timeline_ui_state" to "연표 화면의 마지막 축척·위치.",
         "graph_ui_state" to "관계도 화면의 마지막 배치.",
         "field_manage_ui_state" to "필드 관리 화면의 마지막 보기.",
+        "color_picker_ui_state" to "색 고르기 창의 최근 색과 필드별 마지막 계열·맞추기 상태.",
         "field_library_ui_state" to "값 라이브러리 화면의 마지막 보기.",
         "namebank_ui_state" to "이름 은행 화면의 마지막 보기.",
         "analysis_ui_state" to "분석 홈의 마지막 탭·펼침.",

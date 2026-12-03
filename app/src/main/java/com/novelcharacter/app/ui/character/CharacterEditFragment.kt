@@ -479,6 +479,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         // 실루엣 편집기는 폼이 이 캐릭터의 작품으로 다 선 뒤에만 *필드가 없다*고 판정한다 —
         // 회전 복원의 첫 콜백이 짓는 전역 필드 폼을 보고 닫던 결함(S6 에뮬레이터).
         // 저장 게이트로는 모자란다: 신규 캐릭터는 게이트가 처음부터 열려 있다.
+        formBuilder.colorImages = { imageStrip.paths.toList() }
         formBuilder.formSettled = {
             novelSelectionSettled && _binding?.spinnerNovel?.selectedItemPosition == formBuildPosition
         }
@@ -623,6 +624,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             host = object : CharacterSaveCoordinator.Host {
                 override fun snapshot() = formSnapshot()
                 override fun collectFieldValues(characterId: Long) = formBuilder.collectFieldValues(characterId)
+                override fun colorNamesForSave() = formBuilder.colorNamesForSave()
                 override fun coveredFieldDefinitionIds() = formBuilder.coveredFieldDefinitionIds()
                 override fun validateRequiredFields() = formBuilder.validateRequiredFields()
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()

@@ -85,6 +85,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
     private var valueLoadJob: Job? = null
     // 작품 칩 비동기 로드 완료 여부 — 로드 전 '적용' 시 childCount=0을 빈 선택으로 오인해 기존 필터를 지우지 않도록.
     private var novelsLoaded = false
+    private var colorFilter: ColorFilterEditor? = null
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -95,6 +96,13 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        val values = binding.valueChipGroup
+        val parent = values.parent as? android.widget.LinearLayout
+        val restoredColor = com.novelcharacter.app.util.FieldFilterHelper
+            .filtersFromJson(savedInstanceState?.getString("color_filter").orEmpty()).singleOrNull()
+        colorFilter = ColorFilterEditor(requireContext(), values, restoredColor, binding.matchModeGroup).also {
+            parent?.addView(it, parent.indexOfChild(values))
+        }
         savedInstanceState?.let { state ->
             state.getStringArray(STATE_TAGS)?.let { pendingTags = it.toSet() }
             state.getLongArray(STATE_NOVEL_IDS)?.let { pendingNovelIds = it.toSet() }
@@ -427,6 +435,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
 
     private fun loadValuesForField(fieldDefId: Long) {
         valueLoadJob?.cancel()
+        colorFilter?.bind(filterFields.firstOrNull { it.id == fieldDefId })
         valueLoadJob = viewLifecycleOwner.lifecycleScope.launch {
             fieldValues = viewModel.getFieldValues(fieldDefId)
             if (!isAdded || _binding == null) return@launch
@@ -482,7 +491,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
         for (i in 0 until binding.valueChipGroup.childCount) {
             (binding.valueChipGroup.getChildAt(i) as? Chip)?.let { if (it.isChecked) selectedValues.add(it.text.toString()) }
         }
-        val filter = if (filterField != null && selectedValues.isNotEmpty()) {
+        val filter = colorFilter?.condition()?.takeIf { it.fieldId == filterField?.id } ?: if (filterField != null && selectedValues.isNotEmpty()) {
             val matchMode = if (binding.radioContains.isChecked) "contains" else "exact"
             // 키를 함께 싣는다(B-11) — 정렬이 이미 키로 병합되므로 필터도 같은 잣대를 쓴다.
             FieldFilter(filterField.id, filterField.name, selectedValues, matchMode, filterField.key)
@@ -514,6 +523,9 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
             outState.putLong(STATE_FIELD_ID, it.id)
         }
         outState.putStringArray(STATE_VALUES, checkedTexts(b.valueChipGroup).toTypedArray())
+        colorFilter?.condition()?.let {
+            outState.putString("color_filter", com.novelcharacter.app.util.FieldFilterHelper.filtersToJson(listOf(it)))
+        }
     }
 
     private fun checkedTexts(group: android.view.ViewGroup): List<String> =
@@ -525,6 +537,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+        colorFilter = null
     }
 
     companion object {

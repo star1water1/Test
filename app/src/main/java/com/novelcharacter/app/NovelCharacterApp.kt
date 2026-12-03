@@ -71,6 +71,7 @@ class NovelCharacterApp : Application() {
     val trashRepository by lazy { TrashRepository(database) }
     val operationLogRepository by lazy { OperationLogRepository(database) }
     val fieldValueLibraryRepository by lazy { FieldValueLibraryRepository(database) }
+    val colorPackRepository by lazy { com.novelcharacter.app.data.repository.ColorPackRepository(this) }
     val duelRepository by lazy { DuelRepository(database) }
     val defaultFieldTemplateRepository by lazy { DefaultFieldTemplateRepository(database) }
     val recentActivityDao by lazy { database.recentActivityDao() }

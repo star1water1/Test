@@ -1,5 +1,9 @@
 package com.novelcharacter.app.pcbridge
 
+import com.novelcharacter.app.data.model.ColorFieldConfig
+import com.novelcharacter.app.util.color.ColorPickerState
+import com.novelcharacter.app.util.color.ColorValue
+
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldDescription
@@ -60,8 +64,12 @@ object BridgeForm {
         /** 저장 대상이 아닌가 — CALCULATED와 알 수 없는 타입이 참이다. */
         val readOnly: Boolean,
         /** 읽기 전용인 **사유**. null이면 사유가 없다(=읽기 전용이 아니다). */
-        val notice: String? = null
+        val notice: String? = null,
+        val colorMode: String? = null,
+        val colorSlots: List<ColorSlot> = emptyList()
     )
+
+    data class ColorSlot(val name: String, val code: String?)
 
     /** 입력칸의 모양. 웹은 이 갈래만 보고 그린다. */
     sealed class Input {
@@ -100,6 +108,7 @@ object BridgeForm {
     sealed class Submitted {
         data class Text(val raw: String) : Submitted()
         data class Parts(val raw: List<String>) : Submitted()
+        data class SlotColors(val raw: String, val colors: Map<String, String>) : Submitted()
     }
 
     /**
@@ -212,7 +221,7 @@ object BridgeForm {
                 notice = null
             }
 
-            FieldType.MULTI_TEXT -> {
+            FieldType.COLOR, FieldType.MULTI_TEXT -> {
                 // **저장된 글자 그대로 나른다.** 쪼개기는 소비처(통계·라이브러리)가 하고,
                 // 저장은 줄 자체다 — 앱 폼도 같다. 여기서 쪼개 다시 붙이면 왕복 한 번에
                 // 따옴표 관용이 갈린다(R-63).
@@ -237,6 +246,12 @@ object BridgeForm {
             }
         }
 
+        val color = if (type == FieldType.COLOR) ColorFieldConfig.fromConfig(field.config) else null
+        val colorSlots = if (color?.mode == ColorFieldConfig.Mode.SLOTS) {
+            ColorPickerState(stored, color).targets.take(color.slots.size).map { target ->
+                ColorSlot(requireNotNull(target.slot), ColorValue.exactRgb(target.original)?.let(ColorValue::format))
+            }
+        } else emptyList()
         return FieldView(
             id = field.id,
             key = field.key,
@@ -247,7 +262,9 @@ object BridgeForm {
             description = FieldDescription.fromConfig(field.config),
             input = input,
             readOnly = readOnly,
-            notice = notice
+            notice = notice,
+            colorMode = color?.mode?.key,
+            colorSlots = colorSlots
         )
     }
 
@@ -282,6 +299,7 @@ object BridgeForm {
             val value = when (val s = submitted[field.id]) {
                 null -> ""
                 is Submitted.Text -> s.raw.trim()
+                is Submitted.SlotColors -> mergeSlotColors(field, s)
                 is Submitted.Parts -> {
                     val parts = s.raw.map { it.trim() }
                     if (parts.any { it.isNotEmpty() }) {
@@ -302,5 +320,19 @@ object BridgeForm {
             )
         }
         return out
+    }
+
+    private fun mergeSlotColors(field: FieldDefinition, submitted: Submitted.SlotColors): String {
+        val raw = submitted.raw.trim()
+        if (field.fieldType != FieldType.COLOR) return raw
+        val config = ColorFieldConfig.fromConfig(field.config)
+        if (config.mode != ColorFieldConfig.Mode.SLOTS) return raw
+        val picker = ColorPickerState(raw, config)
+        config.slots.forEachIndexed { index, name ->
+            val code = submitted.colors[name] ?: return@forEachIndexed
+            val rgb = ColorValue.exactRgb(code) ?: return@forEachIndexed
+            picker.select(index, code, ColorValue.Exact(code, rgb))
+        }
+        return if (picker.drafts.isEmpty()) raw else picker.apply().raw
     }
 }

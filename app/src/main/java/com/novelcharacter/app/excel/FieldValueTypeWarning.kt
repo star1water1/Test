@@ -38,8 +38,8 @@ object FieldValueTypeWarning {
      *
      * 빈 값은 언제나 `null`이다 — 비움은 잘못이 아니다([FieldValueTypeMismatch] 규약).
      */
-    fun messageOf(field: FieldDefinition, value: String): String? =
-        when (FieldValueTypeMismatch.reasonFor(field, value)) {
+    fun messageOf(field: FieldDefinition, value: String, namedColor: (String) -> Int? = { null }): String? =
+        when (FieldValueTypeMismatch.reasonFor(field, value, namedColor)) {
             FieldValueTypeMismatch.Reason.NOT_A_NUMBER ->
                 "숫자 필드 '${field.name}'에 숫자가 아닌 값 '$value'이(가) 저장됨 — 통계에서 제외될 수 있습니다"
 
@@ -50,6 +50,12 @@ object FieldValueTypeWarning {
             // 수가 둘인 값(`1a2`)은 숫자를 품고도 걸리므로 문구가 사실과 어긋났다.
             FieldValueTypeMismatch.Reason.NOT_MEASUREMENTS ->
                 "신체 사이즈 필드 '${field.name}'의 값 '$value'에서 부위 수치를 읽을 수 없어 통계에 반영되지 않을 수 있습니다"
+
+            FieldValueTypeMismatch.Reason.NOT_A_COLOR ->
+                "색상 필드 '${field.name}'의 값 '$value'에 읽을 수 없는 색이 있습니다. 원문을 그대로 저장했습니다."
+
+            FieldValueTypeMismatch.Reason.UNQUOTED_COLOR_RGB ->
+                "색상 필드 '${field.name}'의 값 '$value'에서 괄호 안 쉼표가 갈렸습니다. 따옴표로 감싸거나 색 코드로 적어 주세요."
 
             null -> null
         }

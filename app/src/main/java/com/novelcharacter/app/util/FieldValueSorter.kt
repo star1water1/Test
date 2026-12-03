@@ -30,7 +30,7 @@ object FieldValueSorter {
      */
     fun isNumericSortType(type: FieldType?): Boolean = when (type) {
         FieldType.NUMBER, FieldType.GRADE, FieldType.BODY_SIZE, FieldType.CALCULATED -> true
-        FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT -> false
+        FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.COLOR -> false
         // 모르는 타입은 수로 읽지 않는다 — 문자 정렬로 가면 적어도 값이 보인다.
         null -> false
     }
@@ -57,7 +57,7 @@ object FieldValueSorter {
             // CALCULATED는 캐릭터별 전체 필드맵이 필요해 호출부(ViewModel)가 계산한다 —
             // [isNumericSortType]은 참인데 여기서 null인 유일한 타입이라 따로 적어 둔다.
             FieldType.CALCULATED -> null
-            FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT -> null
+            FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.COLOR -> null
             null -> null
         }
     }
@@ -88,6 +88,15 @@ object FieldValueSorter {
      * `banana`보다 뒤에 섰고, 사용자는 자기 데이터에 `apple`이 있는데도 앞에 안 오는
      * 이유를 알 수 없었다. 한글만 든 값은 답이 바뀌지 않는다.
      */
-    fun textValue(field: FieldDefinition, rawValue: String): String? =
-        FieldValueTokenizer.tokenize(field, rawValue).minOfOrNull { it.lowercase() }
+    fun textValue(field: FieldDefinition, rawValue: String, namedColor: (String) -> Int? = { null }): String? {
+        val tokens = FieldValueTokenizer.tokenize(field, rawValue)
+        if (field.fieldType == FieldType.COLOR) {
+            return tokens.mapNotNull { token ->
+                com.novelcharacter.app.util.color.ColorAnalytics.orderKey(
+                    com.novelcharacter.app.util.color.ColorValue.parse(token, namedColor)
+                )
+            }.minOrNull()
+        }
+        return tokens.minOfOrNull { it.lowercase() }
+    }
 }

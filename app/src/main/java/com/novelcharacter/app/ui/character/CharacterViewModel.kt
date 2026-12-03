@@ -190,8 +190,9 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         com.novelcharacter.app.data.repository.CharacterFormSaver(app.database, characterRepository, universeRepository, novelRepository)
     }
     suspend fun persistForm(character: Character, values: List<CharacterFieldValue>, tags: List<String>,
-        coveredIds: Set<Long>, updating: Boolean, crossUniverseId: Long?, leavingUniverse: Boolean) =
-        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse)
+        coveredIds: Set<Long>, updating: Boolean, crossUniverseId: Long?, leavingUniverse: Boolean,
+        colorNames: Map<Long, Map<String, String>> = emptyMap()) =
+        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames)
 
     private val formWrite: com.novelcharacter.app.util.RetainedWrite<FormSaveReceipt> =
         com.novelcharacter.app.util.RetainedWrite(viewModelScope) { running ->
@@ -336,7 +337,8 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     private val fieldFilterMemo = EpochMemo<List<FieldFilter>, Set<Long>> { filters ->
         FieldFilterHelper.applyFieldFilters(
             app.database.characterFieldValueDao(), app.database.fieldDefinitionDao(),
-            app.database.fieldValueEntryDao(), filters)
+            app.database.fieldValueEntryDao(), filters
+        ) { withContext(Dispatchers.IO) { runCatching { app.colorPackRepository.dictionary }.getOrNull() } }
     }
     // 태그 필터 → 매칭 캐릭터 id 집합(OR). 타깃 쿼리 사용(전체 스캔 제거). (태그 집합, character_tags 에폭) 키.
     private val tagFilterMemo = EpochMemo<Set<String>, Set<Long>> { tags ->
@@ -422,6 +424,32 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         cur.removeAll { FieldFilterHelper.sameTarget(it, filter) }  // 같은 대상 기존 필터 교체(키가 정본 — B-11)
         cur.add(filter)
         setFieldFilters(cur)
+    }
+
+    data class ColorDot(val fieldName: String, val value: com.novelcharacter.app.util.color.ColorValue)
+
+    suspend fun colorCardDots(characters: List<Character>): Map<Long, List<ColorDot>> = withContext(Dispatchers.IO) {
+        if (characters.isEmpty()) return@withContext emptyMap()
+        val fields = app.database.fieldDefinitionDao().getAllFieldsList().filter { field ->
+            field.fieldType == FieldType.COLOR && com.novelcharacter.app.data.model.CardDisplayConfig.fromConfig(field.config).show
+        }.sortedBy { it.displayOrder }.associateBy { it.id }
+        if (fields.isEmpty()) return@withContext emptyMap()
+        val catalog = runCatching { app.colorPackRepository.dictionary }.getOrNull()
+        val names = app.fieldValueLibraryRepository.entriesForFields(fields.keys)
+            .mapValues { (_, entries) -> com.novelcharacter.app.util.color.ColorNames.owned(entries) }
+        val entries = characterRepository.getValuesForCharacters(characters.map { it.id })
+            .filter { it.fieldDefinitionId in fields }.groupBy { it.characterId }
+        entries.mapValues { (_, rows) ->
+            rows.sortedBy { fields.getValue(it.fieldDefinitionId).displayOrder }.mapNotNull { row ->
+                val field = fields.getValue(row.fieldDefinitionId)
+                val token = com.novelcharacter.app.util.FieldValueTokenizer.tokenize(field, row.value).firstNotNullOfOrNull { raw ->
+                    com.novelcharacter.app.util.color.ColorValue.parse(raw) { label ->
+                        names[field.id]?.get(com.novelcharacter.app.util.color.ColorNames.key(label)) ?: catalog?.named(label)?.entry?.rgb
+                    }.takeUnless { it is com.novelcharacter.app.util.color.ColorValue.Unreadable }
+                }
+                token?.let { ColorDot(field.name, it) }
+            }.take(com.novelcharacter.app.data.model.CardDisplayConfig.MAX_ON_CARD)
+        }
     }
 
     fun removeFieldFilter(filter: FieldFilter) {
@@ -573,11 +601,20 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
                 val stored = characterRepository.getValuesForCharacters(missing.map { it.id })
                     .filter { it.fieldDefinitionId in cache.fieldDefs.keys }
                     .associateBy { it.characterId }
+                val colorIds = cache.fieldDefs.values.filter { it.fieldType == FieldType.COLOR }.map { it.id }
+                val palette = if (colorIds.isEmpty()) null else withContext(Dispatchers.IO) {
+                    runCatching { app.colorPackRepository.dictionary }.getOrNull()
+                }
+                val named = if (colorIds.isEmpty()) emptyMap() else app.fieldValueLibraryRepository.entriesForFields(colorIds)
+                    .mapValues { (_, entries) -> com.novelcharacter.app.util.color.ColorNames.owned(entries) }
                 for (c in missing) {
                     val fv = stored[c.id]
                     val ownerFd = fv?.let { cache.fieldDefs[it.fieldDefinitionId] }
                     cache.text[c.id] =
-                        if (fv != null && ownerFd != null) FieldValueSorter.textValue(ownerFd, fv.value) else null
+                        if (fv != null && ownerFd != null) FieldValueSorter.textValue(ownerFd, fv.value) { name ->
+                            named[ownerFd.id]?.get(com.novelcharacter.app.util.color.ColorNames.key(name))
+                                ?: palette?.named(name)?.entry?.rgb
+                        } else null
                     cache.computed.add(c.id)
                 }
             }

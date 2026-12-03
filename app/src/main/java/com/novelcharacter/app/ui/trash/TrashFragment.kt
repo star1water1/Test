@@ -474,6 +474,7 @@ class TrashFragment : Fragment() {
         }
         TrashRepository.RestoreBlocker.MISSING_CHARACTER -> getString(R.string.trash_restore_blocked_character)
         TrashRepository.RestoreBlocker.MISSING_DUEL_AXIS -> getString(R.string.trash_restore_blocked_duel_axis)
+        TrashRepository.RestoreBlocker.STALE_COLOR_SLOT_VALUES -> getString(R.string.trash_restore_blocked_color_slots)
         // 같은 이유로 갈랐다 — 이 사유도 **네 갈래**가 낸다. 이력 전용 문구를 필드 정의에
         // 그대로 쓰면 *"기존 이력을 지우고 다시 복원하세요"*가 되는데, 사용자가 그 말을
         // 따라 지우는 것은 지금 살아 있는 **필드 정의**이고 그 삭제는 값·값 라이브러리·

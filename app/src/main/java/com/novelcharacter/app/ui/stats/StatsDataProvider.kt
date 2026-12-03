@@ -438,7 +438,8 @@ data class FieldInsightResult(
      * 갈리는 것 자체는 뜻이 있지만 **말하지 않으면 사용자가 두 수를 같은 모수로 읽는다** —
      * 그것이 이 깃발이 있는 이유다(R-14 계열: 접거나 좁혔으면 그 사실을 말한다).
      */
-    val distributionWiderThanFilled: Boolean = false
+    val distributionWiderThanFilled: Boolean = false,
+    val colorDistribution: com.novelcharacter.app.util.color.ColorAnalytics.Result? = null
 )
 
 data class AnalysisResult(
@@ -1045,7 +1046,9 @@ data class RankingSource(
  * 앱 인스턴스는 [loadSnapshot]만 필요로 한다 — 나머지 compute* 함수는 스냅샷만 보는 순수 계산이다.
  * 그래서 생성자에서 앱을 받지 않는다: Android 런타임 없이도 집계 규칙을 실제로 실행해 검증할 수 있다.
  */
-class StatsDataProvider {
+class StatsDataProvider(
+    private val colorDictionary: () -> com.novelcharacter.app.util.color.ColorDictionary? = { null }
+) {
 
 
     /** 대결 점수 순위의 종류 표시 — 화면과 계산이 같은 문자열을 본다(B-117). */
@@ -1982,6 +1985,8 @@ class StatsDataProvider {
      */
     private fun collectTypeMismatchedValues(s: StatsSnapshot): List<TypeMismatchedValue> {
         val out = mutableListOf<TypeMismatchedValue>()
+        val labels by lazy { s.valueEntries.groupBy { it.fieldDefinitionId } }
+        val dictionary by lazy { colorDictionary() }
 
         fun <T> collect(
             defs: List<FieldDefinition>,
@@ -2014,9 +2019,14 @@ class StatsDataProvider {
             val mismatchByDef = HashMap<Long, HashMap<String, FieldValueTypeMismatch.Reason>>()
             for ((defId, raws) in uniqueRaws) {
                 val def = defById[defId] ?: continue
+                val colorNames = if (def.fieldType == FieldType.COLOR) {
+                    com.novelcharacter.app.util.color.ColorNames.owned(labels[defId].orEmpty())
+                } else emptyMap()
                 var byRaw: HashMap<String, FieldValueTypeMismatch.Reason>? = null
                 for (raw in raws) {
-                    val reason = FieldValueTypeMismatch.reasonFor(def, raw) ?: continue
+                    val reason = FieldValueTypeMismatch.reasonFor(def, raw) { name ->
+                        colorNames[com.novelcharacter.app.util.color.ColorNames.key(name)] ?: dictionary?.named(name)?.entry?.rgb
+                    } ?: continue
                     (byRaw ?: HashMap<String, FieldValueTypeMismatch.Reason>()
                         .also { byRaw = it; mismatchByDef[defId] = it })[raw] = reason
                 }
@@ -2074,6 +2084,7 @@ class StatsDataProvider {
     // ===== 필드 인사이트 (신규) =====
     fun computeFieldInsights(s: StatsSnapshot): List<FieldInsightResult> {
         val universeMap = s.universes.associateBy { it.id }
+        val colorNames by lazy { s.valueEntries.filter { it.displayLabel.isNotBlank() }.groupBy { it.fieldDefinitionId } }
 
         // 저장 값 + CALCULATED 계산값의 **접힌 값 표** (원문 → 건수 — R-16 합성 규칙은
         // [valueCountsOf]가 [augmentedCharacterValues] 위에서 그대로 물려받는다). 분포·수치·
@@ -2121,7 +2132,10 @@ class StatsDataProvider {
             // 두 수의 모수가 갈리는 것을 숨기지 않는 것이 이 선택의 조건이다).
             buildFieldInsight(s, primaryFd, statsConfig, rawCounts, totalCount, universeName,
                 mergedFieldDefIds = fds.map { it.id },
-                filledCount = filledCharactersForGroup(s, fds))
+                filledCount = filledCharactersForGroup(s, fds),
+                colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
+                    colorDistribution(fds, countsByFieldDef, colorNames)
+                } else null)
         }
 
         // ── 사건 필드 인사이트 (B-10 후속): 캐릭터 필드와 동일 규칙으로 편입 (원칙 02) ──
@@ -2170,7 +2184,10 @@ class StatsDataProvider {
 
             buildFieldInsight(s, primaryFd, statsConfig, rawCounts, totalCount, universeName,
                 mergedFieldDefIds = fds.map { it.id },
-                filledCount = filledEvents)
+                filledCount = filledEvents,
+                colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
+                    colorDistribution(fds, eventValueCountsByFieldDef, colorNames)
+                } else null)
         }
 
         // ── 작품 필드 인사이트 (확-3): 같은 규칙으로 편입 (원칙 02) ──
@@ -2212,7 +2229,10 @@ class StatsDataProvider {
 
             buildFieldInsight(s, primaryFd, statsConfig, rawCounts, totalCount, universeName,
                 mergedFieldDefIds = fds.map { it.id },
-                filledCount = filledNovels)
+                filledCount = filledNovels,
+                colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
+                    colorDistribution(fds, novelValueCountsByFieldDef, colorNames)
+                } else null)
         }
 
         return characterInsights + eventInsights + novelInsights
@@ -2237,7 +2257,8 @@ class StatsDataProvider {
          * 채운 수 — **모수 집합과의 교집합**이어야 한다(R-34). 기본값은 값 표의 합이고,
          * 그 축의 모수가 캐릭터 소속을 경유하지 않는 자리(사건·작품)에서만 쓴다.
          */
-        filledCount: Int = rawCounts.values.sum()
+        filledCount: Int = rawCounts.values.sum(),
+        colorDistribution: com.novelcharacter.app.util.color.ColorAnalytics.Result? = null
     ): FieldInsightResult {
         // 분포의 모수(값 표 건수)가 채움 수보다 넓으면 카드가 그 사실을 말한다.
         val distributionWider = rawCounts.values.sum() > filledCount
@@ -2271,7 +2292,22 @@ class StatsDataProvider {
         return FieldInsightResult(primaryFd, statsConfig, analysisResults, totalCount,
             filledCount,
             universeName = universeName, mergedFieldDefIds = mergedFieldDefIds,
-            distributionWiderThanFilled = distributionWider)
+            distributionWiderThanFilled = distributionWider, colorDistribution = colorDistribution)
+    }
+
+    private fun colorDistribution(
+        fields: List<FieldDefinition>,
+        counts: Map<Long, Map<String, Int>>,
+        labels: Map<Long, List<com.novelcharacter.app.data.model.FieldValueEntry>>
+    ): com.novelcharacter.app.util.color.ColorAnalytics.Result {
+        val sources = fields.map { field ->
+            val known = com.novelcharacter.app.util.color.ColorNames.owned(labels[field.id].orEmpty())
+            com.novelcharacter.app.util.color.ColorAnalytics.Source(
+                com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode,
+                counts[field.id].orEmpty(), known
+            )
+        }
+        return com.novelcharacter.app.util.color.ColorAnalytics.analyze(sources, colorDictionary())
     }
 
     /**
@@ -4310,6 +4346,7 @@ class StatsDataProvider {
         FieldType.CALCULATED -> "계산"
         FieldType.GRADE -> "등급"
         FieldType.BODY_SIZE -> "신체"
+        FieldType.COLOR -> "색상"
         FieldType.SELECT, FieldType.TEXT, FieldType.MULTI_TEXT -> "빈도"
         // 모르는 타입은 **저장된 글자를 그대로 보인다** (B-55 — 종전 `else -> type`과 같은 답).
         // 정의를 통째로 받는 것이 그래서다: 이름을 잃으면 사용자가 무엇이 잘못됐는지 못 본다.
@@ -4609,7 +4646,7 @@ class StatsDataProvider {
                     // (non-CALCULATED)`). 그래도 적는 것은 `when`을 전부 덮게 해 새 타입이
                     // 조용히 빠지지 않게 하기 위해서다. 모르는 타입도 이 경로가 맞다 —
                     // 값을 **글자 그대로** 세므로 어떤 값이 와도 거짓을 말하지 않는다(B-55).
-                    FieldType.SELECT, FieldType.TEXT, FieldType.MULTI_TEXT,
+                    FieldType.SELECT, FieldType.TEXT, FieldType.MULTI_TEXT, FieldType.COLOR,
                     FieldType.CALCULATED, null -> {
                         // 한 캐릭터가 여러 토큰을 가지면 **가장 흔한 토큰**을 대표로 삼는다
                         // (종전 MULTI_TEXT 규칙을 모든 다중값 필드로 넓힌 것이다).
@@ -5305,7 +5342,7 @@ class StatsDataProvider {
         private fun isBinnable(type: FieldType?): Boolean = when (type) {
             FieldType.NUMBER, FieldType.CALCULATED -> true
             FieldType.GRADE, FieldType.BODY_SIZE -> false
-            FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT -> false
+            FieldType.TEXT, FieldType.SELECT, FieldType.MULTI_TEXT, FieldType.COLOR -> false
             null -> false
         }
 
@@ -5327,7 +5364,7 @@ class StatsDataProvider {
 
         /** 레거시 필드 분석 화면이 이산 분포를 그리는 타입 (B-55 — 종전 집합). */
         private fun isDiscreteDistribution(type: FieldType?): Boolean = when (type) {
-            FieldType.SELECT, FieldType.GRADE, FieldType.MULTI_TEXT, FieldType.TEXT -> true
+            FieldType.SELECT, FieldType.GRADE, FieldType.MULTI_TEXT, FieldType.TEXT, FieldType.COLOR -> true
             // 연속값은 구간(binning) 쪽이 그린다. CALCULATED는 저장 행이 없어 별도 경로다.
             FieldType.NUMBER, FieldType.CALCULATED, FieldType.BODY_SIZE -> false
             null -> false

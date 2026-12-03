@@ -393,6 +393,13 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
                             Toast.LENGTH_LONG
                         ).show()
                     }
+                    if (styles.skippedColorCells > 0) {
+                        Toast.makeText(
+                            appContext,
+                            appContext.getString(R.string.export_color_fill_skipped, styles.skippedColorCells),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     // 여기서부터 파일은 공유 시트·SAF의 것이다 — 아래 catch가 지우면 안 된다
                     orphanFile = null
                     if (onFileReady != null) {
@@ -412,6 +419,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
                 logExportResult(OpResult.success(OpResult.CAT_EXCEL, exportSummary,
                     listOfNotNull(
                         if (truncatedCellCount > 0) appContext.getString(R.string.export_cells_truncated, truncatedCellCount) else null,
+                        if (styles.skippedColorCells > 0) appContext.getString(R.string.export_color_fill_skipped, styles.skippedColorCells) else null,
                         imageDetail
                     ).joinToString("\n").ifBlank { null }))
             } catch (e: ExportCancelledException) {
@@ -704,6 +712,39 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
     // ── 스타일 관리 (시각 개편 2026.08.14 — 사용자 확정 Q-1~Q-3, 정본: excel_visual_design_review_2026-08.md 5장) ──
 
     private class ExcelStyles(private val workbook: Workbook) {
+        // Entries live only from setFieldValue to finishDataRow, before SXSSF flushes the row.
+        val pendingColors = java.util.IdentityHashMap<org.apache.poi.ss.usermodel.Cell, Int>()
+        private val colorStyles = HashMap<Pair<Int, Boolean>, CellStyle>()
+        var skippedColorCells = 0
+            private set
+
+        fun colorStyle(base: CellStyle, value: Int): CellStyle {
+            val key = value to base.wrapText
+            colorStyles[key]?.let { return it }
+            if (colorStyles.size >= MAX_COLOR_STYLES) {
+                skippedColorCells++
+                return base
+            }
+            val result = workbook.createCellStyle().apply {
+                cloneStyleFrom(base)
+                solidFill(this, rgb24(value))
+                setFont(if (com.novelcharacter.app.util.ContrastText.on(value) ==
+                    com.novelcharacter.app.util.ContrastText.LIGHT) whiteColorFont else darkColorFont)
+            }
+            colorStyles[key] = result
+            return result
+        }
+
+        private fun rgb24(value: Int) = org.apache.poi.xssf.usermodel.XSSFColor(
+            byteArrayOf(0xFF.toByte(), (value shr 16).toByte(), (value shr 8).toByte(), value.toByte()), null
+        )
+        private val whiteColorFont by lazy { font(false, 11, rgb24(com.novelcharacter.app.util.ContrastText.LIGHT)) }
+        private val darkColorFont by lazy { font(false, 11, rgb24(com.novelcharacter.app.util.ContrastText.DARK)) }
+
+        companion object {
+            private const val MAX_COLOR_STYLES = 2000
+        }
+
         init {
             // 글꼴(P-10) — 기본 폰트를 못박는다. 아래 [font]만으로는 **평범한 데이터 셀이 남는다**
             // (`dataStyle`의 비-읽기전용 갈래와 `guideBody`는 `setFont`를 부르지 않는다).
@@ -873,7 +914,9 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             val fractionalCalc = col.calc &&
                 cell.cellType == org.apache.poi.ss.usermodel.CellType.NUMERIC &&
                 cell.numericCellValue != kotlin.math.floor(cell.numericCellValue)
-            cell.cellStyle = styles.cellStyleFor(col, bandRow, fractionalCalc)
+            val base = styles.cellStyleFor(col, bandRow, fractionalCalc)
+            val color = styles.pendingColors.remove(cell)
+            cell.cellStyle = if (color == null) base else styles.colorStyle(base, color)
             if (col.wrap && cell.cellType == org.apache.poi.ss.usermodel.CellType.STRING) {
                 // 줄수는 **실제로 적용될 너비**로 잰다 — 머리글 때문에 넓어진 열은
                 // 그만큼 덜 접히므로, 스펙 값으로 재면 높이가 필요보다 커진다([columnWidthFor]).
@@ -902,7 +945,13 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
      */
     private fun org.apache.poi.ss.usermodel.Cell.setFieldValue(field: FieldDefinition, value: String) {
         if (value.isNotEmpty()) {
-            if (field.fieldType == FieldType.CALCULATED) {
+            if (field.fieldType == FieldType.COLOR) {
+                // A spreadsheet cell can display one swatch. Keep every token in the cell text.
+                val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+                val token = com.novelcharacter.app.util.color.ColorValue.parseList(value, mode).singleOrNull()
+                val rgb = token?.let { com.novelcharacter.app.util.color.ColorValue.exactRgb(it.raw) }
+                if (rgb != null) styles.pendingColors[this] = rgb
+            } else if (field.fieldType == FieldType.CALCULATED) {
                 val d = value.toDoubleOrNull()
                 if (d != null && d.isFinite()) { setNumber(d); return }
             } else if (field.fieldType == FieldType.NUMBER && !isBirthDateField(field)) {
@@ -1366,7 +1415,8 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, ""),
             GuideLine("테두리 색상", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• 세계관/작품 시트에서 테두리색(HEX), 테두리두께를 설정할 수 있습니다."),
-            GuideLine("", styles.guideBody, "• 작품의 '테두리상속' Y는 테두리색이 빈 칸일 때 세계관 색을 쓰겠다는 뜻입니다. 색을 적으면 적은 색이 보입니다.")
+            GuideLine("", styles.guideBody, "• 작품의 '테두리상속' Y는 테두리색이 빈 칸일 때 세계관 색을 쓰겠다는 뜻입니다. 색을 적으면 적은 색이 보입니다."),
+            GuideLine("", styles.guideBody, "• 색상 필드 값을 바꾸려면 셀 안의 색 코드나 계열 이름을 수정하세요. 셀의 배경색 변경은 가져올 때 반영되지 않습니다.")
         )
 
         // 구조(P-7): A열은 좁은 견본·섹션 열, B열 하나가 본문이다 — 종전에는 본문이 A열에 들어가고

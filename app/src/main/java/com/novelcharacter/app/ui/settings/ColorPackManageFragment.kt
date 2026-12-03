@@ -1,0 +1,199 @@
+package com.novelcharacter.app.ui.settings
+
+import android.net.Uri
+import android.os.Bundle
+import android.text.util.Linkify
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.navigation.fragment.findNavController
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.novelcharacter.app.NovelCharacterApp
+import com.novelcharacter.app.R
+import com.novelcharacter.app.data.repository.ColorPackRepository.PackStatus
+import com.novelcharacter.app.util.cappedScrollView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class ColorPackManageFragment : Fragment() {
+    private val app get() = requireActivity().application as NovelCharacterApp
+    private var packList: LinearLayout? = null
+    private var importButton: MaterialButton? = null
+    private var busy = false
+    private val chooseWorkbook = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importWorkbook(uri)
+    }
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val context = requireContext()
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(MaterialToolbar(context).apply {
+                setTitle(R.string.color_packs_manage)
+                setNavigationIcon(R.drawable.ic_arrow_back)
+                setNavigationOnClickListener { findNavController().popBackStack() }
+            })
+            val content = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                val pad = (resources.displayMetrics.density * 16).toInt()
+                setPadding(pad, pad / 2, pad, pad)
+            }
+            content.addView(TextView(context).apply { setText(R.string.color_packs_manage_help) })
+            importButton = MaterialButton(context).apply {
+                setText(R.string.color_import_pack)
+                setOnClickListener { openImport() }
+            }.also(content::addView)
+            packList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(content::addView)
+            // scroll-cap-exempt: 전체 화면에서 툴바 아래에 남은 높이를 받는다.
+            addView(ScrollView(context).apply { addView(content) })
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        if (arguments?.getBoolean("importNow") == true && savedInstanceState == null) openImport()
+        runWork { refresh() }
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        packList = null
+        importButton = null
+        busy = false
+    }
+
+    private fun openImport() {
+        chooseWorkbook.launch(arrayOf(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"
+        ))
+    }
+
+    private suspend fun refresh() {
+        val repository = app.colorPackRepository
+        val packs = withContext(Dispatchers.IO) { repository.statuses() }
+        val parent = packList ?: return
+        parent.removeAllViews()
+        for (pack in packs) addPack(parent, pack)
+    }
+
+    private fun addPack(parent: LinearLayout, status: PackStatus) {
+        val context = parent.context
+        val pack = status.pack
+        val area = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        area.addView(MaterialSwitch(context).apply {
+            text = getString(R.string.color_pack_entry, pack.name, pack.entries.size)
+            isChecked = status.enabled
+            setOnCheckedChangeListener { switch, checked ->
+                if (busy) {
+                    switch.post { switch.setChecked(status.enabled) }
+                    return@setOnCheckedChangeListener
+                }
+                runWork {
+                    val repository = app.colorPackRepository
+                    withContext(Dispatchers.IO) { repository.setEnabled(pack.id, checked) }
+                    refresh()
+                }
+            }
+        })
+        val actions = LinearLayout(context)
+        actions.addView(MaterialButton(context).apply {
+            setText(R.string.color_pack_sources)
+            setOnClickListener {
+                val caption = TextView(context).apply {
+                    text = pack.attribution.ifBlank { pack.name }
+                    setTextIsSelectable(true)
+                    Linkify.addLinks(this, Linkify.WEB_URLS)
+                    val pad = (context.resources.displayMetrics.density * 16).toInt()
+                    setPadding(pad, pad, pad, pad)
+                }
+                MaterialAlertDialogBuilder(context).setTitle(pack.name)
+                    .setView(cappedScrollView(context).apply { addView(caption) })
+                    .setPositiveButton(R.string.close, null).show()
+            }
+        })
+        if (status.imported) actions.addView(MaterialButton(context).apply {
+            setText(R.string.delete)
+            setOnClickListener { previewRemoval(pack.id, pack.name) }
+        })
+        area.addView(actions)
+        parent.addView(area)
+    }
+
+    private fun importWorkbook(uri: Uri) = runWork {
+        val application = app
+        val result = withContext(Dispatchers.IO) {
+            val file = File.createTempFile("color_dictionary_", ".xlsx", application.cacheDir)
+            try {
+                val input = requireNotNull(application.contentResolver.openInputStream(uri))
+                input.use { from -> file.outputStream().use { to -> from.copyTo(to) } }
+                application.colorPackRepository.importWorkbook(file)
+            } finally {
+                file.delete()
+            }
+        }
+        refresh()
+        toast(getString(R.string.color_import_result, result.packs, result.rows, result.ignored))
+    }
+
+    private fun previewRemoval(id: String, name: String) = runWork {
+        val application = app
+        val dictionary = withContext(Dispatchers.IO) { application.colorPackRepository.dictionary }
+        val impact = application.fieldValueLibraryRepository.colorPackImpact(dictionary, id)
+        MaterialAlertDialogBuilder(requireContext()).setTitle(name)
+            .setMessage(getString(R.string.color_pack_delete_impact, impact.tokenCount, impact.characterCount))
+            .setPositiveButton(R.string.color_pack_freeze_and_delete) { _, _ ->
+                runWork {
+                    val catalog = withContext(Dispatchers.IO) { application.colorPackRepository.dictionary }
+                    val confirmed = application.fieldValueLibraryRepository.preserveColorNamesBeforePackRemoval(catalog, id, impact)
+                    if (!confirmed) {
+                        toast(getString(R.string.color_pack_changed))
+                    } else {
+                        withContext(Dispatchers.IO) { application.colorPackRepository.deleteImported(id) }
+                        refresh()
+                    }
+                }
+            }
+            .setNeutralButton(R.string.color_pack_delete_as_is) { _, _ ->
+                runWork {
+                    withContext(Dispatchers.IO) { application.colorPackRepository.deleteImported(id) }
+                    refresh()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun runWork(task: suspend () -> Unit) {
+        if (busy || view == null) return
+        busy = true
+        importButton?.isEnabled = false
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                task()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                android.util.Log.e("ColorPackManage", "Color pack operation failed", failure)
+                toast(getString(R.string.color_pack_operation_failed))
+            } finally {
+                busy = false
+                importButton?.isEnabled = true
+            }
+        }
+    }
+
+    private fun toast(message: String) { context?.let { Toast.makeText(it, message, Toast.LENGTH_LONG).show() } }
+}
