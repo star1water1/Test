@@ -8,6 +8,8 @@ data class ColorFieldConfig(
     val mode: Mode = Mode.SINGLE,
     val slots: List<String> = emptyList(),
     val snapDefault: Boolean = false,
+    /** 필드 설정에서 [snapDefault]를 마지막으로 바꾼 시각(ms). 창의 맞추기 기억과 어느 쪽이 나중인지 가린다(설계 3-C). */
+    val snapDefaultChangedAt: Long = 0L,
     val packs: List<String>? = null,
     val random: RandomConfig = RandomConfig()
 ) {
@@ -38,6 +40,7 @@ data class ColorFieldConfig(
         color.put("mode", mode.key)
         color.put("slots", JSONArray(slots))
         color.put("snapDefault", snapDefault)
+        if (snapDefaultChangedAt > 0L) color.put("snapDefaultChangedAt", snapDefaultChangedAt) else color.remove("snapDefaultChangedAt")
         if (packs == null) color.remove("packs") else color.put("packs", JSONArray(packs))
         val randomJson = color.optJSONObject("random") ?: JSONObject()
         randomJson.put("enabled", random.enabled)
@@ -69,6 +72,7 @@ data class ColorFieldConfig(
                 mode = Mode.entries.firstOrNull { it.key == color.stringOrNull("mode") } ?: Mode.SINGLE,
                 slots = color.optJSONArray("slots").strings().filter(::isValidSlot),
                 snapDefault = color.optBoolean("snapDefault"),
+                snapDefaultChangedAt = color.optLong("snapDefaultChangedAt").coerceAtLeast(0L),
                 packs = color.optJSONArray("packs")?.strings(),
                 random = RandomConfig(
                     enabled = random?.optBoolean("enabled") == true,
