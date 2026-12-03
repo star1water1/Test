@@ -514,7 +514,14 @@ class SemanticFieldSyncHelper(
                 // 안 맞추면 남은 옛 나이가 다음 필드 → 이력 동기화의 AGE 갈래에서 출생연도를
                 // 역산해 **방금 고친 연도를 도로 덮는다**(PR #436 리뷰 — 기준연도 1000·나이 30이면
                 // 970→980 편집이 970으로 돌아간다). 연도 0(모름)은 위와 같이 건드리지 않는다.
-                if (change.year != 0) syncBirthYearToAge(characterId, change.year, fields)
+                if (change.year != 0) {
+                    syncBirthYearToAge(characterId, change.year, fields)
+                    // 출생연도가 움직이면 사망 기준 나이도 움직인다 — 사망연도를 알 때만. 필드 → 이력
+                    // 방향(위 `KEY_BIRTH` 갈래)과 엑셀 연도 동기화가 이미 하는 일이고, 이 갈래(개별 이력·연표)만
+                    // 빠져 있어 출생 100→110 수정 뒤에도 나이 50이 남았다(코덱스 검토 2026.12.04 — 기대 40).
+                    findStateChange(characterId, CharacterStateChange.KEY_DEATH)?.year?.takeIf { it != 0 }
+                        ?.let { syncDeathAgeFromYears(characterId, it, fields, birthYearOverride = change.year) }
+                }
                 // month/day → birth_date 필드
                 val birthDateField = findFieldByRole(fields, SemanticRole.BIRTH_DATE)
                 if (birthDateField != null && change.month != null && change.day != null) {

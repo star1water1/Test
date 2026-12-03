@@ -243,9 +243,10 @@ class ConsistencyProvider : InsightProvider {
             )
         }
 
-        // '생존'인데 사망연도가 표준연도 이전이다 — 그 사망연도는 판정에 쓰이지 않으므로
-        // (`AliveAtYear`가 `__alive`를 따른다) **조용히 무시되는 값**이 된다. 생존여부가
-        // 틀렸는지 연도가 틀렸는지 알 수 없어 형제들과 같이 **열기 전용**이다.
+        // '생존'인데 사망연도가 표준연도 이전이다 — 시점 보기·관계도는 사망연도부터 사망으로 그리지만
+        // (`AliveAtYear`는 시점이 이긴다 · 2026.12.01 #470) 표준연도의 생존여부 칸은 '생존'이라 **두 자리가
+        // 다른 말을 한다**(`ConsistencyChecker.AliveWithPastDeathYear`). 생존여부가 틀렸는지 연도가
+        // 틀렸는지 알 수 없어 형제들과 같이 **열기 전용**이다.
         // 연동을 끈 캐릭터는 검사 자체에서 빠진다(`ConsistencyChecker`).
         val pastDeaths = ctx.consistency.aliveWithPastDeathYear
         if (pastDeaths.isNotEmpty()) {

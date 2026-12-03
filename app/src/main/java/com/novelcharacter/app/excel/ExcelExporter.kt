@@ -1380,6 +1380,12 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "[CALCULATED] 자동 계산 — 설정 예: {\"formula\":\"field('strength')+field('agility')\"}"),
             GuideLine("", styles.guideBody, "  field('필드키')로 다른 필드 참조. +, -, *, / 및 max(), min() 사용 가능"),
             GuideLine("", styles.guideBody, "[BODY_SIZE] 신체 사이즈 — 구분자로 연결된 수치 입력 (예: 90-60-90). 설정 예: {\"separator\":\"-\"}"),
+            // COLOR — 담는 방식·표기 규칙의 정본은 설계 2-2(`docs/color_field_design_2026-12.md`)와 `ColorValue`다.
+            GuideLine("", styles.guideBody, "[COLOR] 색상 — 색 코드(#RRGGBB · #RGB · rgb(r, g, b)) 또는 색 이름(예: 파랑, 블룸레드)을 적습니다. 이름은 대략 색으로 읽고, 읽지 못한 글자도 지우지 않고 그대로 둡니다."),
+            GuideLine("", styles.guideBody, "  담는 방식 — 설정 예: {\"color\":{\"mode\":\"slots\",\"slots\":[\"왼눈\",\"오른눈\"]}}  mode: single(한 색, 기본) · list(여러 색) · slots(이름 붙은 칸)"),
+            GuideLine("", styles.guideBody, "  한 색은 칸 전체가 한 값입니다(쉼표를 나누지 않습니다). 여러 색은 쉼표로 나눕니다: #B8322A, #2E5A9C, 파랑"),
+            GuideLine("", styles.guideBody, "  이름 붙은 칸은 '칸: 색'으로 적습니다: 왼눈: #B8322A, 오른눈: #2E5A9C — 빈 칸은 적지 않고, 설정에 없는 칸의 색도 지우지 않습니다."),
+            GuideLine("", styles.guideBody, "  쉼표가 든 색은 따옴표로 감쌉니다: \"rgb(255, 0, 0)\", 파랑. 칸 없는 색에 ':'가 있으면 앞에 ': '를 붙입니다(: 빛: 무지개)."),
             GuideLine("", styles.guideBody, "[공통 옵션] linkageRule: \"birth_anchor\" 또는 \"age_anchor\" — 나이/출생연도 자동 연동"),
             GuideLine("", styles.guideBody, "  percentile: {\"enabled\":true,\"scopes\":[\"세계관명\"]} — 백분위 통계 활성화"),
             GuideLine("", styles.guideBody, ""),

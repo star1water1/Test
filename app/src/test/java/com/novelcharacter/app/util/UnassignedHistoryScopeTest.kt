@@ -201,4 +201,15 @@ class UnassignedHistoryScopeTest {
         ) { it == "붉은 머리" }
         assertEquals(emptyList<Long>(), ids)
     }
+
+    @Test
+    fun `전역 구역은 단서가 없는 캐릭터의 이력을 옮기고 세계관 단서가 있으면 남겨 센다`() {
+        val plan = UnassignedHistoryScope.planGlobal(
+            candidates = listOf(11L, 12L, 13L),
+            attribution = mapOf(12L to setOf(1L), 13L to emptySet())
+        )
+        assertEquals(listOf(11L, 13L), plan.migrate)
+        assertEquals(mapOf(12L to UnassignedHistoryScope.Skip.AMBIGUOUS), plan.skipped)
+        assertEquals(listOf(12L), plan.reportable)
+    }
 }

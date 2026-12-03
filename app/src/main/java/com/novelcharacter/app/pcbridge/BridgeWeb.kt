@@ -638,6 +638,11 @@ function relRow(row) {
   who.appendChild(el('p', { class:'head' }, row.arrow + ' ' + name));
   var meta = row.type + ' · 강도 ' + row.intensity;
   who.appendChild(el('p', { class:'meta' }, meta));
+  // 호칭은 열어 보지 않아도 보여야 한다(앱 목록의 `내 호칭 ⇄ 상대 호칭`과 같은 모양).
+  if (row.labelMine || row.labelTheirs) {
+    who.appendChild(el('p', { class:'meta' },
+      '호칭 ' + (row.labelMine || '–') + ' ⇄ ' + (row.labelTheirs || '–')));
+  }
   if (row.description) who.appendChild(el('p', { class:'meta' }, row.description));
   // 고칠 수 없는 줄은 **사유를 적는다** — 단추만 빼면 왜 없는지 알 수 없다.
   var why = null;
@@ -695,7 +700,9 @@ function relFormValues(row) {
       type: d.type,
       desc: d.description,
       intensity: (d.intensity === null || d.intensity === undefined) ? '' : d.intensity,
-      dir: d.bidirectional ? 'both' : (d.outgoing ? 'out' : 'in')
+      dir: d.bidirectional ? 'both' : (d.outgoing ? 'out' : 'in'),
+      mine: d.labelMine || '',
+      theirs: d.labelTheirs || ''
     };
   }
   if (row) {
@@ -704,10 +711,12 @@ function relFormValues(row) {
       type: row.type,
       desc: row.description,
       intensity: row.intensity,
-      dir: row.bidirectional ? 'both' : (row.outgoing ? 'out' : 'in')
+      dir: row.bidirectional ? 'both' : (row.outgoing ? 'out' : 'in'),
+      mine: row.labelMine || '',
+      theirs: row.labelTheirs || ''
     };
   }
-  return { other:'', type:'', desc:'', intensity:'5', dir:'both' };
+  return { other:'', type:'', desc:'', intensity:'5', dir:'both', mine:'', theirs:'' };
 }
 
 function relForm(row) {
@@ -756,6 +765,18 @@ function relForm(row) {
   dw.appendChild(desc);
   grid.appendChild(dw);
 
+  // 호칭은 **이 인물 축**으로 적는다 — 저장 축(캐릭터1/2)으로 돌리는 일은 폰이 한다.
+  // 방향을 바꿔도 각 칸의 주인은 그대로다.
+  [['rel_label_mine', '이 인물이 상대를 부르는 호칭', v0.mine],
+   ['rel_label_theirs', '상대가 이 인물을 부르는 호칭', v0.theirs]].forEach(function (f) {
+    var lw = el('div', { class:'f' });
+    lw.appendChild(el('label', { for:f[0] }, f[1]));
+    var input = el('input', { type:'text', id:f[0] });
+    input.value = f[2];
+    lw.appendChild(input);
+    grid.appendChild(lw);
+  });
+
   box.appendChild(grid);
 
   var acts = el('div', { class:'acts' });
@@ -781,7 +802,9 @@ function relBody() {
     // **빈 칸을 숫자로 메우지 않는다** — 폰이 "적지 않았다"로 읽고 사유를 돌려준다.
     intensity: raw === '' ? null : Number(raw),
     bidirectional: dir === 'both',
-    outgoing: dir !== 'in'
+    outgoing: dir !== 'in',
+    labelMine: v('rel_label_mine'),
+    labelTheirs: v('rel_label_theirs')
   };
 }
 

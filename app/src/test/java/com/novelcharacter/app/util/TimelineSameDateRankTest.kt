@@ -113,4 +113,25 @@ class TimelineSameDateRankTest {
     fun `이 시트가 방금 만든 사건은 차례가 없어 파일 값을 쓴다`() {
         assertEquals(2, TimelineSameDateRank.resolve(0, null, 2, dateChanged = false))
     }
+
+    /** 코덱스 재현 — 저장값 0·1(차례 1·2)을 파일에서 2·1로 바꾸면 B·A여야 한다. B의 1은 옛 저장값과도 겹친다. */
+    @Test
+    fun `옛 저장값과 겹치는 새 차례도 바꾼 순서를 따른다`() {
+        val a = event(1, 100, order = 0); val b = event(2, 100, order = 1)
+        val plan = TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 2), req(2, 100, 1)))
+        assertEquals(mapOf(2L to 1, 1L to 2), plan)
+        // 안 고친 왕복은 어느 체계든 그대로다.
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 0), req(2, 100, 1))))
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 2))))
+    }
+
+    /** PR #474 리뷰 — 57·70이 1·2로 나가 B만 3으로 고치면 차례는 그대로지만 번호를 섞지 않고 묶음 전체를 다시 매긴다. */
+    @Test
+    fun `차례가 같아도 숫자를 고친 행이 있으면 묶음 전체에 번호를 준다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70)
+        val plan = TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 3)))
+        assertEquals(mapOf(1L to 1, 2L to 2), plan)
+    }
 }

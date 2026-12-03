@@ -1227,18 +1227,20 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
      */
     private suspend fun scanStateChanges(fd: FieldDefinition): StateChangeScan {
         val scope = fd.universeId
-        // 전역 구역 필드(null)는 건너뛴다 — 상태변화는 세계관 캐릭터의 표라 해당 행이 없다.
-        if (fd.entityType != FieldDefinition.ENTITY_CHARACTER || scope == null) {
-            return StateChangeScan(emptyList(), emptyList())
-        }
-        val inUniverse = stateChangeDao.getChangesByFieldKeyForUniverse(scope, fd.key)
-        val candidates = stateChangeDao.getUnassignedCharactersWithFieldKey(fd.key)
+        if (fd.entityType != FieldDefinition.ENTITY_CHARACTER) return StateChangeScan(emptyList(), emptyList())
+        // 전역 구역 필드(null)도 이력이 있다 — 작품이 없거나 세계관 없는 작품의 캐릭터가 이 구역 필드를 쓰고,
+        // 그 이력도 같은 키로 남는다. 종전에는 "이력이 없다"고 건너뛰어 값만 바뀌고 이력은 옛 표기로 남았다
+        // (코덱스 검토 2026.12.04). 세계관 조인으로는 못 만나므로 전부 후보로 모아 [UnassignedHistoryScope.planGlobal]로 가린다.
+        val inUniverse = if (scope == null) emptyList() else stateChangeDao.getChangesByFieldKeyForUniverse(scope, fd.key)
+        val candidates = if (scope == null) stateChangeDao.getGlobalScopeCharactersWithFieldKey(fd.key)
+        else stateChangeDao.getUnassignedCharactersWithFieldKey(fd.key)
         if (candidates.isEmpty()) return StateChangeScan(inUniverse, emptyList())
         val attribution = SqlInChunks
             .flat(candidates) { charValueDao.getValueUniversesForCharacters(it) }
             .groupBy({ it.characterId }, { it.universeId })
             .mapValues { (_, ids) -> ids.toSet() }
-        val plan = UnassignedHistoryScope.plan(candidates, attribution, scope)
+        val plan = if (scope == null) UnassignedHistoryScope.planGlobal(candidates, attribution)
+        else UnassignedHistoryScope.plan(candidates, attribution, scope)
         val extra = SqlInChunks.flat(plan.migrate) {
             stateChangeDao.getChangesByFieldKeyForCharacters(it, fd.key)
         }
