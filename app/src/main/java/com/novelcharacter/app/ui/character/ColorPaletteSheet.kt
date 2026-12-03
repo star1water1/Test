@@ -201,7 +201,9 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                         if (slot.locked) slot.current?.let { !ColorHarmony.isChromatic(ColorSpace.toLch(it)) } == true
                         else slot.pool.isNotEmpty() && slot.pool.none { ColorHarmony.isChromatic(it.lch) }
                     }.map { byKey.getValue(it.key).label }
-                    if (mode <= ColorHarmony.Relation.entries.size && neutral.isNotEmpty()) {
+                    // 짝이 없을 때는 아래 안내가 무채색 칸까지 함께 말한다 — 같은 말을 두 번 하지 않는다.
+                    val noPair = result.emptyReason == ColorPalette.EmptyReason.NO_PAIR
+                    if (mode <= ColorHarmony.Relation.entries.size && neutral.isNotEmpty() && !noPair) {
                         output.addView(TextView(context).apply {
                             text = getString(R.string.color_palette_neutral_lock, neutral.joinToString(" · "))
                         })
@@ -230,7 +232,21 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                     when (result.emptyReason) {
                         ColorPalette.EmptyReason.NO_PAIR -> {
                             output.addView(TextView(context).apply {
-                                text = getString(R.string.color_palette_no_pair, relation?.label.orEmpty())
+                                // 이유(무채색 칸 · 남은 색)와 방법을 함께 말한다(설계 3-F '짝이 없으면').
+                                val label = relation?.label.orEmpty()
+                                val participants = slots.filter { slot ->
+                                    if (slot.locked) slot.current?.let { ColorHarmony.isChromatic(ColorSpace.toLch(it)) } == true
+                                    else slot.pool.any { ColorHarmony.isChromatic(it.lch) }
+                                }.map { byKey.getValue(it.key).label }
+                                text = listOfNotNull(
+                                    getString(R.string.color_palette_no_pair, label),
+                                    neutral.takeIf { it.isNotEmpty() }?.let {
+                                        getString(R.string.color_palette_no_pair_neutral, it.joinToString(" · "))
+                                    },
+                                    participants.singleOrNull()?.let { getString(R.string.color_palette_no_pair_single, it) }
+                                        ?: getString(R.string.color_palette_no_pair_none).takeIf { participants.isEmpty() },
+                                    getString(R.string.color_palette_no_pair_hint, label)
+                                ).joinToString(" ")
                             })
                             output.addView(MaterialButton(context).apply {
                                 setText(R.string.color_palette_auto_fallback)

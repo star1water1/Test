@@ -17,6 +17,32 @@ import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
 class ColorWheelViewTest {
+    /** 설계 10-4-a v0.22 — 밝기 막대에 손만 댔다 떼면 고르기가 아니다(맞추기 끝 처리도 오지 않는다). */
+    @Test
+    fun touchingBrightnessWithoutChangeDoesNotPick() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val wheel = ColorWheelView(instrumentation.targetContext)
+            wheel.showColor(0x2E5A9C, false)
+            val picks = ArrayList<Boolean>()
+            wheel.onPick = { _, finished -> picks.add(finished) }
+
+            wheel.startBrightnessDrag()
+            wheel.changeBrightness(wheel.brightness, true)
+            assertTrue(picks.isEmpty())
+
+            wheel.startBrightnessDrag()
+            wheel.changeBrightness(0.3f, false)
+            wheel.changeBrightness(0.3f, true)
+            assertEquals(listOf(false, true), picks)
+
+            picks.clear()
+            wheel.startBrightnessDrag()
+            wheel.changeBrightness(0.3f, true)
+            assertTrue(picks.isEmpty())
+        }
+    }
+
     @Test
     fun touchingGuideAtLowBrightnessSelectsItsRelation() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

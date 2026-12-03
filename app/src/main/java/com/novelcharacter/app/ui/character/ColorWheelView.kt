@@ -67,18 +67,36 @@ internal class ColorWheelView(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * 밝기를 바꾼다. **고르기는 값을 바꾼 조작만 만든다** — 막대에 손을 댔다 뗀 것(터치 사건)은
+     * 고르기가 아니다(설계 10-4-a v0.22). 끄는 도중 값이 한 번도 안 바뀌었으면 끝 처리도 부르지 않는다.
+     * 웹 목업의 `change` 사건은 값이 바뀔 때만 오지만 안드로이드의 터치 끝 사건은 언제나 온다.
+     */
     fun changeBrightness(value: Float, finished: Boolean) {
-        hsv[2] = value
-        approximate = false
-        hasSelection = true
-        if (!finished) notifyRelationChange()
-        invalidate()
-        onPick(rgb, finished)
+        val changed = value != hsv[2]
+        if (changed) {
+            hsv[2] = value
+            approximate = false
+            hasSelection = true
+            brightnessMoved = true
+            if (!finished) notifyRelationChange()
+            invalidate()
+        }
+        if (finished) {
+            val moved = brightnessMoved
+            brightnessMoved = false
+            if (moved) onPick(rgb, true)
+        } else if (changed) {
+            onPick(rgb, false)
+        }
     }
 
     fun startBrightnessDrag() {
         lastRelation = currentRelation()
+        brightnessMoved = false
     }
+
+    private var brightnessMoved = false
 
     private val radius get() = (minOf(width, height) / 2f - 12 * resources.displayMetrics.density).coerceAtLeast(1f)
 

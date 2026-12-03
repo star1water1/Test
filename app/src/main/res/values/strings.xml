@@ -1615,6 +1615,7 @@
     <string name="color_open_family">%1$s 계열 격자로 가기</string>
     <string name="color_keep_approximate">‘%1$s’을(를) 대략적인 색으로 넣기</string>
     <string name="color_keep_unreadable">‘%1$s’을(를) 글자 그대로 넣기</string>
+    <string name="color_search_no_names">‘%1$s’과(와) 맞는 색 이름이 없습니다</string>
     <string name="color_dictionary_failed">사전을 열 수 없습니다</string>
     <string name="color_dictionary_loading">색 사전을 여는 중…</string>
     <string name="color_dictionary_empty">이 계열에 표시할 사전 색이 없습니다</string>
@@ -1673,7 +1674,11 @@
     <string name="color_current_empty">비어 있음</string>
     <string name="color_palette_all_locked">추천할 칸이 없습니다. 잠금을 풀어 주세요.</string>
     <string name="color_palette_no_candidates">추천할 칸이 없습니다. 위에서 범위를 바꿔 주세요.</string>
-    <string name="color_palette_no_pair">%1$s 관계에 들어갈 두 색이 없습니다. 다른 칸의 잠금을 풀어 보세요.</string>
+    <string name="color_palette_no_pair">%1$s을(를) 이룰 두 색이 없습니다.</string>
+    <string name="color_palette_no_pair_neutral">%1$s은(는) 무채색이라 관계 밖입니다.</string>
+    <string name="color_palette_no_pair_single">관계를 맞출 색은 %1$s 하나뿐입니다.</string>
+    <string name="color_palette_no_pair_none">관계를 맞출 색이 있는 칸이 없습니다.</string>
+    <string name="color_palette_no_pair_hint">색이 있는 칸이 둘 이상이면 %1$s을(를) 맞춥니다. 다른 칸의 잠금을 풀어 보세요.</string>
     <string name="color_palette_no_changes">현재 범위에서 추천할 새 색이 없습니다.</string>
     <string name="color_palette_skip_slot">%1$s은(는) 조건에 맞는 색이 없어 그대로 둡니다 (%2$s).</string>
     <string name="color_palette_based_on">%1$s · %2$s 기준</string>
@@ -1718,7 +1723,7 @@
     <string name="color_change_range">범위 바꾸기</string>
     <string name="color_choose_hint">색을 고르세요</string>
     <string name="color_reference_relation">%1$s의 %2$s</string>
-    <string name="color_proxy_swatch">견본은 대표색입니다</string>
+    <string name="color_proxy_swatch">견본은 대표색 · 정확한 색은 아직 없음</string>
     <string name="color_current_value">지금 값</string>
     <string name="color_name_action">색 이름 붙이기</string>
     <string name="color_apply">적용</string>

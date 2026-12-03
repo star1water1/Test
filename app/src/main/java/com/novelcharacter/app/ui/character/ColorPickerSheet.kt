@@ -105,12 +105,20 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             setPadding(dp(16), dp(8), dp(16), dp(12))
             isFocusableInTouchMode = true
         }
+        // 머리 줄 = 제목 · 칸 탭(칸이 여럿일 때) · 닫기. 칸 탭을 따로 한 줄로 두면 고정 층이 여섯이 되어
+        // 탭 내용(격자·원판)의 높이를 깎는다(설계 10-4 층 구성 규칙). 칸 탭은 줄 안에서 가로로 스크롤한다.
         val headline = line()
-        headline.addView(label(args.getString("title").orEmpty(), 18), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val title = label(args.getString("title").orEmpty(), 18).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        targets = line()
+        if (state.targets.size > 1) {
+            title.maxWidth = resources.displayMetrics.widthPixels * 2 / 5
+            headline.addView(title, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            headline.addView(horizontal(targets), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+        } else {
+            headline.addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
         headline.addView(button(getString(R.string.close), action = ::closeSafely))
         root.addView(headline)
-        targets = line()
-        if (state.targets.size > 1) root.addView(horizontal(targets))
         root.addView(label(getString(R.string.color_picker_form_only), 12))
         search = TextInputEditText(requireContext()).apply {
             hint = getString(R.string.color_picker_search_hint)
@@ -301,6 +309,8 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         })
         renderJob = lifecycleScope.launch {
             val found = withContext(Dispatchers.Default) { catalog?.search(query, searchablePacks).orEmpty() }
+            // 읽을 수 없고 이름 결과도 없으면 왜 비었는지 말한다 — 바로 아래가 '그대로 넣기'다(설계 10-4 검색 표).
+            if (found.isEmpty() && color is ColorValue.Unreadable && catalog != null) matches.addView(label(getString(R.string.color_search_no_names, query)))
             for (match in found) matches.addView(matchRow(match) { pick(ColorValue.format(match.entry.rgb)); clearSearch() })
         }
     }
@@ -676,7 +686,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     private fun snapControl() = MaterialSwitch(requireContext()).apply {
         setText(R.string.color_settings_snap)
         isChecked = snap
-        setOnCheckedChangeListener { _, checked -> snap = checked; prefs.setSnap(fieldId, checked) }
+        setOnCheckedChangeListener { _, checked -> snap = checked; prefs.setSnap(fieldId, checked, config.snapDefault) }
     }
 
     private fun chooseFamily() {
@@ -703,10 +713,16 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         drawFooter()
     }
 
+    /**
+     * 연속 면(색상환·이미지)에서 고른 색. '사전 색에 맞추기'는 **이번 조작이 만든 선택에만** 건다 —
+     * 고른 결과가 지금 값과 같아 초안이 없으면(미리보기) 맞추지 않는다(설계 10-4 · 10-4-a v0.22).
+     */
     private fun freePick(rgb: Int, finished: Boolean): Int {
-        val color = if (snap && finished) catalog?.nearest(rgb, packs)?.entry?.rgb ?: rgb else rgb
-        pick(ColorValue.format(color))
-        return color
+        pick(ColorValue.format(rgb))
+        if (!snap || !finished || target !in state.drafts) return rgb
+        val snapped = catalog?.nearest(rgb, packs)?.entry?.rgb ?: return rgb
+        if (snapped != rgb) pick(ColorValue.format(snapped))
+        return snapped
     }
 
     private fun entryName(rgb: Int): String? =
