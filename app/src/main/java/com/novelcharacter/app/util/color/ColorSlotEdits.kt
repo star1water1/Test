@@ -1,5 +1,6 @@
 package com.novelcharacter.app.util.color
 
+import com.novelcharacter.app.util.stringOr
 import com.novelcharacter.app.data.model.ColorFieldConfig.Mode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -109,7 +110,7 @@ object ColorSlotTemplateHistory {
             val from = names(row.optJSONArray("from"))
             val to = names(row.optJSONArray("to"))
             val rename = row.optJSONObject("renamed") ?: return@mapNotNull null
-            val renamed = rename.keys().asSequence().associateWith { rename.optString(it) }
+            val renamed = rename.keys().asSequence().associateWith { rename.stringOr(it) }
             val removed = names(row.optJSONArray("removed")).toSet()
             if (from.isEmpty() || to.isEmpty() || !from.containsAll(renamed.keys + removed) ||
                 !to.containsAll(renamed.values)

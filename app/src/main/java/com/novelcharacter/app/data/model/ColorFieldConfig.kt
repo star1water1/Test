@@ -1,5 +1,6 @@
 package com.novelcharacter.app.data.model
 
+import com.novelcharacter.app.util.stringOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,13 +66,13 @@ data class ColorFieldConfig(
             val random = color.optJSONObject("random")
             val custom = random?.optJSONObject("custom")
             return ColorFieldConfig(
-                mode = Mode.entries.firstOrNull { it.key == color.optString("mode") } ?: Mode.SINGLE,
+                mode = Mode.entries.firstOrNull { it.key == color.stringOrNull("mode") } ?: Mode.SINGLE,
                 slots = color.optJSONArray("slots").strings().filter(::isValidSlot),
                 snapDefault = color.optBoolean("snapDefault"),
                 packs = color.optJSONArray("packs")?.strings(),
                 random = RandomConfig(
                     enabled = random?.optBoolean("enabled") == true,
-                    range = Range.entries.firstOrNull { it.key == random?.optString("range") } ?: Range.ALL,
+                    range = Range.entries.firstOrNull { it.key == random?.stringOrNull("range") } ?: Range.ALL,
                     custom = Bounds(
                         lMin = custom.number("lMin", 0.0),
                         lMax = custom.number("lMax", 1.0),

@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.util.ImageOrientationIo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -33,7 +34,9 @@ class ColorImageSamplerTest {
                 original.recycle()
             }
             for ((orientation, dominantShift) in listOf(6 to 0, 5 to 16)) {
-                check(ImageOrientationIo.writeOrientation(file.path, orientation))
+                // API 26의 내장 ExifInterface는 EXIF 없는 JPEG에 태그를 쓰지 못한다 — 앱(ImageRotation)도 이 경우를
+                // 실패로 보고 다른 길로 간다. 쓸 수 없는 기기에서는 이 시험의 전제가 없으므로 건너뛴다(CI migration 26).
+                assumeTrue("이 기기는 EXIF 방향 태그를 쓰지 못한다", ImageOrientationIo.writeOrientation(file.path, orientation))
                 val rgb = requireNotNull(ColorImageSampler.sampleSource(file.path, files, 0.25f, 0.25f))
                 assertTrue(rgb shr dominantShift and 255 >= 250)
                 assertTrue(rgb and (255 shl dominantShift).inv() <= 0x010101)

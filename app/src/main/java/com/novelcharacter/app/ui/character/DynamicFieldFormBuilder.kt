@@ -1,5 +1,6 @@
 package com.novelcharacter.app.ui.character
 
+import com.novelcharacter.app.util.stringOrNull
 import android.content.Context
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.os.Bundle
@@ -918,7 +919,7 @@ class DynamicFieldFormBuilder(
             when (widget) {
                 is ColorFieldInput -> {
                     widget.setValue(value, changedByUser = true)
-                    widget.restoreEditorSnapshot(colorEditors?.optString(field.id.toString()))
+                    widget.restoreEditorSnapshot(colorEditors?.stringOrNull(field.id.toString()))
                     widget.setDraftNames(pendingColorNames[field.id].orEmpty())
                 }
                 is MaterialAutoCompleteTextView -> widget.setText(value, false)

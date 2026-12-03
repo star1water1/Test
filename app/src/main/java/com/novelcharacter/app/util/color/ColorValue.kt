@@ -2,6 +2,7 @@ package com.novelcharacter.app.util.color
 
 import com.novelcharacter.app.data.model.ColorFieldConfig.Mode
 import com.novelcharacter.app.util.CsvTokens
+import com.novelcharacter.app.util.RegexCharClasses
 import java.util.Locale
 
 sealed interface ColorValue {
@@ -17,8 +18,10 @@ sealed interface ColorValue {
     companion object {
         private val longHex = Regex("#?([0-9a-fA-F]{6})")
         private val shortHex = Regex("#([0-9a-fA-F]{3})")
+        private const val SP = "[" + RegexCharClasses.WHITESPACE + "]"
         private val rgbFunction = Regex(
-            """rgb\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*\)""",
+            // 공백은 두 엔진에서 같은 클래스로 적는다(R-69 · util/RegexCharClasses). `\s`는 기기와 시험 JVM에서 뜻이 다르다.
+            """rgb\($SP*([0-9]{1,3})$SP*,$SP*([0-9]{1,3})$SP*,$SP*([0-9]{1,3})$SP*\)""",
             RegexOption.IGNORE_CASE
         )
 
