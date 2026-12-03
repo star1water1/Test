@@ -116,6 +116,16 @@ class ColorRecommendationTest {
         assertFalse(ColorHarmony.matchesResult(Relation.SPLIT_COMPLEMENT, base, other))
     }
 
+    @Test
+    fun duplicateSlotsAllowExactUndoButRejectAmbiguousPartialUndo() {
+        val config = ColorFieldConfig(ColorFieldConfig.Mode.SLOTS, listOf("left", "right"))
+        val before = "left: #445566, right: blue"
+        val applied = "left: #778899, left: #445566, right: blue"
+        val edit = ColorPalette.Edit(before, applied, config)
+        assertEquals(before, edit.restore(applied))
+        assertNull(edit.restore("left: #778899, left: #445566, right: red"))
+    }
+
     private fun candidate(rgb: Int): ColorRandom.Candidate {
         val lab = ColorSpace.toLab(rgb)
         return ColorRandom.Candidate(rgb, lab, lab.toLch())

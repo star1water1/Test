@@ -21,7 +21,8 @@ internal class ColorPaletteHeader(
     group: String,
     private val fields: List<FieldDefinition>,
     recommend: (() -> Unit)? = null,
-    private val openColor: ((FieldDefinition, Int) -> Unit)? = null
+    private val openColor: ((FieldDefinition, Int) -> Unit)? = null,
+    private val stateOf: (FieldDefinition) -> ColorPickerState? = { null }
 ) : LinearLayout(context) {
     private data class Swatch(val field: FieldDefinition, val index: Int, val name: String, val value: ColorValue)
     private val swatches = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -58,16 +59,29 @@ internal class ColorPaletteHeader(
         addView(relationsLine)
     }
 
+    private var presentation: Map<Long, (String) -> Int?> = emptyMap()
+    private var values: ((FieldDefinition) -> String)? = null
+
+    fun setPresentation(
+        dictionary: com.novelcharacter.app.util.color.ColorDictionary?,
+        entries: Map<Long, List<com.novelcharacter.app.data.model.FieldValueEntry>>
+    ) {
+        presentation = fields.associate { it.id to com.novelcharacter.app.util.color.ColorNames.resolver(entries[it.id].orEmpty(), dictionary) }
+        values?.let(::bind)
+    }
+
     fun bind(valueOf: (FieldDefinition) -> String) {
+        this.values = valueOf
         val values = fields.flatMap { field ->
             val config = ColorFieldConfig.fromConfig(field.config)
-            val state = ColorPickerState(valueOf(field), config)
+            val state = stateOf(field) ?: ColorPickerState(valueOf(field), config)
             state.targets.mapIndexedNotNull { index, target ->
+                if (index >= config.slots.size && target.originalIndex != null && state.current(index).isBlank()) return@mapIndexedNotNull null
                 if (index > 0 && target.originalIndex == null && target.slot == null) return@mapIndexedNotNull null
                 val label = if (target.slot != null) field.name + " · " + target.slot
                     else if (config.mode == ColorFieldConfig.Mode.LIST) field.name + " " + (index + 1)
                     else field.name
-                Swatch(field, index, label, ColorValue.parse(target.original))
+                Swatch(field, index, label, ColorValue.parse(state.current(index), presentation[field.id] ?: { null }))
             }
         }
         swatches.removeAllViews()
@@ -94,7 +108,6 @@ internal class ColorPaletteHeader(
         val exact = values.mapNotNull { swatch ->
             (swatch.value as? ColorValue.Exact)?.let { swatch.name to ColorSpace.toLch(it.rgb) }
         }
-        relationsLine.visibility = if (relationships.childCount > 0) View.VISIBLE else View.GONE
         for ((index, first) in exact.withIndex()) {
             for (second in exact.subList(index + 1, exact.size)) {
                 val relation = ColorHarmony.relationOf(first.second, second.second) ?: continue
@@ -105,5 +118,6 @@ internal class ColorPaletteHeader(
                 })
             }
         }
+        relationsLine.visibility = if (relationships.childCount > 0) View.VISIBLE else View.GONE
     }
 }

@@ -114,6 +114,17 @@ class DynamicFieldRenderer(
         com.novelcharacter.app.data.model.StructuredInputConfig.readDisplay(field, value)
             ?: displayToken(field, value)
 
+    private fun loadPalettePresentation(header: ColorPaletteHeader, fields: List<FieldDefinition>) {
+        val app = contextGetter().applicationContext as? com.novelcharacter.app.NovelCharacterApp ?: return
+        containerGetter().findViewTreeLifecycleOwner()?.lifecycleScope?.launch {
+            val (dictionary, entries) = withContext(Dispatchers.IO) {
+                runCatching { app.colorPackRepository.dictionary }.getOrNull() to
+                    app.fieldValueLibraryRepository.entriesForFields(fields.mapTo(hashSetOf()) { it.id })
+            }
+            header.setPresentation(dictionary, entries)
+        }
+    }
+
     private fun addColorField(
         content: LinearLayout, context: Context, density: Float, field: FieldDefinition, raw: String
     ) {
@@ -361,6 +372,7 @@ class DynamicFieldRenderer(
             if (colors.size >= 2) {
                 cardContent.addView(ColorPaletteHeader(context, groupName, colors).apply {
                     bind { valueMap[it.id]?.value.orEmpty() }
+                    loadPalettePresentation(this, colors)
                 })
             } else cardContent.addView(titleView)
 
@@ -620,6 +632,7 @@ class DynamicFieldRenderer(
             if (colors.size >= 2) {
                 cardContent.addView(ColorPaletteHeader(context, groupName, colors).apply {
                     bind { resolvedState[it.key].orEmpty() }
+                    loadPalettePresentation(this, colors)
                 })
             } else cardContent.addView(titleView)
 

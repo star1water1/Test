@@ -3,12 +3,12 @@ package com.novelcharacter.app.util.color
 import com.novelcharacter.app.data.model.ColorFieldConfig
 
 /** One draft per visible target. A draft exists only after a selection or a name change. */
-class ColorPickerState(raw: String, val config: ColorFieldConfig) {
+class ColorPickerState(val originalRaw: String, val config: ColorFieldConfig) {
     data class Target(val slot: String?, val originalIndex: Int?, val original: String)
     data class Draft(val raw: String, val name: String? = null)
     data class Applied(val raw: String, val names: Map<String, String>)
 
-    private val stored = ColorValue.parseList(raw, config.mode)
+    private val stored = ColorValue.parseList(originalRaw, config.mode)
     val targets: List<Target> = when (config.mode) {
         ColorFieldConfig.Mode.SINGLE -> listOf(Target(null, stored.indices.firstOrNull(), stored.firstOrNull()?.raw.orEmpty()))
         ColorFieldConfig.Mode.LIST -> stored.mapIndexed { index, token -> Target(null, index, token.raw) } + Target(null, null, "")
@@ -29,6 +29,41 @@ class ColorPickerState(raw: String, val config: ColorFieldConfig) {
     val drafts = LinkedHashMap<Int, Draft>()
     val approximateIntent = HashMap<Int, String>()
     fun current(index: Int): String = drafts[index]?.raw ?: targets[index].original
+
+    /** Text input retains the original target, even while that target is empty. */
+    fun type(index: Int, raw: String) {
+        if (raw == targets[index].original) drafts.remove(index)
+        else drafts[index] = Draft(raw)
+    }
+
+    fun snapshot(): String = org.json.JSONObject().apply {
+        put("raw", originalRaw)
+        put("mode", config.mode.key)
+        put("slots", org.json.JSONArray(config.slots))
+        put("drafts", org.json.JSONObject().apply {
+            drafts.forEach { (index, draft) ->
+                put(index.toString(), org.json.JSONObject().put("raw", draft.raw).put("name", draft.name))
+            }
+        })
+    }.toString()
+
+    companion object {
+        fun restore(encoded: String?, config: ColorFieldConfig): ColorPickerState? = runCatching {
+            val json = org.json.JSONObject(encoded ?: return null)
+            require(json.getString("mode") == config.mode.key)
+            val slots = json.getJSONArray("slots")
+            require((0 until slots.length()).map(slots::getString) == config.slots)
+            ColorPickerState(json.getString("raw"), config).apply {
+                val edits = json.getJSONObject("drafts")
+                for (key in edits.keys()) {
+                    val index = key.toInt()
+                    require(index in targets.indices)
+                    val draft = edits.getJSONObject(key)
+                    drafts[index] = Draft(draft.getString("raw"), if (draft.has("name")) draft.getString("name") else null)
+                }
+            }
+        }.getOrNull()
+    }
 
     fun select(index: Int, raw: String, resolved: ColorValue) {
         if (resolved is ColorValue.Approximate) approximateIntent[index] = raw

@@ -100,6 +100,7 @@ class DynamicFieldFormBuilder(
     private fun applyColorPalette(group: List<FieldDefinition>, result: Bundle) {
         clearPaletteUndo()
         val changes = linkedMapOf<FieldDefinition, ColorPalette.Edit>()
+        val previousEditors = group.associate { it.id to (fieldInputMap[it.id] as? ColorFieldInput)?.editorSnapshot() }
         for (field in group) {
             val input = fieldInputMap[field.id] as? ColorFieldInput ?: continue
             val next = result.getString(field.id.toString()) ?: continue
@@ -107,6 +108,7 @@ class DynamicFieldFormBuilder(
             if (previous == next) continue
             changes[field] = ColorPalette.Edit(previous, next, ColorFieldConfig.fromConfig(field.config))
             input.setValue(next)
+            input.restoreEditorSnapshot(result.getBundle(ColorPaletteSheet.RESULT_EDITORS)?.getString(field.id.toString()))
         }
         if (changes.isEmpty()) return
         onFieldChanged()
@@ -117,7 +119,10 @@ class DynamicFieldFormBuilder(
                 clearPaletteUndo()
                 if (restored.values.none { it == null }) {
                     restored.forEach { (field, value) ->
-                        if (value != null) (fieldInputMap[field.id] as? ColorFieldInput)?.setValue(value)
+                        if (value != null) (fieldInputMap[field.id] as? ColorFieldInput)?.let { input ->
+                            input.setValue(value)
+                            input.restoreEditorSnapshot(previousEditors[field.id])
+                        }
                     }
                     if (restored.isNotEmpty()) onFieldChanged()
                 }
@@ -143,6 +148,12 @@ class DynamicFieldFormBuilder(
             pendingColorNames.forEach { (id, names) -> put(id.toString(), org.json.JSONObject(names)) }
         }.toString()
     }
+
+    private fun colorEditorDraft(): String = org.json.JSONObject().apply {
+        fieldInputMap.forEach { (id, widget) ->
+            (widget as? ColorFieldInput)?.editorSnapshot()?.let { put(id.toString(), it) }
+        }
+    }.toString()
 
     /**
      * 동적 스피너의 *코드가 고른 위치* — 뒤늦은 `onItemSelected`를 사용자 선택과 가른다.
@@ -194,6 +205,7 @@ class DynamicFieldFormBuilder(
         // 않는다(R-40 — 같은 꾸러미의 다른 표식과 같은 관행).
         deathWhileAliveLinked?.let { outState.putBoolean(STATE_DEATH_LINK_KEY, it) }
         colorNameDraft()?.let { outState.putString(STATE_COLOR_NAMES, it) }
+        outState.putString(STATE_COLOR_EDITORS, colorEditorDraft())
         if (!paletteLockOverrides.isEmpty) outState.putBundle(STATE_PALETTE_LOCKS, Bundle(paletteLockOverrides))
         for (field in fieldDefinitions) {
             val widget = fieldInputMap[field.id] ?: continue
@@ -220,6 +232,7 @@ class DynamicFieldFormBuilder(
         // 넣으면 그 묶음이 더는 비어 보이지 않아 **필드값이 전량 삭제된다.**
         if (fieldValues.isNotEmpty()) fieldValues[STATE_FORMAT_KEY] = FORMAT_SPINNER_VALUE.toString()
         if (fieldValues.isNotEmpty()) colorNameDraft()?.let { fieldValues[STATE_COLOR_NAMES] = it }
+        if (fieldValues.isNotEmpty()) fieldValues[STATE_COLOR_EDITORS] = colorEditorDraft()
         return fieldValues
     }
 
@@ -889,6 +902,7 @@ class DynamicFieldFormBuilder(
         }
         // 표식이 없으면 **옛 드래프트**다 — 그 판은 스피너를 위치로 적었다(R-58: 옛 매직을
         // 읽는 길을 남긴다). 회전 번들은 언제나 같은 판이 적으므로 늘 표식이 있다.
+        val colorEditors = runCatching { org.json.JSONObject(saved.getString(STATE_COLOR_EDITORS).orEmpty()) }.getOrNull()
         val spinnerByPosition = (saved.getString(STATE_FORMAT_KEY)?.toIntOrNull() ?: 0) < FORMAT_SPINNER_VALUE
         if (saved.containsKey(STATE_DEATH_LINK_KEY)) {
             val linked = saved.getBoolean(STATE_DEATH_LINK_KEY)
@@ -904,6 +918,7 @@ class DynamicFieldFormBuilder(
             when (widget) {
                 is ColorFieldInput -> {
                     widget.setValue(value, changedByUser = true)
+                    widget.restoreEditorSnapshot(colorEditors?.optString(field.id.toString()))
                     widget.setDraftNames(pendingColorNames[field.id].orEmpty())
                 }
                 is MaterialAutoCompleteTextView -> widget.setText(value, false)
@@ -999,12 +1014,15 @@ class DynamicFieldFormBuilder(
                     }
                 }
                 val recommend = if (manager == null) null else {
-                    { ColorPaletteSheet.open(manager, key, field.groupName, group, paletteLockOverrides.getBundle(key), ::colorInput) }
+                    { ColorPaletteSheet.open(manager, key, field.groupName, group, paletteLockOverrides.getBundle(key), ::colorInput,
+                        { (fieldInputMap[it.id] as? ColorFieldInput)?.editorSnapshot() }) }
                 }
                 val openColor: ((FieldDefinition, Int) -> Unit)? = if (manager == null) null else { chosen, index ->
                     palettePickerActions[chosen.id]?.invoke(index)
                 }
-                val header = ColorPaletteHeader(context, field.groupName, group, recommend, openColor)
+                val header = ColorPaletteHeader(context, field.groupName, group, recommend, openColor) {
+                    (fieldInputMap[it.id] as? ColorFieldInput)?.currentState()
+                }
                 colorPaletteHeaders[field.groupName] = header
                 container.addView(header)
             }
@@ -1282,7 +1300,7 @@ class DynamicFieldFormBuilder(
                             }
                         }
                         ColorPickerSheet.open(fragmentManager, field, colorInput(field), colorImages(), related,
-                            random, initialTarget = initialTarget)
+                            random, initialTarget = initialTarget, editorSnapshot = (fieldInputMap[field.id] as? ColorFieldInput)?.editorSnapshot())
                     }
                     val colorField = ColorFieldInput(context, RequiredFieldMark.label(field), config, { launchPicker(false, it) }) { changed ->
                         if (paletteUndo[field]?.let { it.restore(colorInput(field)) == null } == true) clearPaletteUndo()
@@ -1305,6 +1323,7 @@ class DynamicFieldFormBuilder(
                                         }
                                     }
                                     input.setValue(value)
+                                    input.restoreEditorSnapshot(result.getString(ColorPickerSheet.RESULT_EDITOR))
                                     input.setDraftNames(pendingColorNames[field.id].orEmpty())
                                     onFieldChanged()
                                 }
@@ -1477,6 +1496,7 @@ class DynamicFieldFormBuilder(
                     app.fieldValueLibraryRepository.entriesForFields(ids)
             }
             if (!isAlive() || generation != formGeneration) return@launch
+            colorPaletteHeaders.values.forEach { it.setPresentation(dictionary, entries) }
             for (id in ids) {
                 val input = fieldInputMap[id] as? ColorFieldInput ?: continue
                 input.setPresentation(dictionary, entries[id].orEmpty())
@@ -1663,6 +1683,7 @@ class DynamicFieldFormBuilder(
          * `__` 접두라 필드 id(숫자 문자열)와 결코 부딪치지 않는다.
          */
         const val STATE_FORMAT_KEY = "__field_value_format"
+        private const val STATE_COLOR_EDITORS = "__color_editors"
         private const val STATE_COLOR_NAMES = "__color_names"
         private const val STATE_PALETTE_LOCKS = "__palette_locks"
 

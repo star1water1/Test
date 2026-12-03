@@ -50,6 +50,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
     private var relationIndex = 0
     private var drawSeed = Random.nextInt()
     private var generation: Job? = null
+    private var nameResolvers: Map<Long, (String) -> Int?> = emptyMap()
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val args = requireArguments()
@@ -84,7 +85,9 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         val targets = ordered.flatMap { id ->
             val data = settings.getBundle(id.toString()) ?: return@flatMap emptyList()
             val config = ColorFieldConfig.fromConfig(data.getString("config").orEmpty())
-            val state = ColorPickerState(data.getString("raw").orEmpty(), config)
+            val state = ColorPickerState.restore(data.getString("editor_snapshot"), config)
+                ?.takeIf { it.apply().raw == data.getString("raw").orEmpty() }
+                ?: ColorPickerState(data.getString("raw").orEmpty(), config)
             val name = data.getString("name").orEmpty()
             val indices = when (config.mode) {
                 ColorFieldConfig.Mode.SINGLE -> listOf(0)
@@ -113,8 +116,10 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
 
         val relationNames = listOf(getString(R.string.color_palette_auto)) + ColorHarmony.Relation.entries.map { it.label } +
             getString(R.string.color_palette_free)
+        val lockSwitches = linkedMapOf<String, MaterialSwitch>()
         for (target in targets) {
             controls.addView(MaterialSwitch(context).apply {
+                lockSwitches[target.key] = this
                 text = getString(R.string.color_palette_lock, target.label, target.raw.ifBlank { getString(R.string.color_current_empty) })
                 isChecked = target.key in locks
                 val icon = ColorSwatchDrawable.of(context, ColorValue.parse(target.raw))?.apply { setBounds(0, 0, dp(18), dp(18)) }
@@ -302,7 +307,21 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                 drawAgain()
             }
         }
-        redraw?.invoke()
+        lifecycleScope.launch {
+            nameResolvers = withContext(Dispatchers.IO) {
+                val dictionary = runCatching { app.colorPackRepository.dictionary }.getOrNull()
+                val entries = app.fieldValueLibraryRepository.entriesForFields(targets.mapTo(hashSetOf()) { it.fieldId })
+                targets.distinctBy { it.fieldId }.associate {
+                    it.fieldId to ColorNames.resolver(entries[it.fieldId].orEmpty(), dictionary)
+                }
+            }
+            for (target in targets) {
+                val color = ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
+                val icon = ColorSwatchDrawable.of(context, color)?.apply { setBounds(0, 0, dp(18), dp(18)) }
+                lockSwitches[target.key]?.setCompoundDrawablesRelative(icon, null, null, null)
+            }
+            redraw?.invoke()
+        }
         return BottomSheetDialog(context, theme).apply {
             setContentView(cappedScrollView(context).apply { addView(content) })
             setOnShowListener { behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED }
@@ -324,7 +343,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         val context = requireContext()
         val rgb = choice.rgb
         val code = rgb?.let(ColorValue::format) ?: target.raw
-        val color = rgb?.let { ColorValue.Exact(code, it) } ?: ColorValue.parse(target.raw)
+        val color = rgb?.let { ColorValue.Exact(code, it) } ?: ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -377,7 +396,12 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
             target.state.select(target.index, code, ColorValue.Exact(code, rgb))
             changed[target.fieldId] = target.state
         }
-        val data = Bundle().apply { changed.forEach { (id, state) -> putString(id.toString(), state.apply().raw) } }
+        val data = Bundle().apply {
+            changed.forEach { (id, state) -> putString(id.toString(), state.apply().raw) }
+            putBundle(RESULT_EDITORS, Bundle().apply {
+                changed.forEach { (id, state) -> putString(id.toString(), state.snapshot()) }
+            })
+        }
         parentFragmentManager.setFragmentResult(key, data)
         dismiss()
     }
@@ -391,11 +415,13 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
     }
 
     companion object {
+        const val RESULT_EDITORS = "editor_snapshots"
         fun lockResultKey(key: String) = key + "_locks"
 
         fun open(
             manager: FragmentManager, key: String, title: String, fields: List<FieldDefinition>,
-            lockOverrides: Bundle?, read: (FieldDefinition) -> String
+            lockOverrides: Bundle?, read: (FieldDefinition) -> String,
+            editorSnapshot: (FieldDefinition) -> String? = { null }
         ) {
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
             ColorPaletteSheet().apply {
@@ -403,7 +429,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                     "lock_overrides" to lockOverrides,
                     "fields" to Bundle().apply {
                         fields.forEach { field -> putBundle(field.id.toString(),
-                            bundleOf("name" to field.name, "raw" to read(field), "config" to field.config)) }
+                            bundleOf("name" to field.name, "raw" to read(field), "config" to field.config, "editor_snapshot" to editorSnapshot(field))) }
                     })
             }.show(manager, key)
         }

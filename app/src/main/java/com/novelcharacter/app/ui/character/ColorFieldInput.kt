@@ -45,6 +45,8 @@ internal class ColorFieldInput(
     private var draftNames = emptyMap<String, String>()
     private val catalogLabels = HashMap<Int, String>()
 
+    private var editState = ColorPickerState("", config)
+
     var raw: String = ""
         private set
 
@@ -74,8 +76,21 @@ internal class ColorFieldInput(
     fun setValue(value: String, changedByUser: Boolean = false) {
         if (raw == value) return
         raw = value
+        editState = ColorPickerState(value, config)
         render()
         onValue(changedByUser)
+    }
+
+    fun currentState(): ColorPickerState = if (config.mode == Mode.SLOTS) editState else ColorPickerState(raw, config)
+
+    fun editorSnapshot(): String? = if (config.mode == Mode.SLOTS && editState.drafts.isNotEmpty()) editState.snapshot() else null
+
+    fun restoreEditorSnapshot(encoded: String?) {
+        val restored = ColorPickerState.restore(encoded, config) ?: return
+        if (restored.apply().raw != raw) return
+        editState = restored
+        render()
+        onValue(false)
     }
 
     fun setPresentation(dictionary: ColorDictionary?, entries: List<FieldValueEntry>) {
@@ -96,8 +111,8 @@ internal class ColorFieldInput(
         render()
     }
 
-    fun firstEmptySlot(): Int? = ColorPickerState(raw, config).targets.take(config.slots.size)
-        .indexOfFirst { it.original.isBlank() }.takeIf { it >= 0 }
+    fun firstEmptySlot(): Int? = config.slots.indices
+        .indexOfFirst { editState.current(it).isBlank() }.takeIf { it >= 0 }
 
     fun focusTarget(): View = editors.firstOrNull()?.input ?: chips.getChildAt(0) ?: unassigned.getChildAt(0) ?: this
 
@@ -123,15 +138,8 @@ internal class ColorFieldInput(
             if (writing) return@doAfterTextChanged
             val value = text?.toString().orEmpty()
             raw = if (config.mode == Mode.SINGLE) value else {
-                val tokens = ColorValue.parseList(raw, config.mode).toMutableList()
-                val slot = config.slots[index]
-                val previous = tokens.indexOfFirst { it.slot == slot }
-                when {
-                    value.isBlank() && previous >= 0 -> tokens.removeAt(previous)
-                    value.isNotBlank() && previous >= 0 -> tokens[previous] = ColorValue.Token(slot, value)
-                    value.isNotBlank() -> tokens.add(ColorValue.Token(slot, value))
-                }
-                ColorValue.joinList(tokens, config.mode)
+                editState.type(index, value)
+                editState.apply().raw
             }
             present(editors[index], value)
             if (config.mode == Mode.SLOTS) renderUnassigned()
@@ -143,9 +151,9 @@ internal class ColorFieldInput(
         writing = true
         try {
             if (config.mode == Mode.LIST) renderList() else {
-                val state = ColorPickerState(raw, config)
+                val state = editState
                 for ((index, editor) in editors.withIndex()) {
-                    val value = if (config.mode == Mode.SINGLE) raw else state.targets[index].original
+                    val value = if (config.mode == Mode.SINGLE) raw else state.current(index)
                     if (editor.input.text?.toString() != value) editor.input.setText(value)
                     present(editor, value)
                 }
@@ -233,22 +241,25 @@ internal class ColorFieldInput(
 
     private fun renderUnassigned() {
         unassigned.removeAllViews()
-        val state = ColorPickerState(raw, config)
-        val orphaned = state.targets.withIndex().filter { (index, target) -> index >= config.slots.size && target.originalIndex != null }
+        val state = editState
+        val orphaned = state.targets.withIndex().filter { (index, target) -> index >= config.slots.size && target.originalIndex != null && state.current(index).isNotBlank() }
         if (orphaned.isEmpty()) return
         unassigned.addView(TextView(context).apply {
             text = context.resources.getQuantityString(R.plurals.color_input_unassigned, orphaned.size, orphaned.size)
         })
         for ((index, target) in orphaned) {
-            val label = target.slot?.let { it + " · " + target.original } ?: target.original
-            unassigned.addView(colorChip(parse(target.original), label).apply {
+            val current = state.current(index)
+            val label = target.slot?.let { it + " · " + current } ?: current
+            unassigned.addView(colorChip(parse(current), label).apply {
                 setOnClickListener {
                     val choices = state.availableSlotsFor(index)
                     if (choices.isEmpty()) openPicker(index)
                     else MaterialAlertDialogBuilder(context).setTitle(R.string.color_assign_slot)
                         .setItems(choices.map { config.slots[it] }.toTypedArray()) { _, selection ->
                             state.assignSlot(index, choices[selection])
-                            setValue(state.apply().raw, changedByUser = true)
+                            raw = state.apply().raw
+                            render()
+                            onValue(true)
                         }.setNegativeButton(R.string.cancel, null).show()
                 }
             })

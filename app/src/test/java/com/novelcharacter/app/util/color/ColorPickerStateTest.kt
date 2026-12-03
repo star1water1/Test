@@ -40,4 +40,25 @@ class ColorPickerStateTest {
         proxy.select(0, blue, ColorValue.parse(blue))
         assertEquals(blue, proxy.apply().raw)
     }
+    @Test
+    fun typedSlotIdentitySurvivesEmptyValueAndPickerSnapshot() {
+        val config = ColorFieldConfig(Mode.SLOTS, listOf("left", "right"))
+        val state = ColorPickerState("left: #112233, left: #445566, right: blue", config)
+        state.type(0, "")
+        val restored = requireNotNull(ColorPickerState.restore(state.snapshot(), config))
+        assertEquals("", restored.current(0))
+        assertEquals("#445566", restored.current(2))
+        restored.select(0, "#778899", ColorValue.parse("#778899"))
+        assertEquals("left: #778899, left: #445566, right: blue", restored.apply().raw)
+    }
+
+    @Test
+    fun rejectsDraftForDifferentSlotsOrInvalidTarget() {
+        val state = ColorPickerState("left: #112233", ColorFieldConfig(Mode.SLOTS, listOf("left")))
+        state.type(0, "")
+        assertNull(ColorPickerState.restore(state.snapshot(), ColorFieldConfig(Mode.SLOTS, listOf("right"))))
+        assertNull(ColorPickerState.restore("not-json", state.config))
+        state.drafts[9] = ColorPickerState.Draft("#445566")
+        assertNull(ColorPickerState.restore(state.snapshot(), state.config))
+    }
 }

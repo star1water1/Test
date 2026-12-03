@@ -30,6 +30,12 @@ object ColorPalette {
             if (config.mode == ColorFieldConfig.Mode.SINGLE) return null
             val colors = ColorValue.parseList(current, config.mode).toMutableList()
             if (config.mode == ColorFieldConfig.Mode.SLOTS) {
+                // Duplicate slot labels have no stable identity after unrelated edits.
+                // A complete undo above is safe; a partial positional undo could duplicate or replace an orphan.
+                if (listOf(previous, next, colors).any { tokens ->
+                        val assigned = tokens.mapNotNull { it.slot }.filter { it in config.slots }
+                        assigned.distinct().size != assigned.size
+                    }) return null
                 for (slot in config.slots) {
                     val old = previous.firstOrNull { it.slot == slot }
                     val expected = next.firstOrNull { it.slot == slot }

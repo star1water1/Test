@@ -56,6 +56,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
 
     private val app get() = requireContext().applicationContext as NovelCharacterApp
     private lateinit var state: ColorPickerState
+    private var initialDrafts = emptyMap<Int, ColorPickerState.Draft>()
     private lateinit var prefs: ColorPickerPrefs
     private lateinit var targets: LinearLayout
     private lateinit var quick: LinearLayout
@@ -94,7 +95,11 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val args = requireArguments()
         prefs = ColorPickerPrefs(app)
-        state = ColorPickerState(args.getString("raw").orEmpty(), ColorFieldConfig.fromConfig(args.getString("config").orEmpty()))
+        val configuration = ColorFieldConfig.fromConfig(args.getString("config").orEmpty())
+        state = ColorPickerState.restore(args.getString("editor_snapshot"), configuration)
+            ?.takeIf { it.apply().raw == args.getString("raw").orEmpty() }
+            ?: ColorPickerState(args.getString("raw").orEmpty(), configuration)
+        initialDrafts = state.drafts.toMap()
         restore(savedInstanceState)
         val root = column().apply {
             setPadding(dp(16), dp(8), dp(16), dp(12))
@@ -151,7 +156,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             loadFailed = dictionary == null
             library = entries
             personalNames = ColorNames.owned(entries)
-            if (savedInstanceState == null && state.drafts.isEmpty()) chooseFamily()
+            if (savedInstanceState == null && state.drafts == initialDrafts) chooseFamily()
             draw()
         }
         return BottomSheetDialog(requireContext(), theme).apply {
@@ -202,9 +207,9 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         targets.removeAllViews()
         if (state.targets.size <= 1) return
         state.targets.forEachIndexed { i, slot ->
-            if (state.drafts[i]?.raw == "") return@forEachIndexed
+            if (state.drafts[i]?.raw == "" && i >= config.slots.size) return@forEachIndexed
             val name = slot.slot ?: slot.original.ifBlank { getString(R.string.color_add_value) }
-            targets.addView(button(name + if (i in state.drafts) " ·" else "", target == i) {
+            targets.addView(button(name + if (state.drafts[i] != initialDrafts[i]) " ·" else "", target == i) {
                 target = i
                 zoom.clear()
                 draws = emptyList()
@@ -742,9 +747,9 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         if (color is ColorValue.Exact && requireArguments().getBoolean("allowName", true)) {
             footer.addView(button("✎") { nameColor(color.rgb) }.apply { contentDescription = getString(R.string.color_name_action) })
         }
-        val changed = state.drafts.filterValues { it.raw.isNotBlank() }
+        val changed = (state.drafts.keys + initialDrafts.keys).filter { state.drafts[it] != initialDrafts[it] }
         val count = changed.size
-        val slot = changed.keys.singleOrNull()?.let { state.targets[it].slot }
+        val slot = changed.singleOrNull()?.let { state.targets[it].slot }
         val caption = when {
             count > 1 -> getString(R.string.color_apply_count, count)
             slot != null -> getString(R.string.color_apply_slot, slot)
@@ -771,14 +776,14 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         val result = state.apply()
         prefs.record(state.drafts.values.mapNotNull { ColorValue.exactRgb(it.raw) })
         parentFragmentManager.setFragmentResult(resultKey(fieldId), bundleOf(
-            RESULT_VALUE to result.raw, RESULT_NAMES to Bundle().apply { result.names.forEach(::putString) }
+            RESULT_VALUE to result.raw, RESULT_EDITOR to state.snapshot(), RESULT_NAMES to Bundle().apply { result.names.forEach(::putString) }
         ))
         dismiss()
     }
 
     private fun closeSafely() {
-        if (state.drafts.isEmpty()) dismiss()
-        else MaterialAlertDialogBuilder(requireContext()).setMessage(getString(R.string.color_discard_drafts, state.drafts.size))
+        if (state.drafts == initialDrafts) dismiss()
+        else MaterialAlertDialogBuilder(requireContext()).setMessage(getString(R.string.color_discard_drafts, (state.drafts.keys + initialDrafts.keys).count { state.drafts[it] != initialDrafts[it] }))
             .setPositiveButton(R.string.close) { _, _ -> dismiss() }.setNegativeButton(R.string.cancel, null).show()
     }
 
@@ -849,6 +854,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         familyHue = saved?.takeIf { it.containsKey("family_hue") }?.getDouble("family_hue")
         draws = saved?.getIntArray("draws")?.toList().orEmpty()
         val drafts = saved?.getBundle("drafts")
+        if (drafts != null) state.drafts.clear()
         val intents = saved?.getBundle("intents")
         for (i in state.targets.indices) {
             drafts?.getBundle(i.toString())?.let { state.drafts[i] = ColorPickerState.Draft(it.getString("raw").orEmpty(), it.getString("name")) }
@@ -878,6 +884,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     }
 
     companion object {
+        const val RESULT_EDITOR = "editor_snapshot"
         const val RESULT_VALUE = "value"
         const val RESULT_NAMES = "color_names"
 
@@ -886,13 +893,13 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         fun open(
             manager: FragmentManager, field: FieldDefinition, raw: String,
             images: List<String> = emptyList(), related: Map<String, String> = emptyMap(),
-            random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null
+            random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null, editorSnapshot: String? = null
         ) {
             val key = resultKey(field.id)
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
             ColorPickerSheet().apply {
                 arguments = bundleOf(
-                    "field" to field.id, "config" to field.config, "raw" to raw, "title" to field.name,
+                    "editor_snapshot" to editorSnapshot, "field" to field.id, "config" to field.config, "raw" to raw, "title" to field.name,
                     "images" to ArrayList(images), "random" to random, "allowName" to allowName,
                     "related" to Bundle().apply { related.forEach(::putString) }
                 ).apply { initialTarget?.let { putInt("initial_target", it) } }
