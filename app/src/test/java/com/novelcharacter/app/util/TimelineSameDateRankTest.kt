@@ -126,4 +126,12 @@ class TimelineSameDateRankTest {
         assertEquals(emptyMap<Long, Int>(),
             TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 2))))
     }
+
+    /** PR #474 리뷰 — 57·70이 1·2로 나가 B만 3으로 고치면 차례는 그대로지만 번호를 섞지 않고 묶음 전체를 다시 매긴다. */
+    @Test
+    fun `차례가 같아도 숫자를 고친 행이 있으면 묶음 전체에 번호를 준다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70)
+        val plan = TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 3)))
+        assertEquals(mapOf(1L to 1, 2L to 2), plan)
+    }
 }

@@ -113,7 +113,14 @@ object TimelineSameDateRank {
                     )
                 )
                 val moved = members.any { TimelineDisplayOrder.dateKeyOf(it) != date }
-                if (!moved && wanted.map { it.id } == members.map { it.id }) continue
+                // 손대지 않고 넘기려면 **차례가 같고, 행 하나하나도 그대로여야** 한다. 넘긴 묶음은 부르는 쪽이
+                // 행마다 [resolve]로 적으므로, 차례만 같고 숫자를 고친 행(57·70이 1·3으로 나가 B만 3으로 고침)이
+                // 있으면 A는 57, B는 3으로 남아 **두 체계가 섞여 B·A로 뒤집힌다**(PR #474 리뷰). 그때는 묶음 전체에 새 번호를 준다.
+                val unchanged = members.all {
+                    val v = requestById.getValue(it.id).fileValue
+                    v == it.displayOrder || v == ranks[it.id]
+                }
+                if (!moved && unchanged && wanted.map { it.id } == members.map { it.id }) continue
                 wanted.forEachIndexed { index, event -> result[event.id] = index + 1 }
                 continue
             }
