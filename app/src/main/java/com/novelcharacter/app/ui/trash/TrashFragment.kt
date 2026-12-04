@@ -527,6 +527,9 @@ class TrashFragment : Fragment() {
         if (losses.orphanFieldValues > 0) {
             details.add(getString(R.string.trash_skip_orphan_values, losses.orphanFieldValues))
         }
+        if (losses.colorOverrides > 0) {
+            details.add(getString(R.string.trash_skip_color_overrides, losses.colorOverrides))
+        }
         if (losses.novelFieldValues > 0) {
             details.add(getString(R.string.trash_skip_novel_fields, losses.novelFieldValues))
         }

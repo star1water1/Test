@@ -57,5 +57,11 @@ data class CharacterSnapshot(
      * 구버전 편집 백업에는 이 키가 없다 — 그때는 모든 편집 경로가 공통으로 파괴하는
      * [RestoreModes.LEGACY_REVERT_SCOPE](필드값)만 되돌린다(덜 되돌릴지언정 더 지우지 않는다).
      */
-    val revertScope: List<String>? = null
+    val revertScope: List<String>? = null,
+    /**
+     * 캐릭터의 색(주인의 색, v63 — 설계 color_owner_override 4장). 값과 같은 생애라 값을 담는 자리에서
+     * 함께 담는다 — 캐릭터를 지우면 FK CASCADE로 사라지기 때문이다. 필드 참조는 [refs]의 fieldDefs에
+     * 값과 함께 싣는다. 옛 payload에는 이 키가 없다 — 읽는 쪽은 `.orEmpty()`(R-2).
+     */
+    val colorOverrides: List<CharacterColorOverride>? = null
 )

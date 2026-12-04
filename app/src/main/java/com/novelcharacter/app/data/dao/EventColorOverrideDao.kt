@@ -59,6 +59,20 @@ interface EventColorOverrideDao {
     @Query("DELETE FROM event_color_overrides WHERE eventId = :ownerId AND fieldDefinitionId = :fieldDefId")
     suspend fun deleteByOwnerAndField(ownerId: Long, fieldDefId: Long): Int
 
+    /**
+     * 이 세계관 필드를 가리키지만 **이 세계관과 함께 지워지지 않는 주인**의 짝 — 세계관 스냅샷용.
+     * 값 DAO의 `getOrphanValuesForUniverseFields`와 같은 제외(SQL 서브쿼리)이되, 값 행 유무와 무관하게
+     * 짝 표에서 직접 고른다 — 쉬는 짝도 담긴다(설계 color_owner_override 4장 '세계관 삭제').
+     */
+    @Query(
+        """SELECT * FROM event_color_overrides
+           WHERE fieldDefinitionId IN (:fieldDefIds)
+             AND eventId NOT IN (
+                 SELECT id FROM timeline_events WHERE universeId = :universeId
+             )"""
+    )
+    suspend fun getOrphansForUniverseFields(fieldDefIds: List<Long>, universeId: Long): List<EventColorOverride>
+
     @Query("SELECT COUNT(*) FROM event_color_overrides")
     suspend fun count(): Int
 }
