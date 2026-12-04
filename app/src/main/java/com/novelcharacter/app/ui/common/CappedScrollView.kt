@@ -1,8 +1,14 @@
 package com.novelcharacter.app.ui.common
 
 import android.content.Context
+import android.graphics.Rect
 import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
 import android.view.View.MeasureSpec
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.ScrollView
 import androidx.core.widget.NestedScrollView
 import com.novelcharacter.app.util.DialogScrollCap
@@ -31,6 +37,11 @@ class CappedScrollView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, cappedHeightSpec(context, heightMeasureSpec, capFraction))
     }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        releaseTextFocusOnOutsideTouch(this, ev)
+        return super.onInterceptTouchEvent(ev)
+    }
 }
 
 /**
@@ -52,6 +63,57 @@ class CappedNestedScrollView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, cappedHeightSpec(context, heightMeasureSpec, capFraction))
     }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        releaseTextFocusOnOutsideTouch(this, ev)
+        return super.onInterceptTouchEvent(ev)
+    }
+}
+
+/**
+ * **글자 칸 밖을 누르면 그 칸이 쥔 포커스를 놓는다** — 상한 스크롤 두 판이 함께 쓴다.
+ *
+ * **왜 (노트20 실기기 2026.12.04).** 필드 추가 창에서 필드 키를 적은 뒤 아래로 내려 색상의
+ * 담는 방식을 '이름 붙은 칸'으로 바꾸거나 [빠른 채우기]를 누르면, 창이 **맨 위 필드 키 칸으로
+ * 튀어 올라갔다** — 보던 자리를 잃고 다시 내려가야 했다. 입력을 끝낸 글자 칸이 포커스를 계속
+ * 쥐고 있어서, 내용 높이가 바뀌는 순간(칸 목록이 나타남) 스크롤이 그 칸을 화면에 들이려
+ * 끌려간 것이다. 같은 값만 다시 고르는 스피너는 높이가 그대로라 튀지 않았다(에뮬레이터 대조).
+ * 이 스크롤은 긴 대화 창 여든 곳이 쓰므로 **한 자리에서** 막는다.
+ *
+ * 놓은 포커스는 **본문 묶음**이 받는다 — 그냥 `clearFocus()`하면 안드로이드가 창의 첫 글자
+ * 칸(대개 맨 위 이름 칸)에 포커스를 다시 주어 똑같이 튄다. 본문은 화면보다 길어 그것이
+ * 포커스를 받아도 스크롤이 움직이지 않는다. 다른 글자 칸을 누른 것이면 키보드는 그대로 두고
+ * (그 칸이 이어 받는다), 아니면 키보드도 내린다 — 펼침 목록이 키보드에 가리지 않게.
+ */
+private fun releaseTextFocusOnOutsideTouch(scroll: ViewGroup, ev: MotionEvent) {
+    if (ev.actionMasked != MotionEvent.ACTION_DOWN) return
+    val focused = scroll.findFocus() as? EditText ?: return
+    if (isInside(focused, ev.rawX, ev.rawY)) return
+    val content = scroll.getChildAt(0) as? ViewGroup ?: return
+    content.isFocusableInTouchMode = true
+    content.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+    content.requestFocus()
+    if (findEditTextAt(content, ev.rawX, ev.rawY) == null) {
+        (scroll.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(scroll.windowToken, 0)
+    }
+}
+
+private fun isInside(view: View, rawX: Float, rawY: Float): Boolean {
+    if (!view.isShown) return false
+    val loc = IntArray(2)
+    view.getLocationOnScreen(loc)
+    return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height).contains(rawX.toInt(), rawY.toInt())
+}
+
+private fun findEditTextAt(group: ViewGroup, rawX: Float, rawY: Float): EditText? {
+    for (i in group.childCount - 1 downTo 0) {
+        val child = group.getChildAt(i)
+        if (!isInside(child, rawX, rawY)) continue
+        if (child is EditText) return child
+        if (child is ViewGroup) findEditTextAt(child, rawX, rawY)?.let { return it }
+    }
+    return null
 }
 
 /**

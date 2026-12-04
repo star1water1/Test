@@ -35,4 +35,40 @@ class StateChangeDisplayTest {
         assertFalse(StateChangeDisplay.isAliveBaseline(row(CharacterStateChange.KEY_ALIVE, 0, "dead", month = 3)))
         assertFalse(StateChangeDisplay.isAliveBaseline(row(CharacterStateChange.KEY_BIRTH, 0, "0")))
     }
+
+    private fun shownRow(change: CharacterStateChange) = StateChangeDisplay.value(
+        change, alive = "생존", dead = "사망", unknown = "불명",
+        date = { m, d -> if (d != null) "${m}월 ${d}일" else "${m}월" }, undatedNoDate = "날짜 미상"
+    )
+
+    private fun year(change: CharacterStateChange) =
+        StateChangeDisplay.yearLabel(change, baseline = "기본", undated = "연도 미상")
+
+    @Test
+    fun `birthday without a birth year reads as a date not as year zero`() {
+        // 실기기 모양(노트20 실데이터 42명): `0.12.7 · 탄생→0`
+        val birthday = row(CharacterStateChange.KEY_BIRTH, 0, "0", month = 12, day = 7)
+        assertTrue(StateChangeDisplay.isUndatedLife(birthday))
+        assertEquals("연도 미상", year(birthday))
+        assertEquals("12월 7일", shownRow(birthday))
+        assertEquals("12월", shownRow(row(CharacterStateChange.KEY_BIRTH, 0, "0", month = 12)))
+        assertEquals("날짜 미상", shownRow(row(CharacterStateChange.KEY_DEATH, 0, "0")))
+    }
+
+    @Test
+    fun `dated rows keep the year and stored value`() {
+        val born = row(CharacterStateChange.KEY_BIRTH, 1020, "1020", month = 12, day = 7)
+        assertFalse(StateChangeDisplay.isUndatedLife(born))
+        assertEquals("1020.12.7", year(born))
+        assertEquals("1020", shownRow(born))
+        assertEquals("-5", year(row(CharacterStateChange.KEY_DEATH, -5, "-5")))
+        // 0년이 해 미상인 것은 탄생·사망 행뿐이다 — 다른 필드의 0년 행은 그대로 적는다.
+        val other = row("status", 0, "knight", month = 3)
+        assertFalse(StateChangeDisplay.isUndatedLife(other))
+        assertEquals("0.3", year(other))
+        assertEquals("knight", shownRow(other))
+        // 생존 표식은 종전 그대로.
+        assertEquals("기본", year(row(CharacterStateChange.KEY_ALIVE, 0, "dead")))
+        assertEquals("사망", shownRow(row(CharacterStateChange.KEY_ALIVE, 0, "dead")))
+    }
 }

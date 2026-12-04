@@ -176,6 +176,13 @@
         <item name="chipStrokeColor">?attr/colorOutlineVariant</item>
     </style>
 
+    <!-- 코드로 만드는 **고르는** 칩의 기본 스타일을 필터 칩으로 바꾸는 덮개 (ui/common/FilterChip.kt).
+         테마의 chipStyle은 Assist라 체크 표시가 없고, 고른 칩은 배경만 한 단계 밝아진다 — 다크 모드
+         실기기에서 고른 것과 아닌 것이 구별되지 않았다(2026.12.04). -->
+    <style name="ThemeOverlay.App.FilterChip" parent="">
+        <item name="chipStyle">@style/Widget.App.Chip.Filter</item>
+    </style>
+
     <!-- 제거형(활성 필터) 칩 -->
     <style name="Widget.App.Chip.Input" parent="Widget.Material3.Chip.Input">
         <item name="shapeAppearance">@style/ShapeAppearance.App.Chip</item>

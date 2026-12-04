@@ -11,6 +11,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.databinding.BottomSheetImageControlsBinding
 import com.novelcharacter.app.util.ImageFilterHelper
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 이미지 탭 통합 컨트롤 시트 — 정렬(기준+방향) / 묶어 보기 / 필터(소유·상태 × 링크 ×
@@ -135,7 +136,7 @@ class ImageManagerControlsBottomSheet : BottomSheetDialogFragment() {
                 return@launch
             }
             for (tag in tags) {
-                binding.tagChipGroup.addView(Chip(ctx).apply {
+                binding.tagChipGroup.addView(filterChip(ctx).apply {
                     text = tag
                     isCheckable = true
                     isChecked = tag in currentCriteria.tags

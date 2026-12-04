@@ -35,6 +35,7 @@ import com.novelcharacter.app.util.notifyResult
 import com.novelcharacter.app.util.setValidatedPositiveButton
 import com.novelcharacter.app.util.showInlineError
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 대결의 **축 목록** (B-104 화면 계층) — "무엇을 겨루는가"를 사용자가 만드는 자리.
@@ -813,7 +814,7 @@ class DuelAxisListFragment : Fragment() {
                     valuesEmpty.visibility = if (values.isEmpty()) View.VISIBLE else View.GONE
                     values.forEach { value ->
                         valueChips.addView(
-                            com.google.android.material.chip.Chip(context).apply {
+                            filterChip(requireContext()).apply {
                                 text = value
                                 isCheckable = true
                             }

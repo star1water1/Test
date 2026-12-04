@@ -21,6 +21,7 @@ import com.novelcharacter.app.databinding.BottomSheetCharacterControlsBinding
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 통합 목록 컨트롤 시트 — 프리셋 / 정렬(기준+방향) / 필터를 한 표면에 담는다.
@@ -317,7 +318,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
             // 작품이 0개여도 항상 생성한다 — 없으면 저장된 sentinel 필터가 '적용' 시
             // 빈 칩 수집으로 무음 소거된다 (변수 제어)
             val noneId = com.novelcharacter.app.util.UnassignedFilter.NO_NOVEL_ID
-            binding.novelChipGroup.addView(Chip(ctx).apply {
+            binding.novelChipGroup.addView(filterChip(ctx).apply {
                 text = getString(R.string.stats_no_novel_assigned)
                 tag = noneId
                 isCheckable = true
@@ -329,7 +330,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
             }
             binding.noNovelsText.visibility = View.GONE
             for ((idx, novel) in novels.withIndex()) {
-                val chip = Chip(ctx).apply {
+                val chip = filterChip(ctx).apply {
                     text = novelLabels[idx]
                     tag = novel.id  // 칩 → 작품 id 매핑
                     isCheckable = true
@@ -351,7 +352,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
             }
             binding.noTagsText.visibility = View.GONE
             for (tag in tags) {
-                val chip = Chip(ctx).apply {
+                val chip = filterChip(ctx).apply {
                     text = tag
                     isCheckable = true
                     isChecked = tag in startTags
@@ -447,7 +448,7 @@ class CharacterListControlsBottomSheet : BottomSheetDialogFragment() {
             }
             binding.emptyValuesText.visibility = View.GONE
             for (value in fieldValues) {
-                val chip = Chip(ctx).apply {
+                val chip = filterChip(ctx).apply {
                     text = value
                     isCheckable = true
                     // 회전 전에 고른 값은 그대로 골라진 채로 선다(칩은 동적이라 뷰 상태 저장이 못 든다).

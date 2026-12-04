@@ -105,16 +105,21 @@ internal class ColorFieldSettings(
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
-        addView(LinearLayout(context).apply {
+        // 머리글은 이 창의 다른 도움말 자리와 **같은 모양**이다 — 이름표 끝의 ⓘ 아이콘을 누른다
+        // (`dialog_field_edit.xml`의 `drawableEnd="@drawable/ic_help"`). 종전에는 테두리 단추 `?`가
+        // 이름표에 붙어 있어 실기기에서 혼자 다른 부품처럼 보였다(2026.12.04).
+        addView(TextView(context).apply {
+            setText(R.string.color_settings_title)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_help, 0)
+            compoundDrawablePadding = dp(4)
             gravity = android.view.Gravity.CENTER_VERTICAL
-            addView(TextView(context).apply {
-                setText(R.string.color_settings_title)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            })
-            addView(slotButton("?") { HelpDialog.showHelp(context, HelpDialog.Topic.COLOR_FIELD) }.apply {
-                contentDescription = context.getString(R.string.help_icon_desc)
-            })
-        })
+            minHeight = dp(48)
+            setBackgroundResource(selectableBackground())
+            contentDescription = context.getString(R.string.color_settings_title) + ", " +
+                context.getString(R.string.help_icon_desc)
+            setOnClickListener { HelpDialog.showHelp(context, HelpDialog.Topic.COLOR_FIELD) }
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         addView(mode)
         addView(slotInput)
         addView(snap)
@@ -231,13 +236,17 @@ internal class ColorFieldSettings(
                     override fun afterTextChanged(s: android.text.Editable?) = Unit
                 })
             }
-            line.addView(slotButton("≡") { chooseSlotPosition(index) }.apply {
+            line.gravity = android.view.Gravity.CENTER_VERTICAL
+            // 끌기 손잡이·지우기는 앱의 다른 목록과 같은 **아이콘**이다(`item_ai_provider.xml`의
+            // 손잡이 모양). 종전의 테두리 단추 `≡`·`×`는 칸 이름보다 눈에 띄었다.
+            line.addView(iconButton(R.drawable.ic_drag_handle) { chooseSlotPosition(index) }.apply {
                 isEnabled = slots.size > 1
+                alpha = if (slots.size > 1) 1f else 0.38f
                 contentDescription = context.getString(R.string.color_slot_reorder, slot.name)
                 setOnLongClickListener { handle -> handle.startDragAndDrop(null, View.DragShadowBuilder(line), slot, 0) }
             })
             line.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-            line.addView(slotButton("×") {
+            line.addView(iconButton(R.drawable.ic_close) {
                 slots.removeAt(index)
                 renderSlots()
             }.apply { contentDescription = context.getString(R.string.color_slot_remove) })
@@ -287,6 +296,28 @@ internal class ColorFieldSettings(
                 for (name in names) if (slots.none { it.name.trim() == name }) slots.add(SlotRow(null, name))
                 renderSlots()
             }.show()
+    }
+
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+
+    private fun selectableBackground(): Int {
+        val out = android.util.TypedValue()
+        context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+        return out.resourceId
+    }
+
+    /** 48dp 터치 자리의 아이콘 단추 — 목록의 손잡이·지우기 자리. */
+    private fun iconButton(icon: Int, action: () -> Unit) = android.widget.ImageButton(context).apply {
+        setImageResource(icon)
+        val out = android.util.TypedValue()
+        context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, out, true)
+        setBackgroundResource(out.resourceId)
+        val tint = android.util.TypedValue()
+        context.theme.resolveAttribute(com.google.android.material.R.attr.colorOnSurfaceVariant, tint, true)
+        imageTintList = android.content.res.ColorStateList.valueOf(tint.data)
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        setOnClickListener { action() }
     }
 
     private fun slotButton(label: String, action: () -> Unit) =

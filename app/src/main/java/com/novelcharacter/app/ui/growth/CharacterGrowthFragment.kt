@@ -29,6 +29,7 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.databinding.FragmentCharacterGrowthBinding
 import kotlinx.coroutines.launch
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.ui.common.filterChip
 
 class CharacterGrowthViewModel(application: android.app.Application) : AndroidViewModel(application) {
     private val app = application as NovelCharacterApp
@@ -172,7 +173,7 @@ class CharacterGrowthFragment : Fragment() {
         binding.fieldChipGroup.removeAllViews()
         val ctx = context ?: return
         fields.forEach { field ->
-            val chip = Chip(ctx).apply {
+            val chip = filterChip(ctx).apply {
                 text = field.name
                 isCheckable = true
                 isChecked = selectedFieldKeys.contains(field.key)

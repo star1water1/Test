@@ -17,6 +17,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.ai.AiPromptPolicy
 import com.novelcharacter.app.ai.ImageBatchTagSuggester
 import com.novelcharacter.app.util.loadCharacterThumbnail
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 이미지 일괄 AI 태깅의 **검토 시트** (B-121 · 설계 feature_roadmap 2-3 4번).
@@ -258,7 +259,7 @@ class ImageAiTagReviewSheet : BottomSheetDialogFragment() {
 
         row.chipGroup.removeAllViews()
         for (s in shown) {
-            row.chipGroup.addView(Chip(ctx).apply {
+            row.chipGroup.addView(filterChip(ctx).apply {
                 text = if (s.isNew) getString(R.string.image_tag_review_new_tag, s.tag) else s.tag
                 isCheckable = true
                 isChecked = s.tag in picked

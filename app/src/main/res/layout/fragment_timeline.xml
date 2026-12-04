@@ -237,18 +237,24 @@
             android:src="@drawable/ic_timeline"
             android:alpha="0.4"
             android:layout_marginBottom="12dp"
-            android:contentDescription="@string/no_events" />
+            android:importantForAccessibility="no" />
 
+        <!-- 문구는 비어 있는 까닭에 따라 화면이 고른다(TimelineViewport.emptyReason). -->
         <TextView
+            android:id="@+id/emptyTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center"
             android:text="@string/no_events"
             android:textColor="@color/text_secondary"
             android:textAppearance="@style/TextAppearance.App.Title" />
 
         <TextView
+            android:id="@+id/emptyHint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingHorizontal="24dp"
             android:text="@string/empty_event_hint"
             android:textColor="@color/text_secondary"
             android:textAppearance="@style/TextAppearance.App.BodySmall"

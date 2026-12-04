@@ -11,6 +11,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.ai.AiCreativity
 import com.novelcharacter.app.ai.AiPromptSettings
 import com.novelcharacter.app.ai.CharacterFieldAiSuggester
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 창작도 칩 한 줄 (A-4 §6-8) — 비용 고지·보완 재요청·서술형 시트가 같은 줄을 쓴다.
@@ -70,7 +71,7 @@ object CreativityChipRow {
         }
 
         AiCreativity.entries.forEach { tier ->
-            group.addView(Chip(context).apply {
+            group.addView(filterChip(context).apply {
                 text = tier.label
                 tag = tier
                 isCheckable = true

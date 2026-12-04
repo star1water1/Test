@@ -10,6 +10,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.databinding.ItemStateChangeBinding
 import com.novelcharacter.app.ui.common.shownValue
+import com.novelcharacter.app.ui.common.shownYear
 import com.novelcharacter.app.util.StateChangeDisplay
 
 class StateChangeAdapter(
@@ -37,27 +38,16 @@ class StateChangeAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(change: CharacterStateChange) {
-            // Year label with optional month/day
-            val yearText = buildString {
-                append(change.year)
-                if (change.month != null) {
-                    append(".${change.month}")
-                    if (change.day != null) {
-                        append(".${change.day}")
-                    }
-                }
-            }
             val context = binding.root.context
-            // 연도 없는 생존 표식 행은 0년의 일이 아니라 기본 상태다(`StateChangeDisplay`).
-            binding.textYear.text =
-                if (StateChangeDisplay.isAliveBaseline(change)) context.getString(R.string.state_change_year_baseline)
-                else yearText
+            // 연도 칸 — 연도 없는 생존 표식은 '기본', 해를 모르는 탄생·사망은 '연도 미상'
+            // (`StateChangeDisplay.yearLabel` — 0은 0년의 일이 아니다).
+            binding.textYear.text = StateChangeDisplay.shownYear(context, change)
 
             // 필드 이름 — 번역은 한 자리가 든다(`StateChangeFieldLabel`). 종전에는 이 자리와
             // 수정·삭제 창이 따로 적어, 같은 행이 목록에서는 '출생'이고 창에서는 `__birth`였다.
             binding.textFieldKey.text = labelOf(context, change.fieldKey)
 
-            // 값 — 생존 표식의 원본 어휘(alive·dead·unknown)는 번역해 적는다.
+            // 값 — 생존 표식의 원본 어휘(alive·dead·unknown)는 번역하고, 해를 모르는 탄생·사망은 날짜를 적는다.
             binding.textNewValue.text = StateChangeDisplay.shownValue(context, change)
 
             // Description

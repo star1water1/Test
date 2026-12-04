@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.random.Random
+import com.novelcharacter.app.ui.common.filterChip
 
 class ColorPaletteSheet : BottomSheetDialogFragment() {
     private data class Target(val fieldId: Long, val index: Int, val label: String, val state: ColorPickerState) {
@@ -139,7 +140,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
             isSingleLine = true
             isSingleSelection = true
             isSelectionRequired = true
-            for (name in relationNames) addView(Chip(context).apply {
+            for (name in relationNames) addView(filterChip(context).apply {
                 id = android.view.View.generateViewId()
                 text = name
                 isCheckable = true

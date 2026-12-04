@@ -35,6 +35,7 @@ import com.novelcharacter.app.util.FormulaEvaluator
 import com.novelcharacter.app.util.RankingInfo
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.util.stringOr
+import com.novelcharacter.app.ui.common.filterChip
 
 class DynamicFieldRenderer(
     private val containerGetter: () -> LinearLayout,
@@ -1378,7 +1379,7 @@ class DynamicFieldRenderer(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
                 for (source in sources) {
-                    addView(Chip(context).apply {
+                    addView(filterChip(context).apply {
                         // **id를 직접 준다 — 단일 선택은 id로 돌아간다.** `ChipGroup`은 고른 것을
                         // `checkedChipId`로 기억하고 나머지를 그 id로 찾아 끄는데, 코드로 만든 칩은
                         // 기본이 `NO_ID`(-1)라 **전부 같은 키가 된다.** 라이브러리가 알아서

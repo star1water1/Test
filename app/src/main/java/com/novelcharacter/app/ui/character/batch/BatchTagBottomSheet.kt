@@ -12,6 +12,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.databinding.BottomSheetBatchTagsBinding
 import com.novelcharacter.app.util.MultiValueInput
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 class BatchTagBottomSheet : BottomSheetDialogFragment() {
 
@@ -120,7 +121,7 @@ class BatchTagBottomSheet : BottomSheetDialogFragment() {
                 binding.tagChipGroup.visibility = View.VISIBLE
                 binding.emptyTagsText.visibility = View.GONE
                 for (tag in tags) {
-                    val chip = Chip(requireContext()).apply {
+                    val chip = filterChip(requireContext()).apply {
                         text = tag
                         isCheckable = true
                         setOnCheckedChangeListener { _, isChecked ->

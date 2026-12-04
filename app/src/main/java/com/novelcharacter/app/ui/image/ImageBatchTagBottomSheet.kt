@@ -13,6 +13,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.databinding.BottomSheetImageTagEditBinding
 import com.novelcharacter.app.util.MultiValueInput
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 이미지 일괄 태그 추가/제거 시트 — 캐릭터 BatchTagBottomSheet 구조의 결과판.
@@ -90,7 +91,7 @@ class ImageBatchTagBottomSheet : BottomSheetDialogFragment() {
             )
             binding.suggestionChipGroup.visibility = View.VISIBLE
             for (tag in chips) {
-                binding.suggestionChipGroup.addView(Chip(ctx).apply {
+                binding.suggestionChipGroup.addView(filterChip(ctx).apply {
                     text = tag
                     if (isRemoveMode) {
                         isCheckable = true

@@ -26,6 +26,7 @@ import com.novelcharacter.app.databinding.BottomSheetNameSuggestBinding
 import com.novelcharacter.app.ui.character.CreativityChipRow
 import com.novelcharacter.app.util.navigateSafe
 import com.novelcharacter.app.util.notifyResult
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * **AI 이름 추천 시트** (B-123 · 설계 정본 `feature_roadmap_2026-08.md` 7장,
@@ -146,7 +147,7 @@ class NameSuggestSheet : BottomSheetDialogFragment() {
         binding.modeChips.isVisible = modes.size > 1
         val current = viewModel.pool.value?.mode ?: Mode.FULL
         for (mode in modes) {
-            val chip = Chip(requireContext()).apply {
+            val chip = filterChip(requireContext()).apply {
                 text = getString(modeLabel(mode))
                 isCheckable = true
                 isChecked = mode == current

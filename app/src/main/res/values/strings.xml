@@ -158,6 +158,11 @@
     <string name="alive_status">생존상태</string>
     <!-- 연도 없는 생존 표식 행(year 0)의 연도 칸 — 어느 해의 일이 아니라 기본 상태다 -->
     <string name="state_change_year_baseline">기본</string>
+    <!-- 해를 모르는 탄생·사망 행(year = 0) — 연도 칸과 값 칸 (StateChangeDisplay.isUndatedLife) -->
+    <string name="state_change_year_unknown">연도 미상</string>
+    <string name="state_change_month_day">%1$d월 %2$d일</string>
+    <string name="state_change_month_only">%1$d월</string>
+    <string name="state_change_date_unknown">날짜 미상</string>
     <string name="age">나이</string>
 
     <!-- Permission -->
@@ -414,6 +419,12 @@
     <string name="empty_character_hint">캐릭터를 추가해 보세요</string>
     <string name="empty_novel_hint">작품을 추가해 보세요</string>
     <string name="empty_event_hint">사건을 추가해 보세요</string>
+    <!-- 연표 목록이 빈 까닭 — 사건이 없을 때만 '추가'를 권한다(TimelineViewport.emptyReason). -->
+    <string name="timeline_empty_no_match">조건에 맞는 사건이 없습니다</string>
+    <string name="timeline_empty_no_match_hint">작품·캐릭터 필터나 검색어를 바꿔 보세요</string>
+    <string name="timeline_empty_window">%1$d년 ~ %2$d년에는 사건이 없습니다</string>
+    <string name="timeline_empty_year">%1$d년에는 사건이 없습니다</string>
+    <string name="timeline_empty_window_hint">위의 이전 · 다음 버튼으로 가까운 사건으로 갈 수 있습니다</string>
     <string name="empty_state_change_hint">상태 변화를 추가해 보세요</string>
     <string name="empty_relationship_hint">관계를 추가해 보세요</string>
     <string name="slider_min_year">최소: %d년</string>
