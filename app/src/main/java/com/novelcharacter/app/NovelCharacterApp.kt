@@ -1,5 +1,6 @@
 package com.novelcharacter.app
 
+import androidx.room.withTransaction
 import android.app.Application
 import com.novelcharacter.app.R
 import android.app.NotificationChannel
@@ -167,11 +168,98 @@ class NovelCharacterApp : Application() {
         seedFieldValueLibraryIfNeeded()
         // 캐릭터 자동 링크 최초 정리 (1회)
         seedCharacterAutoLinkIfNeeded()
-        // 사망 기준 나이 — 이미 맨 뒤에 심긴 설치본을 사망연도 뒤로 (1회). 심기보다 먼저 판정한다:
-        // 심기가 아직이면 이번 심기가 짝 뒤 규칙으로 심으므로 옮길 것이 없다.
-        relocateDeathAgeFieldIfNeeded()
-        // 사망 기준 나이 기본 필드 심기 (1회)
-        seedDeathAgeDefaultFieldIfNeeded()
+        // 사망 기준 나이 — 옮기기 → 심기 → 빈칸 채우기 (각 1회)
+        runDeathAgeMigrationsIfNeeded()
+    }
+
+    /**
+     * 사망 기준 나이의 1회 작업들을 **한 코루틴에서 차례로** 돌린다.
+     *
+     * 셋은 서로의 결과를 읽는다 — 옮기기는 *심기 전*의 상태로 판정하고(심기가 아직이면 이번
+     * 심기가 짝 뒤 규칙으로 심으므로 옮길 것이 없다), 빈칸 채우기는 *심긴 필드*를 찾는다.
+     * 따로 띄우면 IO 스레드에서 차례가 갈려 첫 실행의 채우기가 필드를 못 보고 플래그만 세울 수 있다.
+     */
+    private fun runDeathAgeMigrationsIfNeeded() {
+        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+        if (prefs.getBoolean("death_age_companion_relocated", false) &&
+            prefs.getBoolean("death_age_default_field_seeded", false) &&
+            prefs.getBoolean("death_age_backfilled", false)
+        ) return
+        appScope.launch(Dispatchers.IO) {
+            relocateDeathAgeFieldIfNeeded(prefs)
+            seedDeathAgeDefaultFieldIfNeeded(prefs)
+            backfillDeathAgeIfNeeded(prefs)
+        }
+    }
+
+    /**
+     * **비어 있는 사망 기준 나이를 출생·사망 이력에서 채운다** (1회, 2026.12.04 — 노트20 실기기).
+     *
+     * 채우기는 저장할 때만 돌아서, 필드를 심기 전부터 두 연도를 가진 캐릭터는 빈칸으로 남았다
+     * (실기기 열둘). 같은 데이터를 엑셀로 옮기면 가져오기의 동기화가 채우므로 **경로에 따라 같은
+     * 사람의 나이가 있고 없었다.** 판정은 [com.novelcharacter.app.util.SemanticDeathAge.backfill]이
+     * 저장 때와 같은 규칙으로 든다 — 값이 이미 있는 칸은 건드리지 않고, 이력도 만들지 않는다.
+     *
+     * 심기가 끝나야 돈다(심긴 필드가 대상이다). 성공해야만 플래그를 세운다 — 채우기는 멱등이다:
+     * 채운 칸은 다음 판정에서 이미 값이 있는 칸이다.
+     */
+    private suspend fun backfillDeathAgeIfNeeded(prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean("death_age_backfilled", false)) return
+        if (!prefs.getBoolean("death_age_default_field_seeded", false)) return
+        try {
+            val filled = database.withTransaction {
+                val universeOfNovel = database.novelDao().getAllNovelsList().associate { it.id to it.universeId }
+                val universeOf = database.characterDao().getAllCharactersList()
+                    .associate { c -> c.id to c.novelId?.let { universeOfNovel[it] } }
+                val deathAgeFieldOf = database.fieldDefinitionDao().getAllFieldsList()
+                    .filter {
+                        com.novelcharacter.app.data.model.SemanticRole.fromConfig(it.config) ==
+                            com.novelcharacter.app.data.model.SemanticRole.DEATH_AGE
+                    }
+                    .groupBy { it.universeId }
+                    .mapValues { (_, fields) -> fields.first().id }
+                if (deathAgeFieldOf.isEmpty()) return@withTransaction 0
+                val valueDao = database.characterFieldValueDao()
+                val existing = valueDao.getAllValuesList()
+                    .filter { it.fieldDefinitionId in deathAgeFieldOf.values }
+                val written = existing.filter { it.value.isNotBlank() }
+                    .map { it.characterId to it.fieldDefinitionId }.toSet()
+                val blankRows = existing.filter { it.value.isBlank() }
+                    .associateBy { it.characterId to it.fieldDefinitionId }
+                val fills = com.novelcharacter.app.util.SemanticDeathAge.backfill(
+                    universeOf, deathAgeFieldOf, written,
+                    database.characterStateChangeDao().getAllChangesList()
+                )
+                for (fill in fills) {
+                    val blank = blankRows[fill.characterId to fill.fieldId]
+                    if (blank != null) {
+                        valueDao.update(blank.copy(value = fill.age.toString()))
+                    } else {
+                        valueDao.insert(
+                            com.novelcharacter.app.data.model.CharacterFieldValue(
+                                characterId = fill.characterId,
+                                fieldDefinitionId = fill.fieldId,
+                                value = fill.age.toString()
+                            )
+                        )
+                    }
+                }
+                fills.size
+            }
+            if (filled > 0) {
+                AppLogger.warn(
+                    "DeathAgeSeed",
+                    "출생·사망연도가 있는 캐릭터 ${filled}명의 빈 '사망 기준 나이'를 채웠습니다 " +
+                        "— 이미 적힌 값은 그대로입니다"
+                )
+            }
+            prefs.edit().putBoolean("death_age_backfilled", true).apply()
+        } catch (e: Exception) {
+            android.util.Log.e(
+                "NovelCharacterApp",
+                "Death-age backfill failed — will retry on next launch", e
+            )
+        }
     }
 
     /**
@@ -186,14 +274,13 @@ class NovelCharacterApp : Application() {
      * 성공해야만 플래그를 세운다 — 중단되면 다음 실행이 다시 돈다(옮기기는 멱등이다: 옮긴 뒤에는
      * 그룹 끝이 아니므로 다시 옮기지 않는다).
      */
-    private fun relocateDeathAgeFieldIfNeeded() {
-        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+    private suspend fun relocateDeathAgeFieldIfNeeded(prefs: android.content.SharedPreferences) {
         if (prefs.getBoolean("death_age_companion_relocated", false)) return
         if (!prefs.getBoolean("death_age_default_field_seeded", false)) {
             prefs.edit().putBoolean("death_age_companion_relocated", true).apply()
             return
         }
-        appScope.launch(Dispatchers.IO) {
+        run {
             try {
                 val template = defaultFieldTemplateRepository.getBySlot(
                     com.novelcharacter.app.data.model.FieldDefinition.ENTITY_CHARACTER,
@@ -235,11 +322,10 @@ class NovelCharacterApp : Application() {
      * 성공해야만 플래그를 세운다 — 중단되면 다음 실행이 다시 돈다(심기는 멱등이다).
      * **말없이 심지 않는다**: 몇 곳에 심고 몇 곳을 이었는지 로그에 남긴다(개발 의도 2번).
      */
-    private fun seedDeathAgeDefaultFieldIfNeeded() {
-        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+    private suspend fun seedDeathAgeDefaultFieldIfNeeded(prefs: android.content.SharedPreferences) {
         if (prefs.getBoolean("death_age_default_field_seeded", false)) return
 
-        appScope.launch(Dispatchers.IO) {
+        run {
             try {
                 val existing = defaultFieldTemplateRepository.getBySlot(
                     com.novelcharacter.app.data.model.FieldDefinition.ENTITY_CHARACTER,

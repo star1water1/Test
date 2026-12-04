@@ -1,6 +1,7 @@
 package com.novelcharacter.app.util
 
 import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.SemanticRole
 
@@ -102,5 +103,45 @@ object SemanticDeathAge {
             hasAge -> Derivation.FROM_DEATH_AGE
             else -> Derivation.NONE
         }
+    }
+
+    /** [backfill]이 채울 한 칸. */
+    data class Fill(val characterId: Long, val fieldId: Long, val age: Int)
+
+    /**
+     * **비어 있는** 사망 기준 나이를 출생·사망 이력에서 채울 목록 — 쓰지 않는다.
+     *
+     * **왜 있나 (노트20 실기기 2026.12.04).** 이 필드는 *"사망연도·출생연도를 둘 다 적어 두면
+     * 저절로 채워집니다"*라고 말하지만, 채우기는 **저장할 때만** 돈다. 11.29에 필드를 기존
+     * 세계관에 심었을 때 이미 두 연도를 가진 캐릭터 열둘은 빈칸으로 남았고 — 편집해 저장하기
+     * 전까지 — 같은 데이터를 엑셀로 옮기면 가져오기의 동기화가 그 열둘을 채웠다. **경로에 따라
+     * 같은 사람의 나이가 있고 없었다.**
+     *
+     * 규칙은 저장 때와 같다: 출생·사망 **정본 행**([SingletonStateChanges.pick])의 해로
+     * [ageAt]을 구하고, 그것이 null이면(연도가 모자라거나 사망이 출생보다 앞선다) 쓰지 않는다.
+     * **이미 값이 있는 칸은 건드리지 않는다** — 사용자가 적은 값일 수 있고, 어긋남은
+     * 정합성 카드([ConsistencyChecker.DeathAgeMismatch])가 말한다.
+     *
+     * @param universeOf 캐릭터 → 그 캐릭터의 필드가 사는 세계관(무소속이면 null = 전역 구역)
+     * @param deathAgeFieldOf 세계관 → 그 세계관의 사망 기준 나이 필드 id
+     * @param filled 값이 이미 있는 (캐릭터, 필드)
+     */
+    fun backfill(
+        universeOf: Map<Long, Long?>,
+        deathAgeFieldOf: Map<Long?, Long>,
+        filled: Set<Pair<Long, Long>>,
+        changes: List<CharacterStateChange>
+    ): List<Fill> {
+        val byCharacter = changes.groupBy { it.characterId }
+        return universeOf.mapNotNull { (characterId, universeId) ->
+            val fieldId = deathAgeFieldOf[universeId] ?: return@mapNotNull null
+            if ((characterId to fieldId) in filled) return@mapNotNull null
+            val rows = byCharacter[characterId] ?: return@mapNotNull null
+            val age = ageAt(
+                SingletonStateChanges.pick(rows, CharacterStateChange.KEY_BIRTH)?.year,
+                SingletonStateChanges.pick(rows, CharacterStateChange.KEY_DEATH)?.year
+            ) ?: return@mapNotNull null
+            Fill(characterId, fieldId, age)
+        }.sortedBy { it.characterId }
     }
 }

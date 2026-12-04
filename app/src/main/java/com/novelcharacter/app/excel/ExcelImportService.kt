@@ -558,6 +558,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
     // 예약 시트로 실제로 읽은 시트명 — '인식되지 않아 무시되었습니다' 경고에서 제외한다.
     // (읽지 않은 시트까지 억제하면 무음 유실이 된다)
     private val consumedSheetNames = mutableSetOf<String>()
+    // 파일 템플릿 코드 → 자리로 맞춰진 기기 템플릿 코드 ('기본 필드' 시트가 채우고 '필드 정의'
+    // 시트의 `기본필드코드`가 읽는다 — [DefaultFieldTemplateIndexes.codeAlias]).
+    // 초기화를 빠뜨리면 다음 가져오기가 지난 파일의 대응으로 엉뚱한 템플릿에 잇는다.
+    private val defaultFieldCodeAliases = mutableMapOf<String, String>()
     // 캐릭터 시트가 열로 이미 처리한 (캐릭터, 필드) 쌍 — '캐릭터 필드값' 시트와 다투지 않게 한다.
     // 초기화를 빠뜨리면 연속 가져오기에서 이전 실행의 쌍이 남아 정상 행을 무시한다(무음 유실).
     private val importedCharFieldPairs = mutableSetOf<Pair<Long, Long>>()
@@ -1489,6 +1493,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             unclassifiedSheetImported = false
             consumedCharacterSheetNames.clear()
             consumedSheetNames.clear()
+            defaultFieldCodeAliases.clear()
             unclassifiedNameCollidesWithUniverse = false
             unclassifiedUniverseTookSuffixedSheet = false
             importedCharFieldPairs.clear()
@@ -2762,10 +2767,12 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
     ): String {
         val ref = com.novelcharacter.app.data.model.DefaultFieldRef
 
-        suspend fun linkOrDemote(code: String): String {
+        suspend fun linkOrDemote(fileCode: String): String {
+            // 파일의 템플릿이 자리로 기기 템플릿에 맞춰졌으면 그 기기 코드로 잇는다.
+            val code = defaultFieldCodeAliases[fileCode] ?: fileCode
             if (db.defaultFieldTemplateDao().getByCode(code) != null) return ref.write(config, code)
             result?.warnings?.add(
-                "필드 정의 행 ${excelRow(rowIndex)}: 필드 '$fieldName'이(가) 가리키는 기본 필드 '$code'을(를) " +
+                "필드 정의 행 ${excelRow(rowIndex)}: 필드 '$fieldName'이(가) 가리키는 기본 필드 '$fileCode'을(를) " +
                     "찾을 수 없어 일반 필드로 들였습니다 (필드와 값은 그대로입니다)"
             )
             result?.let { it.demotedDefaultFieldLinks++ }
@@ -6949,6 +6956,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             val existing = templates.resolve(r.code, r.entityType, r.key)
 
             if (existing != null) {
+                // 자리로 맞춰졌다면 파일 코드를 기기 코드로 잇는다 — 같은 파일의 '필드 정의'가 찾는다.
+                DefaultFieldTemplateIndexes.codeAlias(r.code, existing)?.let {
+                    defaultFieldCodeAliases[it] = existing.code
+                }
                 val merged = mergeDefaultFieldTemplate(existing, r)
                 // 자리를 옮기는 편집이 남의 자리와 부딪치면 되돌린다 — 유니크 (대상, 필드키).
                 // **판정은 미리보기와 같은 함수다**(R-33 · B-252).
