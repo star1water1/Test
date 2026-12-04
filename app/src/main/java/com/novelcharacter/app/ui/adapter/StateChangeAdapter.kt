@@ -9,6 +9,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.databinding.ItemStateChangeBinding
+import com.novelcharacter.app.ui.common.shownValue
+import com.novelcharacter.app.util.StateChangeDisplay
 
 class StateChangeAdapter(
     private val onClick: (CharacterStateChange) -> Unit,
@@ -45,14 +47,18 @@ class StateChangeAdapter(
                     }
                 }
             }
-            binding.textYear.text = yearText
+            val context = binding.root.context
+            // 연도 없는 생존 표식 행은 0년의 일이 아니라 기본 상태다(`StateChangeDisplay`).
+            binding.textYear.text =
+                if (StateChangeDisplay.isAliveBaseline(change)) context.getString(R.string.state_change_year_baseline)
+                else yearText
 
             // 필드 이름 — 번역은 한 자리가 든다(`StateChangeFieldLabel`). 종전에는 이 자리와
             // 수정·삭제 창이 따로 적어, 같은 행이 목록에서는 '출생'이고 창에서는 `__birth`였다.
-            binding.textFieldKey.text = labelOf(binding.root.context, change.fieldKey)
+            binding.textFieldKey.text = labelOf(context, change.fieldKey)
 
-            // New value
-            binding.textNewValue.text = change.newValue
+            // 값 — 생존 표식의 원본 어휘(alive·dead·unknown)는 번역해 적는다.
+            binding.textNewValue.text = StateChangeDisplay.shownValue(context, change)
 
             // Description
             if (change.description.isNotBlank()) {

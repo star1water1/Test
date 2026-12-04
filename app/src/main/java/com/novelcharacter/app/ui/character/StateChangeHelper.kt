@@ -20,6 +20,8 @@ import com.novelcharacter.app.databinding.SectionCharacterStateChangesBinding
 import com.novelcharacter.app.ui.adapter.StateChangeAdapter
 import com.novelcharacter.app.util.DetailListSort
 import com.novelcharacter.app.util.StateChangeFieldNames
+import com.novelcharacter.app.util.StateChangeDisplay
+import com.novelcharacter.app.ui.common.shownValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -290,7 +292,7 @@ class StateChangeHelper(
         val label = labelOf(context, change.fieldKey)
         MaterialAlertDialogBuilder(context)
             .setTitle(getString(R.string.edit_or_delete))
-            .setMessage("$label → ${change.newValue}")
+            .setMessage("$label → ${StateChangeDisplay.shownValue(context, change)}")
             .setPositiveButton(R.string.edit) { _, _ ->
                 showStateChangeDialog(change)
             }
@@ -312,7 +314,7 @@ class StateChangeHelper(
         val context = try { contextGetter() } catch (_: Exception) { return }
         MaterialAlertDialogBuilder(context)
             .setTitle(getString(R.string.delete))
-            .setMessage(context.getString(R.string.state_change_delete_confirm, label, change.newValue))
+            .setMessage(context.getString(R.string.state_change_delete_confirm, label, StateChangeDisplay.shownValue(context, change)))
             .setPositiveButton(R.string.delete) { _, _ ->
                 // 결과는 viewModel.result 채널이 실제 완료 후 통보
                 viewModel.deleteStateChange(change)

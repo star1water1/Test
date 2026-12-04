@@ -156,6 +156,8 @@
     <string name="birth">탄생</string>
     <string name="death">사망</string>
     <string name="alive_status">생존상태</string>
+    <!-- 연도 없는 생존 표식 행(year 0)의 연도 칸 — 어느 해의 일이 아니라 기본 상태다 -->
+    <string name="state_change_year_baseline">기본</string>
     <string name="age">나이</string>
 
     <!-- Permission -->
