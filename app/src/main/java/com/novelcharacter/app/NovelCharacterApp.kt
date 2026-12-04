@@ -167,8 +167,56 @@ class NovelCharacterApp : Application() {
         seedFieldValueLibraryIfNeeded()
         // 캐릭터 자동 링크 최초 정리 (1회)
         seedCharacterAutoLinkIfNeeded()
+        // 사망 기준 나이 — 이미 맨 뒤에 심긴 설치본을 사망연도 뒤로 (1회). 심기보다 먼저 판정한다:
+        // 심기가 아직이면 이번 심기가 짝 뒤 규칙으로 심으므로 옮길 것이 없다.
+        relocateDeathAgeFieldIfNeeded()
         // 사망 기준 나이 기본 필드 심기 (1회)
         seedDeathAgeDefaultFieldIfNeeded()
+    }
+
+    /**
+     * **사망 기준 나이를 사망연도 바로 뒤로** (1회, 2026.12.04 — 노트20 실기기 관찰, 사용자 확정).
+     *
+     * 첫 심기는 필드를 기본 정보 그룹 **맨 끝**에 붙였다 — 사망연도와 성별·종족·키·신체 사이즈·
+     * 이름 해설만큼 떨어졌다. 이제 심기는 같은 계열 역할(사망연도) 바로 뒤에 심는다
+     * ([com.novelcharacter.app.util.CompanionPlacement]). 그 규칙 전에 심긴 설치본만 여기서 옮기며,
+     * **심긴 자리(그룹 끝)에 그대로 있고 이름도 그대로인 필드만** 옮긴다 — 사용자가 옮겼거나
+     * 고친 필드는 건드리지 않는다.
+     *
+     * 성공해야만 플래그를 세운다 — 중단되면 다음 실행이 다시 돈다(옮기기는 멱등이다: 옮긴 뒤에는
+     * 그룹 끝이 아니므로 다시 옮기지 않는다).
+     */
+    private fun relocateDeathAgeFieldIfNeeded() {
+        val prefs = getSharedPreferences("app_migrations", MODE_PRIVATE)
+        if (prefs.getBoolean("death_age_companion_relocated", false)) return
+        if (!prefs.getBoolean("death_age_default_field_seeded", false)) {
+            prefs.edit().putBoolean("death_age_companion_relocated", true).apply()
+            return
+        }
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val template = defaultFieldTemplateRepository.getBySlot(
+                    com.novelcharacter.app.data.model.FieldDefinition.ENTITY_CHARACTER,
+                    DeathAgeDefaultField.KEY
+                )
+                if (template != null) {
+                    val moved = defaultFieldTemplateRepository.relocateToCompanion(template)
+                    if (moved > 0) {
+                        AppLogger.warn(
+                            "DeathAgeSeed",
+                            "'사망 기준 나이'를 세계관 ${moved}곳에서 사망연도 바로 뒤로 옮겼습니다 " +
+                                "— 값은 그대로이고, 필드 관리에서 순서를 바꿀 수 있습니다"
+                        )
+                    }
+                }
+                prefs.edit().putBoolean("death_age_companion_relocated", true).apply()
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "NovelCharacterApp",
+                    "Death-age relocation failed — will retry on next launch", e
+                )
+            }
+        }
     }
 
     /**
