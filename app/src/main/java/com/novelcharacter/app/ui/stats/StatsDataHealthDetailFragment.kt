@@ -206,6 +206,16 @@ class StatsDataHealthDetailFragment : Fragment() {
             )
             row.addView(makeCaptionTextView(reasonText(item.reason)))
             if (item.reason == FieldValueTypeMismatch.Reason.NOT_A_COLOR) {
+                // 묘사로 적은 말은 오류가 아니다 — 그 말에 색을 정하는 길(값 목록)과, 가져온 사전의
+                // 이름일 경우의 길을 함께 둔다(2026.12.05 말에 색 짝짓기).
+                row.addView(com.google.android.material.button.MaterialButton(row.context, null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    setText(R.string.color_word_pick)
+                    setOnClickListener {
+                        findNavController().navigateSafe(R.id.statsDataHealthDetailFragment, R.id.fieldValueListFragment,
+                            Bundle().apply { putLong("fieldDefinitionId", item.fieldDefId) })
+                    }
+                })
                 row.addView(com.google.android.material.button.MaterialButton(row.context, null,
                     com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                     setText(R.string.color_import_pack)
@@ -262,7 +272,7 @@ class StatsDataHealthDetailFragment : Fragment() {
             FieldValueTypeMismatch.Reason.NOT_A_NUMBER -> R.string.stats_type_mismatch_reason_number
             FieldValueTypeMismatch.Reason.UNKNOWN_GRADE -> R.string.stats_type_mismatch_reason_grade
             FieldValueTypeMismatch.Reason.NOT_MEASUREMENTS -> R.string.stats_type_mismatch_reason_body
-            FieldValueTypeMismatch.Reason.NOT_A_COLOR -> R.string.color_value_maybe_dictionary
+            FieldValueTypeMismatch.Reason.NOT_A_COLOR -> R.string.color_value_word_unset
             FieldValueTypeMismatch.Reason.UNQUOTED_COLOR_RGB -> R.string.color_value_rgb_quote
         }
     )

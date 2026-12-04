@@ -56,7 +56,21 @@ data class FieldValueEntry(
     /** 엑셀 왕복 안정 식별자 */
     val code: String = generateEntityCode(),
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * **이 말이 가리키는 색** — 사용자가 정한 색 코드(`#RRGGBB`), 없으면 null (v62, 2026.12.05 사용자 요청).
+     *
+     * 색상 필드의 값은 `금발`·`물빛 푸른색`처럼 묘사로 적을 수 있고, 앱은 그 글자를 바꾸지 않는다.
+     * 이 칸은 그 글자 **그대로** 두고 *"이 말은 이 색"*이라는 짝만 단다 — 견본·통계·색 검색이
+     * 이 색으로 읽는다([com.novelcharacter.app.util.color.ColorNames.owned]). 사전보다 우선한다.
+     *
+     * **같은 기본 필드에서 나온 필드 전체가 한 짝을 쓴다**(사용자 확정 2026.12.05 — 세계관마다
+     * 따로가 아니라 `머리색`이면 모든 세계관의 `머리색`). 정할 때 연결된 필드의 같은 말에 함께
+     * 적고(`FieldValueLibraryRepository.setWordColor`), 나중에 새로 수확되는 같은 말도 물려받는다.
+     *
+     * 값이 색 코드인 엔트리에는 쓰지 않는다 — 그 엔트리의 색은 값 자체이고, 이름은 [displayLabel]이다.
+     */
+    val colorCode: String? = null
 ) {
     fun aliases(): List<String> = parseAliases(aliasesJson)
 

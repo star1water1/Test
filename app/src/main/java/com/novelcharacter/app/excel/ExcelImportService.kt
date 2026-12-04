@@ -4094,6 +4094,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val codeCol = cols["코드"] ?: -1
         val sourceCol = cols["출처"] ?: -1
         val universeCodeCol = cols["세계관코드"] ?: -1
+        val colorCol = cols[FieldValueSheetMapper.COLOR_HEADER] ?: -1
 
         // 실제 가져오기와 같은 경로로 필드를 찾는다: 세계관(코드 → 이름) → 필드(키, 대상). 행마다
         // 쿼리하지 않으려고 한 번에 읽어 (세계관, 키, 대상)으로 색인할 뿐, getFieldByKey와 같은 결과다.
@@ -4136,7 +4137,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 description = if (descCol >= 0) getCellString(row, descCol) else null,
                 hiddenFlag = if (hiddenCol >= 0) getCellString(row, hiddenCol) else null,
                 code = if (codeCol >= 0) getCellString(row, codeCol) else null,
-                sourceFlag = if (sourceCol >= 0) getCellString(row, sourceCol) else null
+                sourceFlag = if (sourceCol >= 0) getCellString(row, sourceCol) else null,
+                colorCode = if (colorCol >= 0) getCellString(row, colorCol) else null
             )
             // 세계관·필드가 아직 없으면 **신규**다 — 같은 가져오기가 세계관·필드 정의를 먼저
             // 만들고 나서 이 시트를 처리하므로(임포트 순서), 실제로 새 엔트리가 된다.
@@ -7864,6 +7866,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val codeCol = cols["코드"] ?: -1
         val sourceCol = cols["출처"] ?: -1
         val universeCodeCol = cols["세계관코드"] ?: -1
+        val colorCol = cols[FieldValueSheetMapper.COLOR_HEADER] ?: -1
 
         // 배치 로드: 행마다 쿼리하지 않는다 (검토 A7 — 대용량 파일 성능)
         // 동명 세계관은 **이름으로 고르지 않는다**([FieldValueSheetMapper.resolveUniverse]).
@@ -7930,7 +7933,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     description = if (descCol >= 0) getCellString(row, descCol) else null,
                     hiddenFlag = if (hiddenCol >= 0) getCellString(row, hiddenCol) else null,
                     code = if (codeCol >= 0) getCellString(row, codeCol) else null,
-                    sourceFlag = if (sourceCol >= 0) getCellString(row, sourceCol) else null
+                    sourceFlag = if (sourceCol >= 0) getCellString(row, sourceCol) else null,
+                    colorCode = if (colorCol >= 0) getCellString(row, colorCol) else null
                 )
                 val fd = fieldCache.getOrPut(Triple(universe?.id, fieldKey, imported.entityType)) {
                     if (universe == null) {
@@ -7961,6 +7965,15 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     result.warnings.add(
                         "필드 데이터 행 ${excelRow(i)}: 출처 '${sourceCell.raw}'을(를) 인식할 수 없어 $outcome — " +
                         "AUTO·MANUAL·IMPORT·AI 중 하나로 고쳐 다시 가져오면 반영됩니다"
+                    )
+                }
+
+                // 짝지은 색 오타는 조용히 수용하지도 지우지도 않는다 — 기존 색 유지 + 고지(출처 오타와 같은 처분).
+                if (FieldValueSheetMapper.parseColorCell(imported.colorCode) is FieldValueSheetMapper.ColorCell.Unreadable) {
+                    val kept = existing?.colorCode?.let { "기존 색($it)을 유지했습니다" } ?: "색을 정하지 않은 채로 두었습니다"
+                    result.warnings.add(
+                        "필드 데이터 행 ${excelRow(i)}: 색 '${imported.colorCode?.trim()}'을(를) 색 코드로 읽을 수 없어 $kept — " +
+                        "#RRGGBB 꼴로 고쳐 다시 가져오면 반영됩니다"
                     )
                 }
 

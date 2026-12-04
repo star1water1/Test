@@ -41,6 +41,9 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
     var selectionMode = false
     val selectedIds = linkedSetOf<Long>()
 
+    /** 색 고르기 창을 띄운 말 — 창의 결과가 돌아올 때 어느 말에 적을지(회전을 넘긴다). */
+    var pendingColorEntryId: Long? = null
+
     // ===== 홈 =====
 
     /** 홈 목록 행 — 값 자체는 로드하지 않는다 (countByField 1쿼리 요약) */
@@ -148,6 +151,20 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
                 app.getString(R.string.field_library_alias_conflict, r.alias, r.conflictWith.value)
             )
         }
+    }
+
+    /**
+     * 말에 색을 짝짓거나(코드) 푼다(null) — 같은 기본 필드에서 나온 필드 전체에 함께 적는다
+     * ([FieldValueLibraryRepository.setWordColor]). 다른 세계관에도 적었으면 그 수를 알린다.
+     */
+    fun setWordColor(fd: FieldDefinition, entry: FieldValueEntry, colorCode: String?) = viewModelScopeLaunch {
+        val r = repo.setWordColor(fd, entry, colorCode)
+        val message = when {
+            colorCode == null -> app.getString(R.string.color_word_cleared, entry.value)
+            r.otherFields > 0 -> app.getString(R.string.color_word_set_linked, entry.value, colorCode, r.otherFields)
+            else -> app.getString(R.string.color_word_set, entry.value, colorCode)
+        }
+        reportResult(_result, OpResult.success(OpResult.CAT_FIELD_LIBRARY, message))
     }
 
     fun renameValue(

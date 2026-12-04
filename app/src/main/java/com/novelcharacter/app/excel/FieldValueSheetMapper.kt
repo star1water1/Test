@@ -175,6 +175,30 @@ object FieldValueSheetMapper {
         }
     }
 
+    /** '필드 데이터' 시트의 짝지은 색 열 머리 (2026.12.05). */
+    const val COLOR_HEADER = "색"
+
+    /**
+     * '색' 칸의 뜻 — **없는 열과 빈 칸은 다른 사실이다**(R-36).
+     *
+     * 적힌 글자는 고치지 않고 그대로 저장한다(조용한 정규화 금지 — `#abc`도 색 코드로 읽힌다).
+     * 색 코드로 읽을 수 없는 글자는 [Unreadable] — 가져오기는 기존 색을 지키고 고지한다.
+     */
+    sealed class ColorCell {
+        object Absent : ColorCell()
+        object Blank : ColorCell()
+        data class Code(val code: String) : ColorCell()
+        data class Unreadable(val raw: String) : ColorCell()
+    }
+
+    fun parseColorCell(raw: String?): ColorCell {
+        if (raw == null) return ColorCell.Absent
+        val text = raw.trim()
+        if (text.isEmpty()) return ColorCell.Blank
+        return if (com.novelcharacter.app.util.color.ColorValue.exactRgb(text) != null) ColorCell.Code(text)
+        else ColorCell.Unreadable(text)
+    }
+
     /** 시트에서 읽은 한 행의 값 필드들 */
     data class ImportedRow(
         val universeName: String,
@@ -187,7 +211,9 @@ object FieldValueSheetMapper {
         val description: String?,
         val hiddenFlag: String?,
         val code: String?,
-        val sourceFlag: String? = null
+        val sourceFlag: String? = null,
+        /** '색' 열 — null = 열 없음(기존 유지), 빈 칸 = 색 지우기, 그 밖은 색 코드여야 한다. */
+        val colorCode: String? = null
     ) {
         val entityType: String get() = entityTypeOf(entityLabel)
         val trimmedValue: String get() = value.trim()
@@ -221,6 +247,11 @@ object FieldValueSheetMapper {
                     SourceCell.Blank -> FieldValueEntry.SOURCE_AUTO
                     else -> existing.source
                 },
+                colorCode = when (val color = parseColorCell(row.colorCode)) {
+                    ColorCell.Absent, is ColorCell.Unreadable -> existing.colorCode
+                    ColorCell.Blank -> null
+                    is ColorCell.Code -> color.code
+                },
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -233,7 +264,8 @@ object FieldValueSheetMapper {
                 description = row.description.orEmpty().trim(),
                 isHidden = parseHidden(row.hiddenFlag),
                 // 구버전 파일(열 없음)·오타·빈칸은 정보가 없으므로 IMPORT 유지 — 기존 계약 불변
-                source = (sourceCell as? SourceCell.Known)?.value ?: FieldValueEntry.SOURCE_IMPORT
+                source = (sourceCell as? SourceCell.Known)?.value ?: FieldValueEntry.SOURCE_IMPORT,
+                colorCode = (parseColorCell(row.colorCode) as? ColorCell.Code)?.code
             )
             val code = row.code?.trim().orEmpty()
             if (code.isNotEmpty()) entry.copy(code = code) else entry

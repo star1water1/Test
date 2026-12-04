@@ -945,7 +945,10 @@ class FieldEditDialog : DialogFragment() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val selectedType = types[position]
                 colorSettings.root.visibility = if (selectedType == FieldType.COLOR) View.VISIBLE else View.GONE
-                if (selectedType == FieldType.COLOR) colorConversionBanner?.visibility = View.GONE
+                if (selectedType == FieldType.COLOR) {
+                    colorConversionBanner?.visibility = View.GONE
+                    suggestColorMode(binding)
+                }
                 binding.selectOptionsLayout.visibility =
                     if (selectedType == FieldType.SELECT) View.VISIBLE else View.GONE
                 binding.gradeLayout.visibility =
@@ -998,6 +1001,42 @@ class FieldEditDialog : DialogFragment() {
     }
 
     private var colorConversionBanner: View? = null
+    private var colorModeSuggested = false
+
+    /**
+     * **글자 필드를 색상으로 바꿀 때 담는 방식을 지금 값의 모양으로 맞춘다** (2026.12.05 사용자 요청).
+     * 판정은 [com.novelcharacter.app.util.color.ColorModeSuggestion]이 든다. 아직 색 설정이 없는 기존
+     * 필드에서 한 번만 한다 — 회전으로 되살린 폼(사용자가 이미 고른 것)이나 원래 색상 필드는 건드리지 않는다.
+     */
+    private fun suggestColorMode(binding: DialogFieldEditBinding) {
+        val field = existingField ?: return
+        if (colorModeSuggested || field.id == 0L || field.fieldType == FieldType.COLOR || restoredConfig != null) return
+        if (runCatching { org.json.JSONObject(field.config).has(com.novelcharacter.app.data.model.ColorFieldConfig.KEY) }.getOrDefault(false)) return
+        colorModeSuggested = true
+        val app = requireActivity().application as com.novelcharacter.app.NovelCharacterApp
+        val multi = com.novelcharacter.app.util.FieldValueTokenizer.isMultiToken(field)
+        lifecycleScope.launch {
+            val values = withContext(Dispatchers.IO) { fieldValueAccess(app, field.entityType).loadNonEmpty(field.id) }
+            if (formBinding !== binding || currentFieldType() != FieldType.COLOR) return@launch
+            val result = com.novelcharacter.app.util.color.ColorModeSuggestion.suggest(values, multi)
+            val modeLabel = getString(when (result.mode) {
+                com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SINGLE -> R.string.color_mode_single
+                com.novelcharacter.app.data.model.ColorFieldConfig.Mode.LIST -> R.string.color_mode_list
+                com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS -> R.string.color_mode_slots
+            })
+            val why = when (result.reason) {
+                com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.SLOT_LABELS ->
+                    getString(R.string.color_mode_reason_slots, result.count, result.slots.joinToString(", "))
+                com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.COMMA_VALUES ->
+                    getString(R.string.color_mode_reason_comma, result.count)
+                com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.MULTI_FIELD -> getString(R.string.color_mode_reason_multi)
+                com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.SINGLE_VALUES ->
+                    getString(R.string.color_mode_reason_single, result.count)
+                com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.NO_VALUES -> getString(R.string.color_mode_reason_none)
+            }
+            colorSettings.applySuggestion(result.mode, result.slots, getString(R.string.color_mode_suggested, modeLabel, why))
+        }
+    }
 
     private fun suggestColorConversion(binding: DialogFieldEditBinding) {
         val field = existingField ?: return
@@ -1033,7 +1072,7 @@ class FieldEditDialog : DialogFragment() {
                 addView(com.google.android.material.button.MaterialButton(ctx).apply {
                     setText(R.string.color_convert_action)
                     setOnClickListener {
-                        if (list) colorSettings.selectListMode()
+                        // 담는 방식은 종류를 고르는 순간 값 모양으로 맞춘다([suggestColorMode]) — 두 길이 같다.
                         binding.spinnerFieldType.setSelection(FieldType.COLOR.ordinal)
                     }
                 })
