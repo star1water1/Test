@@ -516,15 +516,16 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                     template, listOf(DefaultFieldPlan.Target(null, GLOBAL_SCOPE_NAME, fields))
                 )
                 val writes = DefaultFieldPlan.resolvePlant(template, plan)
-                // 전역키 보증(**여기가 전역 구역이다** — universeId가 null이라 유니크 색인이
-                // 아무것도 막지 않는다. 막는 것은 planPlant가 `fields`(=getGlobalFieldsAllTypes)에
-                // 없는 key만 낸다는 것뿐이고, 그래서 심은 행을 곧바로 `fields`에 되먹인다.
-                // 이 되먹임을 빠뜨리면 템플릿 둘이 같은 key일 때 중복이 조용히 들어간다)
+                // 자리 밀기가 먼저다 — 다음 템플릿의 계획이 밀린 뒤의 순서를 봐야 한다.
                 for (row in writes.reorders) {
                     fieldDao.update(row)
                     val at = fields.indexOfFirst { it.id == row.id }
                     if (at >= 0) fields[at] = row
                 }
+                // 전역키 보증(**여기가 전역 구역이다** — universeId가 null이라 유니크 색인이
+                // 아무것도 막지 않는다. 막는 것은 planPlant가 `fields`(=getGlobalFieldsAllTypes)에
+                // 없는 key만 낸다는 것뿐이고, 그래서 심은 행을 곧바로 `fields`에 되먹인다.
+                // 이 되먹임을 빠뜨리면 템플릿 둘이 같은 key일 때 중복이 조용히 들어간다)
                 for (row in writes.inserts) fields.add(row.copy(id = fieldDao.insert(row)))
                 for (row in writes.updates) {
                     fieldDao.update(row)
