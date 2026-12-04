@@ -1421,7 +1421,8 @@ fun timelineSpec(
         ColumnSpec("관련작품코드", readOnly = true, width = 4000),
         // 관련 캐릭터를 코드로도 싣는다 — 동명이인 오결합 방지(P1-I). 가져오기는 코드 우선, 없으면 이름 매칭.
         ColumnSpec("관련캐릭터코드", readOnly = true, width = 4000),
-        ColumnSpec("정렬순서", width = 3000),
+        // 같은 날짜 안 차례 — 옛 '정렬순서'와 머리글로 구분해야 가져오기가 숫자의 뜻을 안다(TimelineSameDateRank).
+        ColumnSpec(ExcelHeaderAliases.TIMELINE_SAME_DATE_RANK_HEADER, width = 3000),
         ColumnSpec("임시배치", dropdownOptions = listOf("Y", "N"), width = 3000),
         ColumnSpec("코드", readOnly = true, width = 4000),
         ColumnSpec("생성일", readOnly = true, width = 5000, millis = true),

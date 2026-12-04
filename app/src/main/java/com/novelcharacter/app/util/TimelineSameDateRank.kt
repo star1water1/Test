@@ -3,7 +3,7 @@ package com.novelcharacter.app.util
 import com.novelcharacter.app.data.model.TimelineEvent
 
 /**
- * 엑셀 '사건 연표' 시트의 **'정렬순서' 칸**이 실어 나르는 값 — 같은 날짜 안의 차례 (순수 로직).
+ * 엑셀 '사건 연표' 시트의 **'같은 날짜 내 차례' 칸**(옛 머리글 '정렬순서')이 실어 나르는 값 — 같은 날짜 안의 차례 (순수 로직).
  *
  * ## 왜 있는가 (사용자 보고 2026.12.01 — "엑셀에서 연표 정렬 순서가 꼬인다")
  *
@@ -23,10 +23,26 @@ import com.novelcharacter.app.data.model.TimelineEvent
  *
  * 가져오기의 '변경' 판정은 `merged != existing`이다. 파일의 차례를 그대로 저장값에 쓰면
  * 아무것도 안 고친 왕복에서도 저장값(예: 57)과 차례(1)가 달라 **사건 전부가 '수정'으로 잡힌다**.
- * [resolve]는 파일 값이 *지금 저장된 순서와 같은 뜻*이면 저장값을 그대로 둔다 — 옛 파일이 든
- * 저장값 그대로의 숫자도, 새 파일이 든 차례도 같은 뜻으로 받는다.
+ * [resolve]는 파일 값이 *지금 저장된 순서와 같은 뜻*이면 저장값을 그대로 둔다.
+ *
+ * ## 숫자의 뜻은 머리글이 정한다 ([Format], 코덱스 검토 2026.12.04)
+ *
+ * 옛 내보내기는 이 칸을 '정렬순서'로, 저장값을 그대로 적었다. 12.01부터는 같은 머리글에 차례를 적었다.
+ * 같은 숫자가 두 뜻을 가지니 **값만 보고는 가릴 수 없다** — 저장값 0·1인 A·B에서 B 행만 남긴 파일이
+ * B에 1을 적었다면, 새 파일에서는 "B를 첫째로", 옛 파일에서는 "안 고침"이다. 그래서 내보내기는 이제
+ * 머리글을 '같은 날짜 내 차례'로 쓰고, 그 머리글의 숫자는 **언제나 차례**로 읽는다([Format.RANK]).
+ * 옛 머리글은 종전대로 값으로 가린다([Format.LEGACY]) — 12.01~12.04 파일은 거기서 여전히 애매하며,
+ * 차례로 내보낸 파일임을 아는 사용자는 머리글을 새 이름으로 바꿔 가져오면 된다(안내 시트).
  */
 object TimelineSameDateRank {
+
+    /** 파일의 차례 칸이 무슨 숫자인가 — 머리글로 정한다(값으로 추측하지 않는다). */
+    enum class Format {
+        /** '같은 날짜 내 차례' 머리글 — 숫자는 같은 날짜 안 차례뿐이다. */
+        RANK,
+        /** 옛 머리글 '정렬순서' — 옛 저장값일 수도, 12.01~12.04 파일의 차례일 수도 있다. */
+        LEGACY
+    }
 
     /**
      * 시간순 목록(DAO 술어 그대로의 차례) → 사건 id별 같은 날짜 안 차례(**1부터**).
@@ -79,14 +95,21 @@ object TimelineSameDateRank {
      * @return 다시 매긴 사건 id → 새 `displayOrder`. 요청이 든 묶음의 구성원만 담긴다 —
      *   파일에 없는 같은 날짜 사건도 담기므로 부르는 쪽이 그 행까지 적어야 번호가 섞이지 않는다.
      */
-    fun planGroups(chronological: List<TimelineEvent>, requests: List<Request>): Map<Long, Int> {
+    fun planGroups(
+        chronological: List<TimelineEvent>,
+        requests: List<Request>,
+        format: Format = Format.LEGACY
+    ): Map<Long, Int> {
         if (requests.isEmpty()) return emptyMap()
         val ranks = of(chronological)
         val requestById = requests.associateBy { it.eventId }
+        // 지금과 같은 뜻의 숫자인가 — 새 형식은 차례 하나만, 옛 형식은 저장값도 "그대로"로 받는다.
+        fun sameAsNow(event: TimelineEvent, value: Int?): Boolean =
+            value == ranks[event.id] || (format == Format.LEGACY && value == event.displayOrder)
         fun isReorder(event: TimelineEvent): Boolean {
             val request = requestById[event.id] ?: return false
             val value = request.fileValue ?: return false
-            if (value == event.displayOrder) return false          // 옛 파일의 저장값 그대로
+            if (format == Format.LEGACY && value == event.displayOrder) return false   // 옛 파일의 저장값 그대로
             val sameDate = request.date == TimelineDisplayOrder.dateKeyOf(event)
             return !sameDate || value != ranks[event.id]
         }
@@ -107,7 +130,7 @@ object TimelineSameDateRank {
                     compareBy<TimelineEvent>(
                         { requestById.getValue(it.id).fileValue!! },
                         // 같은 숫자면 **바꾸라고 한 사건이 앞**(아래 갈래와 같다) — 어느 체계로도 지금과 같은 숫자는 안 바꾼 것이다.
-                        { val v = requestById.getValue(it.id).fileValue; if (v == ranks[it.id] || v == it.displayOrder) 1 else 0 },
+                        { if (sameAsNow(it, requestById.getValue(it.id).fileValue)) 1 else 0 },
                         { ranks[it.id] ?: Int.MAX_VALUE },
                         { it.id }
                     )
@@ -116,10 +139,7 @@ object TimelineSameDateRank {
                 // 손대지 않고 넘기려면 **차례가 같고, 행 하나하나도 그대로여야** 한다. 넘긴 묶음은 부르는 쪽이
                 // 행마다 [resolve]로 적으므로, 차례만 같고 숫자를 고친 행(57·70이 1·3으로 나가 B만 3으로 고침)이
                 // 있으면 A는 57, B는 3으로 남아 **두 체계가 섞여 B·A로 뒤집힌다**(PR #474 리뷰). 그때는 묶음 전체에 새 번호를 준다.
-                val unchanged = members.all {
-                    val v = requestById.getValue(it.id).fileValue
-                    v == it.displayOrder || v == ranks[it.id]
-                }
+                val unchanged = members.all { sameAsNow(it, requestById.getValue(it.id).fileValue) }
                 if (!moved && unchanged && wanted.map { it.id } == members.map { it.id }) continue
                 wanted.forEachIndexed { index, event -> result[event.id] = index + 1 }
                 continue
@@ -138,10 +158,17 @@ object TimelineSameDateRank {
         return result
     }
 
-    fun resolve(existingDisplayOrder: Int, existingRank: Int?, fileValue: Int?, dateChanged: Boolean): Int = when {
+    fun resolve(
+        existingDisplayOrder: Int,
+        existingRank: Int?,
+        fileValue: Int?,
+        dateChanged: Boolean,
+        format: Format = Format.LEGACY
+    ): Int = when {
         fileValue == null -> existingDisplayOrder
         // 옛 내보내기는 저장값을 그대로 적었다 — 그 파일은 안 고쳤으면 같은 숫자를 든다.
-        fileValue == existingDisplayOrder -> existingDisplayOrder
+        // 새 형식에서는 이 비교를 하지 않는다 — 저장값과 우연히 같은 차례도 차례다.
+        format == Format.LEGACY && fileValue == existingDisplayOrder -> existingDisplayOrder
         // 새 내보내기의 차례 — 안 고쳤으면 지금 차례와 같다.
         !dateChanged && existingRank != null && fileValue == existingRank -> existingDisplayOrder
         else -> fileValue

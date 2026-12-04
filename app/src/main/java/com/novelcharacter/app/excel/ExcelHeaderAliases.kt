@@ -10,6 +10,9 @@ import com.novelcharacter.app.util.RegexCharClasses
  */
 object ExcelHeaderAliases {
 
+    /** 사건 연표 시트의 차례 칸 머리글(2026.12.04~). 옛 파일은 같은 칸을 '정렬순서'로 적었다. */
+    const val TIMELINE_SAME_DATE_RANK_HEADER = "같은 날짜 내 차례"
+
 
     val map: Map<String, String> = buildMap {
         fun alias(canonical: String, vararg aliases: String) {
@@ -25,6 +28,9 @@ object ExcelHeaderAliases {
         alias("설명", "description", "desc")
         alias("코드", "code")
         alias("정렬순서", "sort_order", "display_order", "displayorder")
+        // 연표의 **같은 날짜 안 차례** — '정렬순서'의 별칭이 아니다. 둘을 한 열로 모으면 숫자가 어느 뜻인지
+        // (옛 파일의 저장값인가, 새 파일의 차례인가) 가져오기가 다시 모른다([TimelineSameDateRank] KDoc).
+        alias(TIMELINE_SAME_DATE_RANK_HEADER, "same_date_rank")
         alias("제목", "title", "작품제목")
         alias("세계관", "universe")
         alias("세계관코드", "universe_code")
