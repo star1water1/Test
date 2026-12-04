@@ -578,6 +578,13 @@ class TrashRepository(
         for (id in linkedEventIds) eventCode(id)?.let { eventCodes[id.toString()] = it }
         val characterCodes = HashMap<String, String>()
         collectCharacterCodes(listOfNotNull(novel.imageCharacterId), characterCodes)
+        val fieldValues = db.novelFieldValueDao().getValuesByNovelList(novel.id)
+        val colorOverrides = db.novelColorOverrideDao().getByOwner(novel.id)
+        // 필드 참조 — 세계관과 함께 지워졌다 되살아난 필드는 새 id를 받으므로 자연키로 다시 찾는다.
+        val fieldDefs = HashMap<String, FieldDefRef>()
+        for (id in (fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId }).distinct()) {
+            fieldDefRef(id)?.let { fieldDefs[id.toString()] = it }
+        }
 
         val snapshot = NovelSnapshot(
             novel = novel,
@@ -585,12 +592,13 @@ class TrashRepository(
             refs = EntityRefs(
                 universeCode = novel.universeId?.let { universeCode(it) },
                 events = eventCodes,
-                characters = characterCodes
+                characters = characterCodes,
+                fieldDefs = fieldDefs
             ),
             // 작품 커스텀 필드값(확-3) — CASCADE로 사라지므로 여기서 담지 않으면 복원해도 빈다.
-            fieldValues = db.novelFieldValueDao().getValuesByNovelList(novel.id),
+            fieldValues = fieldValues,
             // 작품의 색(v63) — 값과 같은 생애(작품 CASCADE).
-            colorOverrides = db.novelColorOverrideDao().getByOwner(novel.id)
+            colorOverrides = colorOverrides
         )
         insertSnapshot(
             TrashSnapshot.TYPE_NOVEL, novel.title, snapshot,
@@ -2991,6 +2999,8 @@ class TrashRepository(
         val universeId: Long?,
         val eventIds: List<Long>,
         val imageCharacterCode: String?,
+        /** 작품의 색 — 필드 id를 해석된 새 id로 바꾼 짝 */
+        val colorOverrides: List<NovelColorOverride>,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -3051,14 +3061,31 @@ class TrashRepository(
                 .mapTo(HashSet()) { it.id }
             savedFieldValues.count { it.fieldDefinitionId !in liveDefIds }
         }
-        // 작품의 색(v63) — 값과 같은 규칙(정의가 살아 있는 것만). 예고와 결과가 같은 함수를 쓴다.
-        val lostNovelOverrides = restorableNovelOverrides(data.colorOverrides.orEmpty()).second
+        // 작품의 색(v63) — 필드를 참조(refs.fieldDefs)로 다시 찾는다. 세계관과 함께 되살아난 필드는
+        // 새 id를 받으므로 옛 id 생존만 보면 색이 빠진다. 참조가 없는 옛 payload는 옛 id 생존으로 판정된다.
+        val savedOverrides = data.colorOverrides.orEmpty()
+        val fieldRefs = refs?.fieldDefs.orEmpty()
+        val fieldIndex = if (savedOverrides.isEmpty()) null else buildFieldDefIndex(
+            oldIds = savedOverrides.map { it.fieldDefinitionId }.distinct(),
+            refs = fieldRefs.values,
+            session = session
+        )
+        val (plannedOverrides, lostNovelOverrides) = remapOverrideFields(savedOverrides) { oldId ->
+            val fieldRef = fieldRefs[oldId.toString()]
+            tally.noteFieldDef(
+                SnapshotRefResolver.resolveFieldDef(
+                    oldId, fieldRef, fieldIndex!!.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                ),
+                fieldRef
+            ).id
+        }
 
         return NovelPlan(
             data = data,
             universeId = universe.id,
             eventIds = plannedEvents.toList(),
             imageCharacterCode = data.novel.imageCharacterId?.let { refs?.characters?.get(it.toString()) },
+            colorOverrides = plannedOverrides.map { (row, newField) -> row.copy(fieldDefinitionId = newField) },
             losses = RestoreLossCounts(
                 events = lostEvents,
                 universeCleared = universe.cleared,
@@ -3070,21 +3097,6 @@ class TrashRepository(
             previewOnly = tally.previewOnly,
             duplicatesLivingEntity = livingSame
         )
-    }
-
-    /**
-     * 작품의 색 중 되살릴 수 있는 것 — 작품 필드값과 **같은** 규칙(정의가 살아 있는 필드만, 필드 재해석 없음).
-     * 작품 스냅샷은 필드 참조(refs.fieldDefs)를 담지 않으므로 값과 다른 길을 만들지 않는다.
-     */
-    private suspend fun restorableNovelOverrides(
-        rows: List<NovelColorOverride>
-    ): Pair<List<NovelColorOverride>, Int> {
-        if (rows.isEmpty()) return emptyList<NovelColorOverride>() to 0
-        val liveDefIds = SqlInChunks
-            .flat(rows.map { it.fieldDefinitionId }.distinct()) { db.fieldDefinitionDao().getFieldsByIds(it) }
-            .mapTo(HashSet()) { it.id }
-        val (keep, drop) = rows.partition { it.fieldDefinitionId in liveDefIds }
-        return keep to drop.size
     }
 
     private suspend fun applyNovel(plan: NovelPlan, session: RestoreSession?): Pair<RestoreResult, DeferredImageLink?> {
@@ -3127,7 +3139,7 @@ class TrashRepository(
                 )
             }
         }
-        val overrides = restorableNovelOverrides(plan.data.colorOverrides.orEmpty()).first
+        val overrides = plan.colorOverrides
         if (overrides.isNotEmpty()) {
             db.novelColorOverrideDao().upsertAll(overrides.map { it.copy(id = 0, novelId = newId) })
         }
