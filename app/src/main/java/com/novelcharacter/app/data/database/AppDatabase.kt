@@ -120,7 +120,7 @@ import com.novelcharacter.app.util.stringOr
         NaturalBatchAppliedOperation::class,
         NaturalBatchRowChange::class
     ],
-    version = 61,
+    version = 62,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2411,6 +2411,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * **말에 색 짝짓기** (2026.12.05 사용자 요청) — 값 라이브러리 엔트리에 사용자가 정한 색 한 칸.
+         *
+         * nullable 열 하나라 `ALTER TABLE ADD COLUMN` 한 줄로 끝난다. 기존 행은 null로 남고 그것이
+         * *색을 정하지 않았다*는 뜻이다([com.novelcharacter.app.data.model.FieldValueEntry.colorCode]).
+         * 자연키도 참조도 아니라 인덱스는 건드리지 않는다.
+         */
+        private val MIGRATION_61_62 = object : Migration(61, 62) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `field_value_entries` ADD COLUMN `colorCode` TEXT")
+            }
+        }
+
         @JvmField
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -2472,7 +2485,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_57_58,
             MIGRATION_58_59,
             MIGRATION_59_60,
-            MIGRATION_60_61
+            MIGRATION_60_61,
+            MIGRATION_61_62
         )
 
         fun getDatabase(context: Context): AppDatabase {

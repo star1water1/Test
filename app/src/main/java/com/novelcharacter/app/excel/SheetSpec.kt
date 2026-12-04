@@ -1072,7 +1072,10 @@ fun fieldValueLibrarySpec(universeNames: List<String> = emptyList()) = SheetSpec
         // 동명 세계관을 가르는 열 — 이름만으로는 같은 이름의 세계관 둘 중 어디 값인지 모른다
         // (S22 3-ㅅ-1: 한쪽 값이 빠지고 다른 쪽에 겹쳐 들어갔다). 형제 시트들과 같은 이름이다.
         // 맨 뒤에 둔다 — 앞 열의 위치 폴백(세계관 0 · 필드키 1)을 흔들지 않는다.
-        ColumnSpec("세계관코드", readOnly = true, width = 4000)
+        ColumnSpec("세계관코드", readOnly = true, width = 4000),
+        // 말에 짝지은 색(#RRGGBB) — 글자로 적은 값(`금발`)에 사용자가 정한 색(2026.12.05).
+        // 빈 칸은 '색을 지운다', 열이 없으면 기존 색을 유지한다(R-36). 맨 뒤 — 앞 열 위치 폴백 불변.
+        ColumnSpec(FieldValueSheetMapper.COLOR_HEADER, width = 3500)
     )
 )
 

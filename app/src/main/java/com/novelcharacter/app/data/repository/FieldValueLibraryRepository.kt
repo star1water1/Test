@@ -19,6 +19,7 @@ import com.novelcharacter.app.util.GsonTypes
 import com.novelcharacter.app.util.UnassignedHistoryScope
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.util.SqlInChunks
+import com.novelcharacter.app.util.color.ColorWordLinks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -267,7 +268,57 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 toInsert.add(FieldValueEntry(fieldDefinitionId = fieldId, value = token))
             }
         }
-        if (toInsert.isNotEmpty()) entryDao.insertAllIgnore(toInsert)
+        if (toInsert.isNotEmpty()) entryDao.insertAllIgnore(inheritWordColors(toInsert))
+    }
+
+    /**
+     * 새로 수확되는 말이 **연결된 필드에서 이미 색을 정한 말이면 그 색을 물려받는다** (2026.12.05).
+     *
+     * 짝은 같은 기본 필드에서 나온 필드 전체가 한 벌을 쓴다(사용자 확정) — 한 세계관에서 `금발`을
+     * 정해 두었는데 다른 세계관에 처음 `금발`이 적히면, 그 세계관에서도 같은 색이어야 한다.
+     * 정할 때 퍼뜨리는 것([setWordColor])은 *이미 있는* 말에만 닿으므로 이 자리가 나머지를 덮는다.
+     */
+    private suspend fun inheritWordColors(entries: List<FieldValueEntry>): List<FieldValueEntry> {
+        val fields = fieldDao.getAllFieldsAllTypes()
+        val groups = entries.map { it.fieldDefinitionId }.distinct().associateWith { id ->
+            fields.firstOrNull { it.id == id }?.let { ColorWordLinks.linkedFieldIds(it, fields) }.orEmpty()
+        }
+        val linkedIds = groups.values.flatten().distinct()
+        if (linkedIds.isEmpty()) return entries
+        val colored = SqlInChunks.flat(linkedIds) { entryDao.getForFields(it) }
+            .filter { com.novelcharacter.app.util.color.ColorNames.wordColor(it) != null }
+        if (colored.isEmpty()) return entries
+        return entries.map { entry ->
+            val inherited = ColorWordLinks.inheritedColor(entry.value, groups[entry.fieldDefinitionId].orEmpty(), colored)
+            if (inherited != null) entry.copy(colorCode = inherited) else entry
+        }
+    }
+
+    /** [setWordColor]의 결과 — 이 필드 말고도 몇 개 필드(세계관)에 함께 적었는가. */
+    data class WordColorResult(val updatedEntries: Int, val otherFields: Int)
+
+    /**
+     * **말에 색을 짝짓거나(코드) 짝을 푼다(null)** — 그 필드와, 같은 기본 필드에서 나온 다른 필드의
+     * **같은 말**에 함께 적는다(사용자 확정 2026.12.05: 짝은 같은 필드 전체가 한 벌).
+     *
+     * 캐릭터 값은 건드리지 않는다 — 글자는 그대로이고 읽는 법만 바뀐다. 다른 필드에 아직 그 말이
+     * 없으면 새로 만들지 않는다(값 목록과 자동완성을 어지럽히지 않는다) — 나중에 적히면 수확이
+     * 물려받는다([inheritWordColors]).
+     */
+    suspend fun setWordColor(fd: FieldDefinition, entry: FieldValueEntry, colorCode: String?): WordColorResult {
+        val code = colorCode?.trim()?.takeIf { it.isNotEmpty() }
+        require(code == null || com.novelcharacter.app.util.color.ColorValue.exactRgb(code) != null) { "not a color code: $code" }
+        return db.withTransaction {
+            val fields = fieldDao.getAllFieldsAllTypes()
+            val linked = ColorWordLinks.linkedFieldIds(fd, fields)
+            val now = System.currentTimeMillis()
+            val targets = SqlInChunks.flat(linked) { entryDao.getForFields(it) }
+                .filter { it.id == entry.id || ColorWordLinks.sameWord(it, entry.value) }
+                .filter { it.colorCode != code }
+                .map { it.copy(colorCode = code, updatedAt = now) }
+            if (targets.isNotEmpty()) entryDao.updateAll(targets)
+            WordColorResult(targets.size, targets.map { it.fieldDefinitionId }.distinct().count { it != fd.id })
+        }
     }
 
     // ===== usageCount 재계산 (diff-only) =====
@@ -823,6 +874,9 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             val merged = target.copy(
                 displayLabel = target.displayLabel.ifBlank { sources.firstNotNullOfOrNull { s -> s.displayLabel.takeIf { it.isNotBlank() } } ?: "" },
                 category = target.category.ifBlank { sources.firstNotNullOfOrNull { s -> s.category.takeIf { it.isNotBlank() } } ?: "" },
+                // 짝지은 색도 빈 곳 채우기 — 대상에 색이 있으면 대상의 결정이 이긴다.
+                colorCode = target.colorCode?.takeIf { it.isNotBlank() }
+                    ?: sources.firstNotNullOfOrNull { s -> s.colorCode?.takeIf { it.isNotBlank() } },
                 description = mergedDescription,
                 aliasesJson = FieldValueEntry.aliasesToJson(mergedAliases),
                 source = if (target.source == FieldValueEntry.SOURCE_AUTO) FieldValueEntry.SOURCE_MANUAL else target.source,

@@ -119,7 +119,8 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         }
         headline.addView(button(getString(R.string.close), action = ::closeSafely))
         root.addView(headline)
-        root.addView(label(getString(R.string.color_picker_form_only), 12))
+        // 폼에서 열면 고른 색은 폼에만 들어간다. 값 목록에서 말에 색을 정할 때는 적용이 곧 저장이다.
+        root.addView(label(getString(if (args.getBoolean("savesDirectly")) R.string.color_picker_saves_directly else R.string.color_picker_form_only), 12))
         search = TextInputEditText(requireContext()).apply {
             hint = getString(R.string.color_picker_search_hint)
             isSingleLine = true
@@ -909,14 +910,15 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         fun open(
             manager: FragmentManager, field: FieldDefinition, raw: String,
             images: List<String> = emptyList(), related: Map<String, String> = emptyMap(),
-            random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null, editorSnapshot: String? = null
+            random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null, editorSnapshot: String? = null,
+            savesDirectly: Boolean = false
         ) {
             val key = resultKey(field.id)
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
             ColorPickerSheet().apply {
                 arguments = bundleOf(
                     "editor_snapshot" to editorSnapshot, "field" to field.id, "config" to field.config, "raw" to raw, "title" to field.name,
-                    "images" to ArrayList(images), "random" to random, "allowName" to allowName,
+                    "images" to ArrayList(images), "random" to random, "allowName" to allowName, "savesDirectly" to savesDirectly,
                     "related" to Bundle().apply { related.forEach(::putString) }
                 ).apply { initialTarget?.let { putInt("initial_target", it) } }
             }.show(manager, key)

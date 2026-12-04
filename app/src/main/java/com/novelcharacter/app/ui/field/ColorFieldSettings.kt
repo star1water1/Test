@@ -98,6 +98,8 @@ internal class ColorFieldSettings(
         })
         addView(slotButton(context.getString(R.string.color_slot_presets)) { chooseSlotPreset() })
     }
+    /** 값 모양을 보고 담는 방식을 골랐을 때 그 이유 한 줄 ([applySuggestion]). */
+    private val suggestionNote = TextView(context).apply { visibility = View.GONE }
     private val snap = MaterialSwitch(context).apply {
         setText(R.string.color_settings_snap)
         isChecked = initial.snapDefault
@@ -120,6 +122,7 @@ internal class ColorFieldSettings(
                 context.getString(R.string.help_icon_desc)
             setOnClickListener { HelpDialog.showHelp(context, HelpDialog.Topic.COLOR_FIELD) }
         }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        addView(suggestionNote)
         addView(mode)
         addView(slotInput)
         addView(snap)
@@ -209,7 +212,20 @@ internal class ColorFieldSettings(
 
     fun slotState(): ArrayList<String> = ArrayList(slots.flatMap { listOf(it.original.orEmpty(), it.name) })
 
-    fun selectListMode() { mode.setSelection(ColorFieldConfig.Mode.LIST.ordinal) }
+    /**
+     * 지금 쓰는 값의 모양에서 고른 방식을 미리 골라 둔다([com.novelcharacter.app.util.color.ColorModeSuggestion]).
+     * 칸 방식이면 칸이 비어 있을 때만 쓰인 이름으로 채운다 — 사용자가 적어 둔 칸을 덮지 않는다.
+     */
+    fun applySuggestion(suggested: ColorFieldConfig.Mode, slotNames: List<String>, note: String) {
+        mode.setSelection(suggested.ordinal)
+        if (suggested == ColorFieldConfig.Mode.SLOTS && slots.all { it.name.isBlank() }) {
+            slots.clear()
+            slotNames.forEach { slots.add(SlotRow(null, it)) }
+            renderSlots()
+        }
+        suggestionNote.text = note
+        suggestionNote.visibility = View.VISIBLE
+    }
 
     fun slotEdits(): com.novelcharacter.app.util.color.ColorSlotEdits {
         val remaining = slots.mapNotNull { it.original }.toSet()

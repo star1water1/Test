@@ -21,12 +21,44 @@ class FieldValueSheetMapperTest {
         hidden: String? = null,
         code: String? = null,
         entity: String? = null,
-        source: String? = null
+        source: String? = null,
+        color: String? = null
     ) = FieldValueSheetMapper.ImportedRow(
         universeName = "세계관", fieldKey = "k", entityLabel = entity, value = value,
         displayLabel = label, aliasesCsv = aliases, category = category,
-        description = description, hiddenFlag = hidden, code = code, sourceFlag = source
+        description = description, hiddenFlag = hidden, code = code, sourceFlag = source,
+        colorCode = color
     )
+
+    // ── '색' 열 왕복 — 말에 짝지은 색 (2026.12.05). 없는 열과 빈 칸은 다른 사실이다(R-36) ──
+
+    @Test
+    fun colorColumn_열없음은_유지_빈칸은_지우기_코드는_적힌_그대로() {
+        val e = FieldValueEntry(fieldDefinitionId = 1, value = "금발", colorCode = "#E6C35C")
+        assertEquals("#E6C35C", FieldValueSheetMapper.applyRow(e, 1, row("금발"))!!.colorCode)
+        assertEquals(null, FieldValueSheetMapper.applyRow(e, 1, row("금발", color = "  "))!!.colorCode)
+        // 고쳐 적지 않는다 — 소문자·짧은 꼴도 색 코드로 읽히므로 그대로 둔다(조용한 정규화 금지).
+        assertEquals("#abc", FieldValueSheetMapper.applyRow(e, 1, row("금발", color = " #abc "))!!.colorCode)
+        assertEquals("#F0D070", FieldValueSheetMapper.applyRow(null, 1, row("금발", color = "#F0D070"))!!.colorCode)
+    }
+
+    @Test
+    fun colorColumn_읽을수없는_글자는_기존_색을_지키고_가져오기가_고지한다() {
+        val e = FieldValueEntry(fieldDefinitionId = 1, value = "금발", colorCode = "#E6C35C")
+        assertEquals("#E6C35C", FieldValueSheetMapper.applyRow(e, 1, row("금발", color = "노랑"))!!.colorCode)
+        assertEquals(null, FieldValueSheetMapper.applyRow(null, 1, row("금발", color = "노랑"))!!.colorCode)
+        assertEquals(FieldValueSheetMapper.ColorCell.Unreadable("노랑"), FieldValueSheetMapper.parseColorCell(" 노랑 "))
+        assertEquals(FieldValueSheetMapper.ColorCell.Absent, FieldValueSheetMapper.parseColorCell(null))
+    }
+
+    @Test
+    fun colorColumn_색이_바뀌면_미리보기가_변경으로_센다() {
+        val e = FieldValueEntry(fieldDefinitionId = 1, value = "금발", colorCode = "#E6C35C", source = FieldValueEntry.SOURCE_AUTO)
+        assertEquals(FieldValueSheetMapper.RowEffect.UPDATED,
+            FieldValueSheetMapper.effectOf(e, 1, row("금발", color = "#000000"), listOf(e)))
+        assertEquals(FieldValueSheetMapper.RowEffect.UNCHANGED,
+            FieldValueSheetMapper.effectOf(e, 1, row("금발", color = "#E6C35C"), listOf(e)))
+    }
 
     // ── '출처' 열 왕복 — 이 값이 재현되지 않으면 '미사용 자동수집 정리'가 복원 후 영구히 0건이 된다 ──
 
@@ -82,12 +114,12 @@ class FieldValueSheetMapperTest {
 
     @Test
     fun fieldValueLibrarySpec_columnOrderMatchesExporterCellIndices() {
-        // ExcelExporter가 셀 인덱스 0..13으로 기록하므로 spec 열 순서가 계약이다.
+        // ExcelExporter가 셀 인덱스 0..14로 기록하므로 spec 열 순서가 계약이다.
         // '출처'를 끼워 넣으며 사용횟수·코드를 재번호했는데, 이 계약이 깨지면
         // 사용횟수 자리에 코드 문자열이 들어가는 조용한 오염이 난다(차분 컴파일로는 안 잡힌다).
         assertEquals(
             listOf("세계관", "필드키", "필드명", "대상", "값", "표시라벨", "별칭 (쉼표 구분)",
-                   "카테고리", "설명", "숨김", "출처", "사용횟수", "코드", "세계관코드"),
+                   "카테고리", "설명", "숨김", "출처", "사용횟수", "코드", "세계관코드", "색"),
             fieldValueLibrarySpec().columns.map { it.header }
         )
     }

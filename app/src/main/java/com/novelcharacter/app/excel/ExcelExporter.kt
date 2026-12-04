@@ -1367,6 +1367,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("'필드 데이터' 시트 (값 정리)", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "필드마다 실제로 쓰인 값이 모이는 시트입니다. 여기서 정리한 표기가 앱의 자동완성·통계·검색에 함께 반영됩니다."),
             GuideLine("", styles.guideBody, "• '표시라벨'·'${FieldValueSheetMapper.ALIAS_HEADER}'·'카테고리'·'설명'·'숨김' 열을 채워 다시 가져오면 그대로 반영됩니다."),
+            GuideLine("", styles.guideBody, "• '${FieldValueSheetMapper.COLOR_HEADER}' 열: 색상 필드의 글자 값(예: 금발)에 정한 색을 #RRGGBB로 적습니다. 비우면 색을 지웁니다."),
             GuideLine("", styles.guideBody, "• 별칭은 '데이터에 있는 다른 표기 → 이 값'입니다. 예) 값 '서울'의 별칭에 '서울시, 서울특별시' → 통계와 검색이 셋을 하나로 묶습니다."),
             GuideLine("", styles.guideBody, "• '표시라벨'은 통계·카드에 보이는 이름이고, '값'은 캐릭터에 저장된 원래 표기입니다. '숨김' Y는 입력 제안에서만 뺍니다."),
             GuideLine("", styles.guideBody, "• 기존 값은 코드로 찾고, 코드가 없으면 세계관+필드키+대상+값으로 찾습니다. '필드명'·'사용횟수'·'코드'는 앱이 채웁니다."),
@@ -1821,6 +1822,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             row.createCell(11).setCellValue(entry.usageCount.toDouble())
             row.createCell(12).setTextSafe(entry.code)
             row.createCell(13).setTextSafe(universe?.code ?: "")
+            row.createCell(14).setTextSafe(entry.colorCode.orEmpty())
             finishDataRow(row, spec, banded)
         }
 

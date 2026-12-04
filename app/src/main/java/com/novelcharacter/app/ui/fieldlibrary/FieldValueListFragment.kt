@@ -147,6 +147,13 @@ class FieldValueListFragment : Fragment() {
 
         binding.fabAddValue.setOnClickListener { showAddDialog() }
 
+        // 말에 색 짝짓기 — 색 고르기 창의 결과(회전 뒤에도 이 화면에 닿게 뷰 수명에 잇는다).
+        childFragmentManager.setFragmentResultListener(
+            com.novelcharacter.app.ui.character.ColorPickerSheet.resultKey(fieldDefId), viewLifecycleOwner
+        ) { _, bundle ->
+            onWordColorPicked(bundle.getString(com.novelcharacter.app.ui.character.ColorPickerSheet.RESULT_VALUE).orEmpty())
+        }
+
         // AI 정리의 유료 응답은 ViewModel이 든다 — **여기서 잇지 않으면 회전 뒤 되살아난
         // 화면에 그 응답이 닿지 못하고, 사용자는 결제한 제안을 다시 볼 길이 없다**(R-38 · B-155).
         AiOrganizeSheet.observe(this, viewModel)
@@ -443,6 +450,7 @@ class FieldValueListFragment : Fragment() {
                     }
                 })
         }
+        bindWordColor(sb, sheet, fd, entry)
         sb.btnRename.setOnClickListener {
             sheet.dismiss()
             showRenameDialog(fd, entry)
@@ -456,6 +464,75 @@ class FieldValueListFragment : Fragment() {
             showDeleteDialog(fd, entry)
         }
         sheet.show()
+    }
+
+    /**
+     * **말에 색 짝짓기** (2026.12.05 사용자 요청) — 색상 필드에서 글자로 적은 값(`금발`·`물빛 푸른색`)에
+     * 사용자가 색을 정한다. 글자는 그대로 두고, 견본·통계·색 검색이 그 색으로 읽는다.
+     * 값이 색 코드인 엔트리는 그 값이 곧 색이라 이 줄을 보이지 않는다(이름은 표시명 칸이 든다).
+     */
+    private fun bindWordColor(sb: SheetFieldValueDetailBinding, sheet: BottomSheetDialog, fd: FieldDefinition, entry: FieldValueEntry) {
+        if (fd.fieldType != FieldType.COLOR || ColorValue.exactRgb(entry.value) != null) return
+        sb.colorRow.visibility = View.VISIBLE
+        val own = ColorNames.wordColor(entry)
+        val shown: ColorValue
+        sb.colorStatus.text = if (own != null) {
+            shown = ColorValue.Exact(entry.colorCode.orEmpty(), own)
+            getString(R.string.color_word_status_set, ColorValue.format(own))
+        } else {
+            shown = ColorValue.parse(entry.value, resolveColorName)
+            if (shown is ColorValue.Approximate) getString(R.string.color_word_status_dictionary)
+            else getString(R.string.color_word_status_none)
+        }
+        val swatch = ColorSwatchDrawable.of(requireContext(), shown)?.apply {
+            val size = (18 * resources.displayMetrics.density).toInt()
+            setBounds(0, 0, size, size)
+        }
+        sb.colorStatus.setCompoundDrawablesRelative(swatch, null, null, null)
+        sb.btnClearColor.visibility = if (own != null) View.VISIBLE else View.GONE
+        sb.btnPickColor.setOnClickListener {
+            sheet.dismiss()
+            viewModel.pendingColorEntryId = entry.id
+            com.novelcharacter.app.ui.character.ColorPickerSheet.open(
+                childFragmentManager, fd.copy(config = singleColorConfig(fd.config)),
+                raw = own?.let(ColorValue::format).orEmpty(), allowName = false, savesDirectly = true
+            )
+        }
+        sb.btnClearColor.setOnClickListener {
+            sheet.dismiss()
+            viewModel.setWordColor(fd, entry, null)
+        }
+    }
+
+    /** 색 고르기 창은 색 하나를 고르게 한다 — 필드가 여러 색·칸 방식이어도 짝은 한 색이다. */
+    private fun singleColorConfig(config: String): String {
+        val json = runCatching { org.json.JSONObject(config) }.getOrElse { org.json.JSONObject() }
+        com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(config)
+            .copy(mode = com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SINGLE, slots = emptyList())
+            .writeTo(json)
+        return json.toString()
+    }
+
+    /**
+     * 고른 결과를 짝으로 적는다. 창은 이름(`파랑`)이나 글자 그대로를 돌려줄 수도 있다 —
+     * 이름이면 그 대표색을 적고, 색으로 읽을 수 없으면 적지 않고 알린다(조용히 버리지 않는다).
+     */
+    private fun onWordColorPicked(raw: String) {
+        val fd = field ?: return
+        val entryId = viewModel.pendingColorEntryId ?: return
+        viewModel.pendingColorEntryId = null
+        val entry = allEntries.firstOrNull { it.id == entryId } ?: return
+        val rgb = when (val picked = ColorValue.parse(raw, resolveColorName)) {
+            is ColorValue.Exact -> picked.rgb
+            is ColorValue.Approximate -> picked.rgb
+            is ColorValue.Unreadable -> null
+        }
+        if (rgb == null) {
+            notifyResult(com.novelcharacter.app.util.OpResult.failure(
+                com.novelcharacter.app.util.OpResult.CAT_FIELD_LIBRARY, getString(R.string.color_word_not_a_color, raw)))
+            return
+        }
+        viewModel.setWordColor(fd, entry, ColorValue.format(rgb))
     }
 
     private fun showRenameDialog(fd: FieldDefinition, entry: FieldValueEntry) {
