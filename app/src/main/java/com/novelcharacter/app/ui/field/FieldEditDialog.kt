@@ -1476,15 +1476,24 @@ class FieldEditDialog : DialogFragment() {
         initial: FieldStatsConfig.StatsType? = null
     ) {
         val ctx = requireContext()
+        // **두 줄이다** — 분석 방법 | 지우기 / 차트 | 개수. 종전에는 네 부품이 한 줄에 서서 두 스피너가
+        // 각자 폭의 절반도 못 받았고, 노트20(글꼴 1.1배)에서 '값 분포 (비율)'·'원형 차트'가
+        // **`값..`·`원..`**으로 잘려 무엇을 고른 것인지 읽을 수 없었다(실기기 2026.12.04).
         val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = (4 * density).toInt()
+                bottomMargin = (8 * density).toInt()
             }
         }
+        fun line() = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val firstLine = line()
+        val secondLine = line()
 
         val allowedTypes = FieldStatsConfig.StatsType.forFieldType(fieldType)
         val spinnerType = Spinner(ctx).apply {
@@ -1510,7 +1519,7 @@ class FieldEditDialog : DialogFragment() {
         }
 
         val btnRemove = ImageButton(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams((36 * density).toInt(), (36 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams((48 * density).toInt(), (48 * density).toInt())
             setImageResource(R.drawable.ic_delete)
             setBackgroundResource(android.R.color.transparent)
             contentDescription = ctx.getString(R.string.delete)
@@ -1520,10 +1529,13 @@ class FieldEditDialog : DialogFragment() {
             }
         }
 
-        row.addView(spinnerType)
-        row.addView(spinnerChart)
-        row.addView(editLimit)
-        row.addView(btnRemove)
+        firstLine.addView(spinnerType)
+        firstLine.addView(btnRemove)
+        secondLine.addView(spinnerChart)
+        secondLine.addView(editLimit)
+        // 개수 칸(48dp)은 지우기 단추(48dp)와 같은 세로줄에 선다.
+        row.addView(firstLine)
+        row.addView(secondLine)
         container.addView(row)
         analysisRows.add(AnalysisRow(row, spinnerType, spinnerChart, editLimit, allowedTypes))
         // 되살릴 값이 있으면 **그 목록 안에서** 자리를 찾는다(위치가 아니라 값이 단일 소스).

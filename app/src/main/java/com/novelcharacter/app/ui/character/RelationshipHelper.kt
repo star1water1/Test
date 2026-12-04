@@ -38,6 +38,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.setAdapterWithRowLimit
 
 class RelationshipHelper(
     private val binding: SectionCharacterRelationshipsBinding,
@@ -322,7 +323,9 @@ class RelationshipHelper(
                 pairsInUse.flatMap { listOf(it.from1, it.from2) }
             )
             for (field in listOf(editMine, editTheirs)) {
-                field.setAdapter(
+                // 줄 수를 묶는다 — 펼침 단추가 후보 전체를 열면 목록이 창을 통째로 덮었다
+                // (실기기 2026.12.04, `setAdapterWithRowLimit`).
+                field.setAdapterWithRowLimit(
                     ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, candidates)
                 )
                 field.threshold = 1
@@ -384,7 +387,7 @@ class RelationshipHelper(
             layoutCharSearch.visibility = View.VISIBLE
 
             val charAdapter = ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, charDisplayNames)
-            autoComplete.setAdapter(charAdapter)
+            autoComplete.setAdapterWithRowLimit(charAdapter)
             autoComplete.threshold = 1
 
             // 호칭 — 추가 창의 새 관계는 보고 있는 캐릭터가 캐릭터1이다(아래 insert가 그렇게 넣는다).

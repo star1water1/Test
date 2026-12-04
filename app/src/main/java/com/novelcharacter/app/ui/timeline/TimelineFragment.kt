@@ -22,6 +22,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.ui.common.applyRange
 import com.novelcharacter.app.ui.common.novelPickerLabels
 import com.novelcharacter.app.util.SliderRange
+import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TimelineEvent
@@ -577,6 +578,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             val isEmpty = events.isEmpty()
             binding.emptyText.visibility = if (isEmpty) View.VISIBLE else View.GONE
             binding.timelineRecyclerView.visibility = if (isEmpty) View.GONE else View.VISIBLE
+            renderEmptyState()
             // 캐시된 작품명 적용 (DB 재조회 없음)
             adapter.novelNamesMap = cachedNovelNamesMap
             // 카드에 얹을 사건 필드값 — 화면에 실린 사건만 조회
@@ -631,6 +633,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
 
         viewModel.navState.observe(viewLifecycleOwner) { state ->
+            renderEmptyState()
             binding.btnPrevEvent.isEnabled = state.hasPrevious
             binding.btnNextEvent.isEnabled = state.hasNext
             binding.navStatusLabel.text = when {
@@ -679,6 +682,38 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
     }
 
+    /**
+     * 빈 목록의 문구 — **왜 비었는가**에 따라 고른다([TimelineViewport.emptyReason]).
+     *
+     * 종전에는 늘 *'등록된 사건이 없습니다 · 사건을 추가해 보세요'*였다. 사건이 다른 해에 있을
+     * 때도 그렇게 말해, 바로 위의 *'사건 5개'*와 서로 반대말을 했다. 목록·이동 상태 어느 쪽이
+     * 먼저 도착해도 같은 답이 나오도록 두 관측자가 모두 이 함수를 부른다.
+     */
+    private fun renderEmptyState() {
+        if (_binding == null || binding.emptyText.visibility != View.VISIBLE) return
+        val reason = TimelineViewport.emptyReason(
+            totalEvents = viewModel.allEvents.value?.size ?: 0,
+            matchingEvents = viewModel.navState.value?.totalCount ?: 0
+        )
+        when (reason) {
+            TimelineViewport.EmptyReason.NO_EVENTS -> {
+                binding.emptyTitle.setText(R.string.no_events)
+                binding.emptyHint.setText(R.string.empty_event_hint)
+            }
+            TimelineViewport.EmptyReason.NO_MATCH -> {
+                binding.emptyTitle.setText(R.string.timeline_empty_no_match)
+                binding.emptyHint.setText(R.string.timeline_empty_no_match_hint)
+            }
+            TimelineViewport.EmptyReason.OUTSIDE_WINDOW -> {
+                val (start, end) = viewModel.visibleRange.value ?: return
+                binding.emptyTitle.text =
+                    if (start == end) getString(R.string.timeline_empty_year, start)
+                    else getString(R.string.timeline_empty_window, start, end)
+                binding.emptyHint.setText(R.string.timeline_empty_window_hint)
+            }
+        }
+    }
+
     private fun updateZoomLevelLabel(level: Int) {
         val labelRes = when (level) {
             1 -> R.string.zoom_level_1000
@@ -711,7 +746,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
 
         // **범위·눈금·값은 한 벌로 나온다**(`SliderRange` — 캐릭터 상세의 시점 슬라이더와
         // 같은 함수다. 종전에는 같은 판단이 두 벌로 적혀 있었고 **한쪽만 옳았다**).
-        val spec = SliderRange.of(minYear, maxYear, viewModel.centerYear.value, pad = 10)
+        val spec = SliderRange.of(minYear, maxYear, viewModel.centerYear.value, pad = TimelineViewport.PAD)
 
         // 바의 축은 **슬라이더와 같은 수**다 — 둘이 한 벌의 눈금으로 읽히도록 레이아웃이
         // 같은 좌우 여백으로 얹어 둔 것이 그 근거다(TimelineDisplayOrder KDoc).

@@ -19,6 +19,7 @@ import com.novelcharacter.app.util.toastAndLogResult
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.StandardYearSyncHelper
 import com.novelcharacter.app.util.TimelineDisplayOrder
+import com.novelcharacter.app.util.TimelineViewport
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -77,7 +78,24 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     // 캐릭터 필터 기반 사건 ID 캐시
     private val _characterEventIds = MutableLiveData<Set<Long>?>(null)
 
+    /**
+     * 기억한 해가 사건 범위 밖이면 가장 가까운 사건으로 옮긴다([TimelineViewport.placeCenter]).
+     *
+     * **화면의 관측자보다 먼저 돈다** — `init`에서 먼저 등록되므로 같은 배출에서 화면이 슬라이더
+     * 범위를 지을 때는 이미 옮긴 해를 읽는다. 그래서 슬라이더와 목록이 한 해를 말한다.
+     */
+    private var centerRemembered = prefs.contains("center_year")
+    private val placementObserver = Observer<List<TimelineEvent>> { events ->
+        val moved = TimelineViewport.placeCenter(
+            if (centerRemembered) _centerYear.value else null,
+            events.map { it.year },
+            isDescending()
+        ) ?: return@Observer
+        setSelectedYear(moved)
+    }
+
     init {
+        allEvents.observeForever(placementObserver)
         allEvents.observeForever(densityObserver)
         // 저장된 작품 필터의 novelEventIds 캐시 초기 로딩
         _filterNovelId.value?.let { nid ->
@@ -358,6 +376,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     fun setSelectedYear(year: Int?) {
         _selectedYear.value = year
         if (year != null) {
+            centerRemembered = true
             _centerYear.value = year
             debounceSaveCenterYear(year)
         }
@@ -517,6 +536,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        allEvents.removeObserver(placementObserver)
         allEvents.removeObserver(densityObserver)
         // 디바운스 중인 center_year를 즉시 저장
         centerYearSaveJob?.cancel()

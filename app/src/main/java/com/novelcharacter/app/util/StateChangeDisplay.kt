@@ -24,6 +24,56 @@ object StateChangeDisplay {
             change.year == 0 && change.month == null && change.day == null
 
     /**
+     * **해를 모르는 탄생·사망 행**인가 (실기기 2026.12.04 — 노트20의 실제 데이터 42명).
+     *
+     * 출생연도 없이 생일만 적으면 `__birth` 행이 `year = 0`·값 `"0"`으로 저장된다
+     * (`SemanticFieldSyncHelper`의 BIRTH_DATE 갈래 — 이 앱에서 탄생·사망 행의 0은 '해 미상'이다:
+     * `TimeSliderHelper`·관계도가 `year != 0`으로 거르고, 동기화도 0을 해로 쓰지 않는다).
+     * 목록은 그것을 그대로 적어 **`0.12.7 · 탄생→0`**이 보였다 — 0년에 태어나 값이 0인 것처럼.
+     */
+    fun isUndatedLife(change: CharacterStateChange): Boolean =
+        (change.fieldKey == CharacterStateChange.KEY_BIRTH || change.fieldKey == CharacterStateChange.KEY_DEATH) &&
+            change.year == 0
+
+    /**
+     * 목록의 연도 칸. 번역 글자는 호출부가 리소스에서 넘긴다.
+     *
+     * @param baseline 연도 없는 생존 표식 행에 적을 말('기본')
+     * @param undated 해를 모르는 탄생·사망 행에 적을 말('연도 미상') — 월·일은 값 칸이 든다
+     */
+    fun yearLabel(change: CharacterStateChange, baseline: String, undated: String): String = when {
+        isAliveBaseline(change) -> baseline
+        isUndatedLife(change) -> undated
+        else -> buildString {
+            append(change.year)
+            if (change.month != null) {
+                append(".${change.month}")
+                if (change.day != null) append(".${change.day}")
+            }
+        }
+    }
+
+    /**
+     * 화면에 적을 값 — 행 하나를 받는 판. 해를 모르는 탄생·사망 행은 저장값(`"0"`) 대신
+     * 날짜를 적는다(생일만 아는 캐릭터에게 그 행이 말하는 것은 생일이다).
+     *
+     * @param date 월·일을 글자로 — 월이 없으면 부르지 않는다
+     * @param undatedNoDate 해도 월도 모르는 행에 적을 말
+     */
+    fun value(
+        change: CharacterStateChange,
+        alive: String, dead: String, unknown: String,
+        date: (month: Int, day: Int?) -> String,
+        undatedNoDate: String
+    ): String {
+        if (isUndatedLife(change)) {
+            val month = change.month ?: return undatedNoDate
+            return date(month, change.day)
+        }
+        return value(change.fieldKey, change.newValue, alive, dead, unknown)
+    }
+
+    /**
      * 화면에 적을 값. 번역 글자는 호출부가 리소스에서 넘긴다(이 함수는 순수 JVM 시험이 잠근다).
      */
     fun value(fieldKey: String, newValue: String, alive: String, dead: String, unknown: String): String {

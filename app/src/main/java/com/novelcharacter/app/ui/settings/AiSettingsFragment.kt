@@ -56,6 +56,7 @@ import com.novelcharacter.app.util.setValidatedPositiveButton
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * AI 연동 설정 화면 — BYOK(사용자 본인 키) 방식의 프로바이더 등록·편집·삭제·활성 선택.
@@ -722,7 +723,7 @@ class AiSettingsFragment : Fragment() {
             dialogBinding.modelChipScroll.visibility = View.VISIBLE
             models.forEach { model ->
                 dialogBinding.modelChipGroup.addView(
-                    Chip(ctx).apply {
+                    filterChip(ctx).apply {
                         text = model
                         isCheckable = true
                         setOnClickListener {

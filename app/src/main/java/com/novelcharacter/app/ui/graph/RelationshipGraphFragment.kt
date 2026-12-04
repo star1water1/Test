@@ -29,6 +29,7 @@ import com.novelcharacter.app.util.SliderRange
 import com.novelcharacter.app.util.navigateSafe
 import android.graphics.Color
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 class RelationshipGraphViewModel(application: android.app.Application) : AndroidViewModel(application) {
     private val app = application as NovelCharacterApp
@@ -450,7 +451,7 @@ class RelationshipGraphFragment : Fragment() {
         )
 
         for (option in options) {
-            val chip = Chip(requireContext()).apply {
+            val chip = filterChip(requireContext()).apply {
                 text = getString(option.labelRes)
                 isCheckable = true
                 isChecked = option.getter()
@@ -504,7 +505,7 @@ class RelationshipGraphFragment : Fragment() {
         binding.factionDisplayModeScrollView.visibility = View.VISIBLE
 
         // "All factions" chip
-        val allChip = Chip(requireContext()).apply {
+        val allChip = filterChip(requireContext()).apply {
             text = getString(R.string.graph_faction_filter_all)
             isCheckable = true
             isChecked = selectedFactions.isEmpty()
@@ -516,7 +517,7 @@ class RelationshipGraphFragment : Fragment() {
 
         // "미소속" 칩 — 어떤 세력에도 속하지 않은 캐릭터 선택 (세력 색 미적용, 기본 칩 스타일)
         val noneId = com.novelcharacter.app.util.UnassignedFilter.NO_FACTION_ID
-        val noneChip = Chip(requireContext()).apply {
+        val noneChip = filterChip(requireContext()).apply {
             text = getString(R.string.graph_faction_filter_none)
             isCheckable = true
             isChecked = noneId in selectedFactions
@@ -540,12 +541,18 @@ class RelationshipGraphFragment : Fragment() {
             } catch (e: Exception) {
                 Color.parseColor("#2196F3")
             }
-            val chip = Chip(requireContext()).apply {
+            val chip = filterChip(requireContext()).apply {
                 text = faction.name
                 isCheckable = true
                 isChecked = faction.id in selectedFactions
-                chipBackgroundColor = android.content.res.ColorStateList.valueOf(
-                    Color.argb(60, Color.red(factionColor), Color.green(factionColor), Color.blue(factionColor))
+                // 고른 세력은 진하게 — 종전에는 고르든 말든 같은 옅은 배경이라 선택이 보이지 않았다
+                // (체크 표시는 필터 칩이 더한다 — `filterChip`).
+                chipBackgroundColor = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(
+                        Color.argb(140, Color.red(factionColor), Color.green(factionColor), Color.blue(factionColor)),
+                        Color.argb(40, Color.red(factionColor), Color.green(factionColor), Color.blue(factionColor))
+                    )
                 )
                 setTextColor(factionColor)
                 setOnClickListener {
@@ -798,7 +805,7 @@ class RelationshipGraphFragment : Fragment() {
         // 무효 선택 제거 (관계 데이터 변경으로 타입이 사라진 경우) — 정리 결과도 영속
         if (selectedRelTypes.retainAll(types.toSet())) persistRelTypes()
 
-        val allChip = Chip(requireContext()).apply {
+        val allChip = filterChip(requireContext()).apply {
             text = getString(R.string.graph_filter_all)
             isCheckable = true
             isChecked = selectedRelTypes.isEmpty()
@@ -807,7 +814,7 @@ class RelationshipGraphFragment : Fragment() {
 
         val typeChips = mutableListOf<Chip>()
         for (type in types) {
-            val chip = Chip(requireContext()).apply {
+            val chip = filterChip(requireContext()).apply {
                 text = type
                 isCheckable = true
                 isChecked = type in selectedRelTypes

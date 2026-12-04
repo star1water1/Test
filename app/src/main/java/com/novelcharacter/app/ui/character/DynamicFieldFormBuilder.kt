@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.novelcharacter.app.ui.common.setAdapterWithRowLimit
 
 /**
  * 동적 필드 편집 폼 빌더 — [DynamicFieldRenderer](읽기 전용 표시)와 대칭을 이루는 편집용 공용 모듈.
@@ -1466,11 +1467,12 @@ class DynamicFieldFormBuilder(
                         existingValues.filter { it.isNotBlank() }.distinct().sorted()
                     }
                     if (suggestions.isNotEmpty()) {
-                        editText.setAdapter(ArrayAdapter(
+                        // 줄 수를 묶는다 — 키보드 위로 펼친 목록이 편집 중인 칸까지 덮지 않게.
+                        editText.setAdapterWithRowLimit(ArrayAdapter(
                             ctx,
                             android.R.layout.simple_dropdown_item_1line,
                             suggestions
-                        ))
+                        ), maxRows = 5)
                     }
                 }
             }

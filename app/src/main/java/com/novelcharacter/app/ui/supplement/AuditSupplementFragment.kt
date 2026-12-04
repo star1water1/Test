@@ -24,6 +24,7 @@ import com.novelcharacter.app.util.navigateSafe
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 완성도 검사 탭 — 보충 화면의 두 내부 탭 중 하나 (기존 SupplementFragment 본문 이동).
@@ -108,7 +109,7 @@ class AuditSupplementFragment : Fragment() {
     }
 
     private fun createFilterChip(text: String, issue: SupplementIssue?): Chip {
-        return Chip(requireContext()).apply {
+        return filterChip(requireContext()).apply {
             this.text = text
             isCheckable = true
             setOnCheckedChangeListener { _, isChecked ->
@@ -130,7 +131,7 @@ class AuditSupplementFragment : Fragment() {
         )
 
         for ((mode, label) in sortOptions) {
-            val chip = Chip(requireContext()).apply {
+            val chip = filterChip(requireContext()).apply {
                 text = label
                 isCheckable = true
                 isChecked = mode == viewModel.sortMode

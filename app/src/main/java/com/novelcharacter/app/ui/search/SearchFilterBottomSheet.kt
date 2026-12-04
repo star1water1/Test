@@ -20,6 +20,7 @@ import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.databinding.BottomSheetSearchFilterBinding
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 /**
  * 검색의 필드 필터 시트.
@@ -199,7 +200,7 @@ class SearchFilterBottomSheet : BottomSheetDialogFragment() {
             binding.emptyValuesText.visibility = View.GONE
 
             for (value in fieldValues) {
-                val chip = Chip(ctx).apply {
+                val chip = filterChip(ctx).apply {
                     text = value
                     isCheckable = true
                     // 회전 전에 고른 값은 그대로 골라진 채로 선다(칩은 동적이라 뷰 상태 저장이 못 든다).

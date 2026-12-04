@@ -19,6 +19,7 @@ import com.novelcharacter.app.databinding.BottomSheetBatchFieldValueBinding
 import com.novelcharacter.app.util.GsonTypes
 import kotlinx.coroutines.launch
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.ui.common.setAdapterWithRowLimit
 
 class BatchFieldValueBottomSheet : BottomSheetDialogFragment() {
 
@@ -263,7 +264,8 @@ class BatchFieldValueBottomSheet : BottomSheetDialogFragment() {
             if (_binding == null || selectedField?.id != field.id) return@launch
             if (entries.isNotEmpty()) {
                 binding.valueInput.threshold = 1
-                binding.valueInput.setAdapter(
+                // 줄 수를 묶는다 — 라이브러리 값이 많으면 목록이 시트를 덮는다(`setAdapterWithRowLimit`).
+                binding.valueInput.setAdapterWithRowLimit(
                     com.novelcharacter.app.ui.fieldlibrary.LibrarySuggestionAdapter(requireContext(), entries))
             }
         }

@@ -15,6 +15,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.databinding.BottomSheetBatchSelectFilterBinding
 import kotlinx.coroutines.launch
+import com.novelcharacter.app.ui.common.filterChip
 
 class BatchSelectByFilterBottomSheet : BottomSheetDialogFragment() {
 
@@ -51,7 +52,7 @@ class BatchSelectByFilterBottomSheet : BottomSheetDialogFragment() {
             val tags = batchViewModel.getAllDistinctTags()
             if (_binding == null) return@launch
             for (tag in tags) {
-                val chip = Chip(requireContext()).apply {
+                val chip = filterChip(requireContext()).apply {
                     text = tag
                     isCheckable = true
                     setOnCheckedChangeListener { _, isChecked ->
