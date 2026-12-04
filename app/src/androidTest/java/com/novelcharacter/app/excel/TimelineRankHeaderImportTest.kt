@@ -94,4 +94,13 @@ class TimelineRankHeaderImportTest {
         }
         assertEquals(listOf(0, 1, 2), db.timelineDao().getAllEventsList().sortedBy { it.id }.map { it.displayOrder })
     }
+
+    /** 코덱스 재현 — B 행만 남겨 2→3으로 뒤로 옮기면 A·C·B다. */
+    @Test fun newHeaderPartialFileMovesBLast() = runBlocking {
+        XSSFWorkbook().use { wb ->
+            exportOnlyB(wb, 3)
+            importAsUserFile(wb)
+        }
+        assertEquals(listOf("ev-a", "ev-c", "ev-b"), order())
+    }
 }

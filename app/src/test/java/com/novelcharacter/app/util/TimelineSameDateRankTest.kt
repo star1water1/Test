@@ -183,4 +183,51 @@ class TimelineSameDateRankTest {
         assertEquals(header, map["같은 날짜 내 차례".replace(" ", "")])
         assertEquals("정렬순서", map["정렬순서"])
     }
+
+    // ── 빼서 끼워 넣기 — 뒤로 옮기기 (코덱스 검토 2026.12.04) ──
+
+    @Test
+    fun `부분 파일에서 뒤로 옮기면 그 자리에 들어간다`() {
+        val a = event(1, 100, order = 0); val b = event(2, 100, order = 1); val c = event(3, 100, order = 2)
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(2, 100, 3)), RANK))
+        // 맨 끝을 넘는 숫자는 맨 끝이다.
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(2, 100, 9)), RANK))
+    }
+
+    @Test
+    fun `부분 파일에서 여럿을 옮기면 각자 요청한 자리에 들어간다`() {
+        val e = (1L..4L).map { event(it, 100, order = it.toInt() - 1) }
+        // A를 3째로, D를 2째로 — 남은 B·C는 1·4째 빈자리를 지금 순서대로 채운다.
+        assertEquals(mapOf(2L to 1, 4L to 2, 1L to 3, 3L to 4),
+            TimelineSameDateRank.planGroups(e, listOf(req(1, 100, 3), req(4, 100, 2)), RANK))
+        // 같은 자리를 둘이 요청하면 지금 앞이던 사건이 그 자리, 다음은 다음 빈자리다.
+        assertEquals(mapOf(2L to 1, 1L to 2, 4L to 3, 3L to 4),
+            TimelineSameDateRank.planGroups(e, listOf(req(1, 100, 2), req(4, 100, 2)), RANK))
+    }
+
+    @Test
+    fun `전원이 적힌 파일에서 뒤로 옮겨도 그 자리에 들어간다`() {
+        val a = event(1, 100, order = 0); val b = event(2, 100, order = 1); val c = event(3, 100, order = 2)
+        val all = listOf(a, b, c)
+        // B만 2→3으로 고친 왕복 — A1·B3·C3.
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 1), req(2, 100, 3), req(3, 100, 3)), RANK))
+        // C를 3→1로 — A1·B2·C1이면 C가 앞이다(앞으로 옮긴 쪽).
+        assertEquals(mapOf(3L to 1, 1L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 1), req(2, 100, 2), req(3, 100, 1)), RANK))
+    }
+
+    /** PR #476 리뷰 — 옛 머리글 전원 파일이 저장값 57·70·80을 실을 때, C를 80→70으로 올리면 A·C·B다. */
+    @Test
+    fun `옛 저장값으로 적힌 전원 파일의 방향은 저장값 체계로 잰다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 100, order = 80)
+        val all = listOf(a, b, c)
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 57), req(2, 100, 70), req(3, 100, 70))))
+        // 뒤로도 — A를 57→70이면 B·A·C.
+        assertEquals(mapOf(2L to 1, 1L to 2, 3L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 70), req(2, 100, 70), req(3, 100, 80))))
+    }
 }
