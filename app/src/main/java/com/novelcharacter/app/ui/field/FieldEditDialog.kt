@@ -76,6 +76,12 @@ class FieldEditDialog : DialogFragment() {
     private var existingField: FieldDefinition? = null
 
     /**
+     * 기본 필드(템플릿)를 편집할 때 그 템플릿의 코드 — 템플릿은 필드 정의 표 밖에 살아 `id = 0`으로
+     * 오므로, 연결된 필드의 값을 찾으려면 호출부가 이것을 밝혀야 한다([suggestColorMode]).
+     */
+    private var templateCode: String? = null
+
+    /**
      * **미리 채우되 생성 모드**로 열 때의 초안 필드(추천에서 고르기 — 설계 D7).
      *
      * [existingField]로 넘기면 안 된다: 그러면 제목이 '필드 수정'이 되고
@@ -220,6 +226,7 @@ class FieldEditDialog : DialogFragment() {
         // **전역 구역인가** — `universeId = 0`이 *프리셋 편집*과 *전역 구역*을 겸하지 않게
         // 호출부가 밝힌다(둘은 조회할 표가 다르다).
         isGlobalScope = arguments?.getBoolean(ARG_GLOBAL_SCOPE) == true
+        templateCode = arguments?.getString(ARG_TEMPLATE_CODE)
         val fieldJson = arguments?.getString(ARG_FIELD_JSON)
         existingField = if (fieldJson != null) Gson().fromJson(fieldJson, FieldDefinition::class.java) else null
         val prefillJson = arguments?.getString(ARG_PREFILL_JSON)
@@ -1007,16 +1014,28 @@ class FieldEditDialog : DialogFragment() {
      * **글자 필드를 색상으로 바꿀 때 담는 방식을 지금 값의 모양으로 맞춘다** (2026.12.05 사용자 요청).
      * 판정은 [com.novelcharacter.app.util.color.ColorModeSuggestion]이 든다. 아직 색 설정이 없는 기존
      * 필드에서 한 번만 한다 — 회전으로 되살린 폼(사용자가 이미 고른 것)이나 원래 색상 필드는 건드리지 않는다.
+     *
+     * **기본 필드(템플릿)도 같다** (2026.12.05 사용자 요청) — 템플릿 자체에는 값이 없으므로 그 템플릿에서
+     * 나온 필드 전부(모든 세계관 · 무소속)의 값을 모아 본다. 종전에는 템플릿에서 바꾸면 늘 '한 색'으로
+     * 시작해, 쉼표로 여럿 적은 값이 있는 `머리색`을 전파하면 그 값이 통째로 읽을 수 없게 됐다.
      */
     private fun suggestColorMode(binding: DialogFieldEditBinding) {
         val field = existingField ?: return
-        if (colorModeSuggested || field.id == 0L || field.fieldType == FieldType.COLOR || restoredConfig != null) return
+        val template = templateCode.takeIf { field.id == 0L }
+        if (colorModeSuggested || (field.id == 0L && template == null) ||
+            field.fieldType == FieldType.COLOR || restoredConfig != null) return
         if (runCatching { org.json.JSONObject(field.config).has(com.novelcharacter.app.data.model.ColorFieldConfig.KEY) }.getOrDefault(false)) return
         colorModeSuggested = true
         val app = requireActivity().application as com.novelcharacter.app.NovelCharacterApp
         val multi = com.novelcharacter.app.util.FieldValueTokenizer.isMultiToken(field)
         lifecycleScope.launch {
-            val values = withContext(Dispatchers.IO) { fieldValueAccess(app, field.entityType).loadNonEmpty(field.id) }
+            val values = withContext(Dispatchers.IO) {
+                val access = fieldValueAccess(app, field.entityType)
+                if (template == null) access.loadNonEmpty(field.id)
+                else app.defaultFieldTemplateRepository.linkedFields(template)
+                    .filter { it.entityType == field.entityType }
+                    .flatMap { access.loadNonEmpty(it.id) }
+            }
             if (formBinding !== binding || currentFieldType() != FieldType.COLOR) return@launch
             val result = com.novelcharacter.app.util.color.ColorModeSuggestion.suggest(values, multi)
             val modeLabel = getString(when (result.mode) {
@@ -1034,7 +1053,8 @@ class FieldEditDialog : DialogFragment() {
                     getString(R.string.color_mode_reason_single, result.count)
                 com.novelcharacter.app.util.color.ColorModeSuggestion.Reason.NO_VALUES -> getString(R.string.color_mode_reason_none)
             }
-            colorSettings.applySuggestion(result.mode, result.slots, getString(R.string.color_mode_suggested, modeLabel, why))
+            val note = getString(if (template == null) R.string.color_mode_suggested else R.string.color_mode_suggested_template, modeLabel, why)
+            colorSettings.applySuggestion(result.mode, result.slots, note)
         }
     }
 
@@ -3749,6 +3769,7 @@ class FieldEditDialog : DialogFragment() {
         private const val ARG_ALLOW_DEFAULT_FIELD = "allowDefaultField"
         private const val ARG_RESERVED_KEYS = "reservedKeys"
         private const val ARG_GLOBAL_SCOPE = "globalScope"
+        private const val ARG_TEMPLATE_CODE = "templateCode"
 
         /** 회전 너머로 폼을 나르는 키 — 담는 쪽과 꺼내는 쪽이 이 상수를 쓴다. */
         private const val STATE_FORM_CONFIG = "formConfig"
@@ -3814,7 +3835,9 @@ class FieldEditDialog : DialogFragment() {
             allowDefaultField: Boolean = false,
             reservedKeys: Collection<String>? = null,
             /** 전역 구역(무소속) 필드를 편집하는가 — 점유 키를 그 구역에서 읽는다. */
-            globalScope: Boolean = false
+            globalScope: Boolean = false,
+            /** 기본 필드(템플릿) 편집이면 그 코드 — 연결된 필드의 값으로 색 담는 방식을 고른다. */
+            templateCode: String? = null
         ): FieldEditDialog {
             return FieldEditDialog().apply {
                 arguments = Bundle().apply {
@@ -3823,6 +3846,7 @@ class FieldEditDialog : DialogFragment() {
                     // 전역 구역 필드는 `universeId`가 null이라 0으로 접혀 오는데, 그 0은
                     // *프리셋 편집*의 0과 뜻이 다르다 — 그 사실을 여기서 밝혀 나른다.
                     if (globalScope) putBoolean(ARG_GLOBAL_SCOPE, true)
+                    if (templateCode != null) putString(ARG_TEMPLATE_CODE, templateCode)
                     putString(ARG_ENTITY_TYPE, field?.entityType ?: prefill?.entityType ?: entityType)
                     if (reservedKeys != null) {
                         putStringArrayList(ARG_RESERVED_KEYS, ArrayList(reservedKeys))

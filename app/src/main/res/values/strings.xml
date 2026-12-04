@@ -1770,6 +1770,7 @@
     <string name="color_settings_mode">색을 담는 방식</string>
     <!-- 색상으로 바꿀 때 값 모양으로 고른 담는 방식 (2026.12.05) -->
     <string name="color_mode_suggested">지금 값을 보고 ‘%1$s’(으)로 맞췄습니다 — %2$s. 저장 전에 바꿀 수 있습니다.</string>
+    <string name="color_mode_suggested_template">연결된 모든 세계관의 값을 보고 ‘%1$s’(으)로 맞췄습니다 — %2$s. 저장 전에 바꿀 수 있습니다.</string>
     <string name="color_mode_reason_slots">‘이름: 색’ 꼴 값 %1$d개 (칸: %2$s)</string>
     <string name="color_mode_reason_comma">쉼표로 여럿인 값 %1$d개</string>
     <string name="color_mode_reason_multi">원래 여러 값을 담는 필드</string>

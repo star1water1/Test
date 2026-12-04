@@ -180,7 +180,8 @@ class DefaultFieldManageFragment : Fragment() {
             universeId = 0,
             field = asField,
             entityType = template?.entityType ?: FieldDefinition.ENTITY_CHARACTER,
-            reservedKeys = reservedKeys
+            reservedKeys = reservedKeys,
+            templateCode = template?.code
         )
         dialog.show(childFragmentManager, "DefaultFieldEditDialog")
     }
