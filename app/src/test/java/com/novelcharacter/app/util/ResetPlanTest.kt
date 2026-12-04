@@ -37,7 +37,9 @@ class ResetPlanTest {
         "duel_axes", "duel_matches", "duel_counter_verdicts",
         // 전역 기본 필드 템플릿 (B-119) — **전역이라 매달릴 부모가 없다.** 세계관을 지워도
         // 남으므로 유일하게 직접 삭제로만 비워진다.
-        "default_field_templates"
+        "default_field_templates",
+        // 주인의 색 (2026.12.05) — 주인 표 CASCADE.
+        "character_color_overrides", "novel_color_overrides", "event_color_overrides"
     )
 
     @Test fun 모든_엔티티_테이블이_초기화_계획에_있다() {
