@@ -1266,8 +1266,10 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "  '같은 날짜 내 차례'는 같은 날짜(연·월·일)에 사건이 여럿일 때 그 안의 차례(1, 2, …)입니다. 시트 전체의 순서가 아니며 비워도 됩니다."),
             // 코덱스 검토(2026.12.04): 옛 '정렬순서' 머리글은 저장값과 차례 두 뜻을 실어 값만으로 못 가린다 — 탈출구를 알린다.
             GuideLine("", styles.guideBody, "  예전 파일의 이 칸 머리글은 '정렬순서'이며, 그 숫자는 예전 방식으로 읽습니다."),
-            GuideLine("", styles.guideBody, "  2026년 12월 1~4일에 내보낸 파일은 '정렬순서' 칸에 이미 같은 날짜 안 차례가 들어 있습니다 — 그 파일에서"),
-            GuideLine("", styles.guideBody, "  차례를 고쳤다면 머리글을 '같은 날짜 내 차례'로 바꿔 가져와야 정확히 반영됩니다."),
+            GuideLine("", styles.guideBody, "  머리글을 바꿔도 되는 파일은 '정렬순서' 칸에 이미 같은 날짜 안 차례(대부분 1, 같은 날짜가 여럿이면 2, 3…)가"),
+            GuideLine("", styles.guideBody, "  든 파일뿐입니다 — 2026년 12월 1~4일에 내보낸 파일이 그렇습니다. 그 파일에서 차례를 고쳤다면 머리글을"),
+            GuideLine("", styles.guideBody, "  '같은 날짜 내 차례'로 바꿔 가져와야 정확히 반영됩니다. 그보다 오래된 파일은 이 칸에 저장값(0, 57, 138처럼"),
+            GuideLine("", styles.guideBody, "  차례가 아닌 숫자)이 들어 있어, 머리글을 바꾸면 그 숫자를 차례로 잘못 읽습니다 — 머리글을 그대로 두세요."),
             // 둘 다 파란(편집 가능) 열이고 화면을 바꾸는데 안내에 없었다.
             GuideLine("", styles.guideBody, "  '역법'은 그 연도를 세는 달력 이름입니다 — 아무 이름이나 쓸 수 있고, 통계가 역법별로 나눠 셉니다"),
             GuideLine("", styles.guideBody, "  '임시배치' Y는 자리만 잡아 둔 사건이라는 표시입니다(연표에서 📌와 흐린 배경으로 보입니다)"),

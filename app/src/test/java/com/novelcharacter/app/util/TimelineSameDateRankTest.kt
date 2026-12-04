@@ -230,4 +230,72 @@ class TimelineSameDateRankTest {
         assertEquals(mapOf(2L to 1, 1L to 2, 3L to 3),
             TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 70), req(2, 100, 70), req(3, 100, 80))))
     }
+
+    // ── 새 형식은 전원·부분 파일이 같은 끼워 넣기 (코덱스 검토 2026.12.04) ──
+
+    /** 저장값은 일부러 차례와 다른 숫자다 — 새 형식은 저장값을 보지 않아야 한다. */
+    private val abcd = listOf(
+        event(1, 100, order = 57), event(2, 100, order = 70), event(3, 100, order = 80), event(4, 100, order = 90)
+    )
+
+    /**
+     * 같은 수정([changes]: id → 파일 숫자)을 **고친 행만 든 파일**과 **전원이 든 파일**(나머지는 지금 차례
+     * 그대로)로 각각 들여 결과가 같고 [expected] 순서인지 본다. [expected]가 비면 아무것도 안 바뀐다.
+     */
+    private fun assertBothFiles(changes: Map<Long, Int>, expected: List<Long>) {
+        val partial = TimelineSameDateRank.planGroups(abcd, changes.map { (id, v) -> req(id, 100, v) }, RANK)
+        val full = TimelineSameDateRank.planGroups(
+            abcd, abcd.mapIndexed { i, e -> req(e.id, 100, changes[e.id] ?: (i + 1)) }, RANK
+        )
+        val want = expected.mapIndexed { i, id -> id to i + 1 }.toMap()
+        assertEquals("부분 파일", want, partial)
+        assertEquals("전원 파일", want, full)
+    }
+
+    @Test
+    fun `동시 이동 - 전원 파일과 부분 파일이 같다`() {
+        assertBothFiles(mapOf(1L to 3, 4L to 2), listOf(2, 4, 1, 3))   // 코덱스 재현: B·D·A·C
+    }
+
+    @Test
+    fun `맞바꾸기 - 전원 파일과 부분 파일이 같다`() {
+        assertBothFiles(mapOf(1L to 2, 2L to 1), listOf(2, 1, 3, 4))
+        assertBothFiles(mapOf(2L to 3, 3L to 2), listOf(1, 3, 2, 4))
+    }
+
+    @Test
+    fun `전체 재번호 - 칸 전체를 새로 매기면 그 순서다`() {
+        assertBothFiles(mapOf(1L to 4, 2L to 3, 3L to 2, 4L to 1), listOf(4, 3, 2, 1))
+        assertBothFiles(mapOf(1L to 3, 2L to 1, 3L to 4, 4L to 2), listOf(2, 4, 1, 3))
+    }
+
+    @Test
+    fun `수정 없는 왕복 - 아무것도 다시 매기지 않는다`() {
+        assertBothFiles(emptyMap(), emptyList())
+    }
+
+    @Test
+    fun `같은 자리 요청 - 지금 앞이던 사건이 그 자리, 다음은 다음 자리`() {
+        assertBothFiles(mapOf(1L to 2, 4L to 2), listOf(2, 1, 4, 3))
+        assertBothFiles(mapOf(1L to 4, 2L to 4), listOf(3, 4, 1, 2))   // 끝자리를 둘이 — 끝에서부터 당긴다
+    }
+
+    @Test
+    fun `범위 밖 숫자 - 1보다 작으면 맨 앞, 묶음보다 크면 맨 끝`() {
+        assertBothFiles(mapOf(4L to 0), listOf(4, 1, 2, 3))
+        assertBothFiles(mapOf(4L to -5), listOf(4, 1, 2, 3))
+        assertBothFiles(mapOf(2L to 99), listOf(1, 3, 4, 2))
+        // 맨 앞 사건에 0 — 자리는 그대로지만 번호는 1부터 다시 매긴다(저장값 57… 과 섞이지 않게).
+        assertBothFiles(mapOf(1L to 0), listOf(1, 2, 3, 4))
+        // 4째와 9째를 요청 — 넘친 9째가 4째 앞에 서지 않는다.
+        assertBothFiles(mapOf(1L to 9, 2L to 4), listOf(3, 4, 2, 1))
+    }
+
+    @Test
+    fun `자리 고르기는 옮긴 사건끼리 요청 순서를 지킨다`() {
+        assertEquals(listOf(1, 2), TimelineSameDateRank.placeMovers(listOf(2, 2), 4).toList())
+        assertEquals(listOf(2, 3), TimelineSameDateRank.placeMovers(listOf(4, 9), 4).toList())
+        assertEquals(listOf(0, 1, 2, 3), TimelineSameDateRank.placeMovers(listOf(-1, 0, 1, 50), 4).toList())
+        assertEquals(listOf(2, 3), TimelineSameDateRank.placeMovers(listOf(9, 9), 4).toList())
+    }
 }

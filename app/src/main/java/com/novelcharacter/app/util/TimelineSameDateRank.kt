@@ -91,8 +91,17 @@ object TimelineSameDateRank {
      * 요청한 자리에 먼저 놓고, 나머지는 지금 순서대로 빈자리를 채운다. 앞 판은 옮긴 사건의 숫자와
      * 나머지의 지금 차례를 한 줄로 견주고 같으면 옮긴 사건을 앞에 두었다 — 앞으로 옮길 때는 맞지만,
      * A·B·C에서 B를 3으로 옮기면 B를 뺀 뒤 한 칸 당겨졌어야 할 C(지금 3)보다 B가 앞에 서서 순서가
-     * 그대로였다. 전원이 적힌 묶음은 옛 저장값(57·70 …)도 실려 숫자를 자리로 못 쓰므로 크고 작음으로
-     * 세우되, 같은 숫자는 **방향**으로 가른다 — 앞으로 옮긴 사건, 그대로인 사건, 뒤로 옮긴 사건 순.
+     * 그대로였다.
+     *
+     * **새 형식([Format.RANK])은 전원이 적힌 파일도 같은 끼워 넣기를 쓴다** (코덱스 검토 2026.12.04).
+     * 숫자의 뜻이 차례 하나뿐이라, 지금 차례와 다른 숫자가 적힌 행만 옮긴 사건이고 나머지는 파일에
+     * 적혀 있어도 빈자리를 채우는 쪽이다 — 그래서 같은 수정은 파일에 다른 행이 함께 있든 없든 결과가
+     * 같다. 앞 판은 전원 파일을 숫자의 크고 작음과 방향으로 세워, A를 3째·D를 2째로 옮긴 같은 수정이
+     * 부분 파일에서는 B·D·A·C, 전원 파일(3·2·3·2)에서는 D·B·C·A로 갈렸다.
+     *
+     * 옛 형식의 전원 파일은 저장값(57·70 …)이 실려 숫자를 자리로 못 쓰므로 크고 작음으로 세우되,
+     * 같은 숫자는 **방향**으로 가른다 — 앞으로 옮긴 사건, 그대로인 사건, 뒤로 옮긴 사건 순.
+     * 이 갈래는 여럿을 함께 옮기면 끼워 넣기와 다를 수 있다(숫자의 뜻을 모르는 파일의 한계).
      *
      * @param chronological 가져오기 **전** DB의 시간순 목록(DAO 술어 그대로)
      * @return 다시 매긴 사건 id → 새 `displayOrder`. 요청이 든 묶음의 구성원만 담긴다 —
@@ -127,7 +136,8 @@ object TimelineSameDateRank {
             // 파일 안에서의 **크고 작음**은 원하는 차례이므로, 전원이 적혀 있으면 그 차례를 지금 차례와 견준다.
             // 같으면 손대지 않는다(안 고친 왕복은 어느 체계든 지금 차례와 같다). 일부만 적힌 묶음은 빈 자리의
             // 사건을 어디에 끼울지 숫자의 뜻이 필요하므로 아래 행 단위 판정을 그대로 쓴다.
-            val listed = members.all { requestById[it.id]?.fileValue != null }
+            // 이 갈래는 **옛 형식만** 탄다 — 새 형식은 전원 파일도 아래 끼워 넣기를 쓴다(위 KDoc).
+            val listed = format == Format.LEGACY && members.all { requestById[it.id]?.fileValue != null }
             if (listed) {
                 // 방향은 **그 숫자의 체계 안에서** 잰다(PR #476 리뷰). 옛 머리글 파일은 저장값(57·70·80)을 실을 수
                 // 있어, C를 80→70으로 올린 것을 차례(3)와 견주면 "뒤로"로 읽힌다. 그대로인 구성원이 어느 체계와
@@ -167,23 +177,39 @@ object TimelineSameDateRank {
                 continue
             }
             if (members.none(::isReorder)) continue
-            // 빼서 끼워 넣기 — 옮긴 사건이 요청한 자리(1..n로 가둔다)를 먼저 잡고, 겹치면 다음 빈자리(없으면
-            // 앞쪽 빈자리)로 간다. 나머지는 지금 순서대로 남은 자리를 채운다.
             val byNow = compareBy<TimelineEvent>({ ranks[it.id] ?: Int.MAX_VALUE }, { it.id })
             val movers = members.filter(::isReorder)
                 .sortedWith(compareBy<TimelineEvent> { requestById.getValue(it.id).fileValue!! }.then(byNow))
-            val slots = arrayOfNulls<TimelineEvent>(members.size)
-            for (event in movers) {
-                val want = requestById.getValue(event.id).fileValue!!.coerceIn(1, members.size) - 1
-                val slot = (want until slots.size).firstOrNull { slots[it] == null }
-                    ?: (want downTo 0).first { slots[it] == null }
-                slots[slot] = event
-            }
+            val slots = placeMovers(movers.map { requestById.getValue(it.id).fileValue!! }, members.size)
+            val order = arrayOfNulls<TimelineEvent>(members.size)
+            movers.forEachIndexed { i, event -> order[slots[i]] = event }
             val rest = members.filterNot(::isReorder).sortedWith(byNow).iterator()
-            for (i in slots.indices) if (slots[i] == null) slots[i] = rest.next()
-            slots.forEachIndexed { index, event -> result[event!!.id] = index + 1 }
+            for (i in order.indices) if (order[i] == null) order[i] = rest.next()
+            order.forEachIndexed { index, event -> result[event!!.id] = index + 1 }
         }
         return result
+    }
+
+    /**
+     * 빼서 끼워 넣기의 자리 고르기 — 옮긴 사건들이 요청한 숫자(작은 것부터, 같으면 지금 앞이던 것부터)
+     * → 0부터 센 자리. 나머지 사건은 부르는 쪽이 지금 순서대로 남은 자리에 채운다.
+     *
+     * - 범위 밖 숫자는 가둔다: 1보다 작으면 맨 앞, 묶음 크기보다 크면 맨 끝.
+     * - 같은 자리를 여럿이 요청하면 넘어온 순서대로 그 자리와 다음 자리를 잡는다.
+     * - 뒤로 밀려 끝을 넘으면 끝에서부터 당긴다 — 그래서 **옮긴 사건끼리는 언제나 요청한 숫자 순**이다
+     *   (4째와 9째를 요청한 4명 묶음에서 9째가 4째보다 앞에 서지 않는다).
+     */
+    internal fun placeMovers(requested: List<Int>, size: Int): IntArray {
+        val slots = IntArray(requested.size)
+        for (i in requested.indices) {
+            val want = requested[i].coerceIn(1, size) - 1
+            slots[i] = if (i == 0) want else maxOf(want, slots[i - 1] + 1)
+        }
+        for (i in requested.indices.reversed()) {
+            val limit = if (i == requested.lastIndex) size - 1 else slots[i + 1] - 1
+            slots[i] = minOf(slots[i], limit)
+        }
+        return slots
     }
 
     fun resolve(
