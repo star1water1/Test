@@ -310,7 +310,8 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val invalidationObserver = object : InvalidationTracker.Observer(
         "character_field_values", "character_tags", "field_definitions", "novels", "universes",
-        "field_value_entries", "duel_matches", "duel_axes", "duel_counter_verdicts"
+        "field_value_entries", "duel_matches", "duel_axes", "duel_counter_verdicts",
+        "character_color_overrides"
     ) {
         // Room 쿼리 실행자(오프메인)에서 호출된다. 에폭 bump는 원자적이라 즉시 안전, 재계산은 postValue로 메인 위임.
         override fun onInvalidated(tables: Set<String>) {
@@ -318,8 +319,10 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
             // field_definitions 삭제는 FK 캐스케이드로 character_field_values를 지우지만 recursive_triggers=OFF라
             // 자식 테이블 무효화 트리거가 안 울린다 → 필드필터·정렬키 캐시가 stale되지 않게 fieldValueEpoch도 함께 올린다.
             // field_value_entries: 별칭 추가/병합은 값 테이블 변경 없이 exact 필터 결과를 바꾼다 (검토 A15).
+            // character_color_overrides: 캐릭터의 색은 값 글자를 그대로 두고 색만 바꾼다 — 색 필터·색 정렬·
+            // 카드 색 점이 모두 이 에폭을 따르므로 함께 올린다(설계 color_owner_override 5-1).
             if ("character_field_values" in tables || fieldDefChanged ||
-                "field_value_entries" in tables) fieldValueEpoch.incrementAndGet()
+                "field_value_entries" in tables || "character_color_overrides" in tables) fieldValueEpoch.incrementAndGet()
             if ("character_tags" in tables) tagEpoch.incrementAndGet()
             if (fieldDefChanged || "novels" in tables || "universes" in tables) structEpoch.incrementAndGet()
             // 대결: 판·축·처분 셋 중 어느 것이 바뀌어도 점수가 통째로 다시 정해진다(위 duelEpoch 주석).

@@ -141,6 +141,15 @@ MODELED_CHILDREN = {
     "novel_field_values", "field_value_entries",
 }
 
+# v54 **뒤에** 생긴 자식 표 — 53→54 재건이 돌 때는 아직 없으므로 이 하네스가 심을 것이 없다.
+# 그래도 [7]의 대조에서 빼지 않고 여기에 **이름을 적게** 한다: 새 자식이 생기면 검사가 먼저 실패해,
+# 그 표가 이 재건과 무관한지(뒤에 생겼는지) 사람이 확인하고 적게 하기 위함이다.
+# 앞으로 field_definitions를 다시 재건하는 마이그레이션이 생기면 그 하네스는 이 표들까지 실어야 한다.
+LATER_CHILDREN = {
+    # 주인의 색 (v63, 2026.12.05) — 설계 docs/color_owner_override_design_2026-12.md 3장.
+    "character_color_overrides", "novel_color_overrides", "event_color_overrides",
+}
+
 # 자식 표에 심는 씨앗. (표, 열 목록, 행들) — 조부모 id는 전부 1이다.
 CHILD_SEEDS = [
     ("character_field_values", "(characterId, fieldDefinitionId, value)", [(1, 10, "높음"), (1, 20, "흑발"), (2, 10, "중간")]),
@@ -392,9 +401,9 @@ def main():
     # B-145의 원인은 결함 자체가 아니라 **목록이 조용히 불완전했던 것**이다. 다섯째 자식이
     # 생기면 이 검사가 실패해야 하고, 그때 위 V53_CHILDREN에 그 표를 실으라고 말해야 한다.
     declared = declared_children(MODEL)
-    check(declared == MODELED_CHILDREN,
-          f"field_definitions를 부모로 삼는 표가 하네스 모델과 같다 "
-          f"(선언 {sorted(declared)} / 모델 {sorted(MODELED_CHILDREN)})")
+    check(declared == MODELED_CHILDREN | LATER_CHILDREN,
+          f"field_definitions를 부모로 삼는 표가 하네스 모델(+ v54 뒤에 생긴 것)과 같다 "
+          f"(선언 {sorted(declared)} / 모델 {sorted(MODELED_CHILDREN)} + 뒤 {sorted(LATER_CHILDREN)})")
 
     print("\n" + "=" * 70)
     if FAILS:

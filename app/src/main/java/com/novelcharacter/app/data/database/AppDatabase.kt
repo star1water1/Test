@@ -69,6 +69,12 @@ import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.NaturalBatchAppliedOperation
 import com.novelcharacter.app.data.model.NaturalBatchRowChange
 import com.novelcharacter.app.data.dao.NaturalBatchJournalDao
+import com.novelcharacter.app.data.dao.CharacterColorOverrideDao
+import com.novelcharacter.app.data.dao.NovelColorOverrideDao
+import com.novelcharacter.app.data.dao.EventColorOverrideDao
+import com.novelcharacter.app.data.model.CharacterColorOverride
+import com.novelcharacter.app.data.model.NovelColorOverride
+import com.novelcharacter.app.data.model.EventColorOverride
 import com.novelcharacter.app.data.model.CharacterQuote
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.CharacterTag
@@ -118,9 +124,12 @@ import com.novelcharacter.app.util.stringOr
         DuelCounterVerdict::class,
         DefaultFieldTemplate::class,
         NaturalBatchAppliedOperation::class,
-        NaturalBatchRowChange::class
+        NaturalBatchRowChange::class,
+        CharacterColorOverride::class,
+        NovelColorOverride::class,
+        EventColorOverride::class
     ],
-    version = 62,
+    version = 63,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -156,6 +165,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun duelMatchDao(): DuelMatchDao
     abstract fun duelCounterVerdictDao(): DuelCounterVerdictDao
     abstract fun naturalBatchJournalDao(): NaturalBatchJournalDao
+    abstract fun characterColorOverrideDao(): CharacterColorOverrideDao
+    abstract fun novelColorOverrideDao(): NovelColorOverrideDao
+    abstract fun eventColorOverrideDao(): EventColorOverrideDao
 
     companion object {
         private const val TAG = "AppDatabase"
@@ -2424,6 +2436,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * **주인의 색** (2026.12.05 사용자 요청, 설계 `docs/color_owner_override_design_2026-12.md` 3장) —
+         * 캐릭터·작품·사건마다 한 색상 필드의 한 칸·한 말에 붙인 색. 표 셋, 각자 주인 FK CASCADE와
+         * 필드 FK CASCADE. 새 표만 만들므로 기존 행은 건드리지 않는다.
+         *
+         * SQL은 Room이 내보낸 `schemas/.../63.json`의 `createSql`과 글자까지 같아야 한다 —
+         * 다르면 열 때 스키마 검증이 실패한다.
+         */
+        private val MIGRATION_62_63 = object : Migration(62, 63) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for ((table, owner, parent) in listOf(
+                    Triple("character_color_overrides", "characterId", "characters"),
+                    Triple("novel_color_overrides", "novelId", "novels"),
+                    Triple("event_color_overrides", "eventId", "timeline_events")
+                )) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `$table` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                            "`$owner` INTEGER NOT NULL, `fieldDefinitionId` INTEGER NOT NULL, `slot` TEXT NOT NULL, " +
+                            "`wordKey` TEXT NOT NULL, `word` TEXT NOT NULL, `colorCode` TEXT NOT NULL, " +
+                            "`updatedAt` INTEGER NOT NULL, " +
+                            "FOREIGN KEY(`$owner`) REFERENCES `$parent`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                            "FOREIGN KEY(`fieldDefinitionId`) REFERENCES `field_definitions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_fieldDefinitionId` ON `$table` (`fieldDefinitionId`)")
+                    db.execSQL(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS `index_${table}_${owner}_fieldDefinitionId_slot_wordKey` " +
+                            "ON `$table` (`$owner`, `fieldDefinitionId`, `slot`, `wordKey`)"
+                    )
+                }
+            }
+        }
+
         @JvmField
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -2486,7 +2530,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_58_59,
             MIGRATION_59_60,
             MIGRATION_60_61,
-            MIGRATION_61_62
+            MIGRATION_61_62,
+            MIGRATION_62_63
         )
 
         fun getDatabase(context: Context): AppDatabase {

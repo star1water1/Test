@@ -82,7 +82,11 @@ class GlobalSearchViewModel(application: Application) : AndroidViewModel(applica
     private val fieldValueEpoch = AtomicInteger(0)
     private val _fieldValueInvalidation = MutableLiveData<Unit>()
     private val fieldValueObserver =
-        object : InvalidationTracker.Observer("character_field_values", "field_definitions", "field_value_entries") {
+        object : InvalidationTracker.Observer(
+            "character_field_values", "field_definitions", "field_value_entries",
+            // 캐릭터의 색 — 글자는 그대로인 채 색 검색 결과가 바뀐다(설계 color_owner_override 5-1).
+            "character_color_overrides"
+        ) {
             override fun onInvalidated(tables: Set<String>) {
                 fieldValueEpoch.incrementAndGet()
                 _fieldValueInvalidation.postValue(Unit)  // 오프메인 → postValue

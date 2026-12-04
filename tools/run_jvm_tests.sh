@@ -80,6 +80,8 @@ $MAIN/data/model/Novel.kt
 $MAIN/data/model/Universe.kt
 $MAIN/data/model/FieldDefinition.kt
 $MAIN/data/model/FieldValueEntry.kt
+$MAIN/data/model/ColorOverrideRow.kt
+$MAIN/data/model/CharacterColorOverride.kt
 $MAIN/data/model/GradeSystem.kt
 $MAIN/data/model/GradeSystemRef.kt
 $MAIN/data/model/DuelGradeRef.kt
@@ -418,6 +420,7 @@ $MAIN/util/color/ColorNames.kt
 $MAIN/util/color/ColorWordLinks.kt
 $MAIN/util/color/ColorModeSuggestion.kt
 $MAIN/util/color/ColorSlotEdits.kt
+$MAIN/util/color/ColorResolution.kt
 $MAIN/util/color/ColorPackImporter.kt
 $MAIN/util/color/ColorPackFile.kt
 $MAIN/util/color/BundledColorPacks.kt
@@ -667,6 +670,7 @@ $TEST/stats/DataHealthReorgTest.kt
 $TEST/util/FieldValueTypeMismatchTest.kt
 $TEST/util/color/ColorValueTest.kt
 $TEST/util/color/ColorWordMappingTest.kt
+$TEST/util/color/ColorResolutionTest.kt
 $TEST/util/color/ColorModeSuggestionTest.kt
 $TEST/util/color/ColorPackTest.kt
 $TEST/util/color/ColorRecommendationTest.kt

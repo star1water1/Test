@@ -86,6 +86,10 @@ object ResetPlan {
         cascade("event_field_values", via = "timeline_events"),
         // 작품 커스텀 필드값(확-3) — novels가 explicit로 지워지므로 함께 사라진다.
         cascade("novel_field_values", via = "novels"),
+        // 주인의 색(2026.12.05) — 값 표와 같은 주인에 매달린다(필드 FK도 CASCADE).
+        cascade("character_color_overrides", via = "characters"),
+        cascade("novel_color_overrides", via = "novels"),
+        cascade("event_color_overrides", via = "timeline_events"),
         // 등급 체계(U-1) — universes가 explicit로 지워지므로 함께 사라진다.
         cascade("grade_systems", via = "universes"),
         // 대결(B-104) — 축은 세계관에 매달리고, 판·처분은 축에 매달린다.
