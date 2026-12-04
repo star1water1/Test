@@ -87,9 +87,12 @@ object TimelineSameDateRank {
      * **두 번호 체계가 섞인다** — DAO는 C·B·A로 읽어 손대지 않은 A까지 맨 뒤로 간다.
      * 그래서 요청이 하나라도 든 묶음은 구성원 전부에 1부터 새 번호를 준다.
      *
-     * 묶음의 차례는 이렇게 정한다: 바꾸라고 한 사건은 파일의 차례, 나머지는 지금 차례를 쓰고,
-     * 같으면 **바꾸라고 한 사건이 앞**이다(C를 1로 옮기면 원래 1이던 A가 뒤로 밀린다). 그다음은
-     * 지금 차례, id 순이다.
+     * 묶음의 차례는 **빼서 끼워 넣기**다(코덱스 검토 2026.12.04): 일부만 적힌 묶음은 옮긴 사건을
+     * 요청한 자리에 먼저 놓고, 나머지는 지금 순서대로 빈자리를 채운다. 앞 판은 옮긴 사건의 숫자와
+     * 나머지의 지금 차례를 한 줄로 견주고 같으면 옮긴 사건을 앞에 두었다 — 앞으로 옮길 때는 맞지만,
+     * A·B·C에서 B를 3으로 옮기면 B를 뺀 뒤 한 칸 당겨졌어야 할 C(지금 3)보다 B가 앞에 서서 순서가
+     * 그대로였다. 전원이 적힌 묶음은 옛 저장값(57·70 …)도 실려 숫자를 자리로 못 쓰므로 크고 작음으로
+     * 세우되, 같은 숫자는 **방향**으로 가른다 — 앞으로 옮긴 사건, 그대로인 사건, 뒤로 옮긴 사건 순.
      *
      * @param chronological 가져오기 **전** DB의 시간순 목록(DAO 술어 그대로)
      * @return 다시 매긴 사건 id → 새 `displayOrder`. 요청이 든 묶음의 구성원만 담긴다 —
@@ -129,8 +132,16 @@ object TimelineSameDateRank {
                 val wanted = members.sortedWith(
                     compareBy<TimelineEvent>(
                         { requestById.getValue(it.id).fileValue!! },
-                        // 같은 숫자면 **바꾸라고 한 사건이 앞**(아래 갈래와 같다) — 어느 체계로도 지금과 같은 숫자는 안 바꾼 것이다.
-                        { if (sameAsNow(it, requestById.getValue(it.id).fileValue)) 1 else 0 },
+                        // 같은 숫자면 **옮긴 방향**이 가른다 — 앞으로 옮긴 사건은 그 자리에 있던 사건 앞에, 뒤로 옮긴
+                        // 사건은 뒤에 선다(B를 2→3: A1·B3·C3이면 A·C·B). 어느 체계로도 지금과 같은 숫자는 안 바꾼 것이다.
+                        {
+                            val v = requestById.getValue(it.id).fileValue!!
+                            when {
+                                sameAsNow(it, v) -> 1
+                                v < (ranks[it.id] ?: Int.MAX_VALUE) -> 0
+                                else -> 2
+                            }
+                        },
                         { ranks[it.id] ?: Int.MAX_VALUE },
                         { it.id }
                     )
@@ -145,15 +156,21 @@ object TimelineSameDateRank {
                 continue
             }
             if (members.none(::isReorder)) continue
-            val ordered = members.sortedWith(
-                compareBy<TimelineEvent>(
-                    { if (isReorder(it)) requestById.getValue(it.id).fileValue!! else ranks[it.id] ?: Int.MAX_VALUE },
-                    { if (isReorder(it)) 0 else 1 },
-                    { ranks[it.id] ?: Int.MAX_VALUE },
-                    { it.id }
-                )
-            )
-            ordered.forEachIndexed { index, event -> result[event.id] = index + 1 }
+            // 빼서 끼워 넣기 — 옮긴 사건이 요청한 자리(1..n로 가둔다)를 먼저 잡고, 겹치면 다음 빈자리(없으면
+            // 앞쪽 빈자리)로 간다. 나머지는 지금 순서대로 남은 자리를 채운다.
+            val byNow = compareBy<TimelineEvent>({ ranks[it.id] ?: Int.MAX_VALUE }, { it.id })
+            val movers = members.filter(::isReorder)
+                .sortedWith(compareBy<TimelineEvent> { requestById.getValue(it.id).fileValue!! }.then(byNow))
+            val slots = arrayOfNulls<TimelineEvent>(members.size)
+            for (event in movers) {
+                val want = requestById.getValue(event.id).fileValue!!.coerceIn(1, members.size) - 1
+                val slot = (want until slots.size).firstOrNull { slots[it] == null }
+                    ?: (want downTo 0).first { slots[it] == null }
+                slots[slot] = event
+            }
+            val rest = members.filterNot(::isReorder).sortedWith(byNow).iterator()
+            for (i in slots.indices) if (slots[i] == null) slots[i] = rest.next()
+            slots.forEachIndexed { index, event -> result[event!!.id] = index + 1 }
         }
         return result
     }
