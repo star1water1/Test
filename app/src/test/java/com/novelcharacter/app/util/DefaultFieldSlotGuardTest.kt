@@ -182,4 +182,24 @@ class DefaultFieldSlotGuardTest {
         idx.remember(t(3, "c", order = 7))
         assertEquals(7, idx.maxOrder("character"))
     }
+
+    // ── ④ 자리로 맞춰진 템플릿의 코드 대응 ─────────────────────────────────────────
+
+    @Test
+    fun `자리로 맞춰지면 파일 코드가 기기 코드를 가리킨다`() {
+        // 실측 모양: 새 설치본이 첫 실행에 death_age 템플릿을 새 코드로 심은 뒤 옛 기기 파일을 들였다.
+        val idx = DefaultFieldTemplateIndexes(listOf(t(1, "death_age", code = "LOCAL")))
+        val matched = requireNotNull(idx.resolve("PHONE", "character", "death_age"))
+        assertEquals("LOCAL", matched.code)
+        assertEquals("PHONE", DefaultFieldTemplateIndexes.codeAlias("PHONE", matched))
+    }
+
+    @Test
+    fun `코드로 맞춰졌거나 파일이 코드를 말하지 않으면 대응이 없다`() {
+        val matched = t(1, "death_age", code = "SAME")
+        assertEquals(null, DefaultFieldTemplateIndexes.codeAlias("SAME", matched))
+        assertEquals(null, DefaultFieldTemplateIndexes.codeAlias("", matched))
+        assertEquals("기기 쪽에 코드가 없으면 이을 곳이 없다", null,
+            DefaultFieldTemplateIndexes.codeAlias("PHONE", matched.copy(code = "")))
+    }
 }

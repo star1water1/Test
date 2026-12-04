@@ -1,6 +1,7 @@
 package com.novelcharacter.app.util
 
 import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.SemanticRole
@@ -181,5 +182,65 @@ class SemanticDeathAgeTest {
             SemanticDeathAge.Derivation.NONE,
             SemanticDeathAge.derivation(fields, listOf(value(99, "1500")))
         )
+    }
+
+    // ── 심기 전부터 두 연도를 가진 캐릭터의 빈칸 채우기 (노트20 실기기 2026.12.04) ──
+
+    private fun change(characterId: Long, key: String, year: Int, id: Long = 0) =
+        CharacterStateChange(id = id, characterId = characterId, year = year, fieldKey = key, newValue = "", code = null)
+
+    private fun lived(characterId: Long, birth: Int, death: Int) = listOf(
+        change(characterId, CharacterStateChange.KEY_BIRTH, birth),
+        change(characterId, CharacterStateChange.KEY_DEATH, death)
+    )
+
+    @Test
+    fun `두 연도가 있고 칸이 비었으면 세계관의 사망 기준 나이 필드에 채운다`() {
+        // 실기기의 모양: 레넬 하르모니아 1074→1175 = 101
+        val fills = SemanticDeathAge.backfill(
+            universeOf = mapOf(1L to 7L, 2L to null),
+            deathAgeFieldOf = mapOf(7L to 70L, null to 90L),
+            filled = emptySet(),
+            changes = lived(1, 1074, 1175) + lived(2, 300, 320)
+        )
+        assertEquals(
+            listOf(SemanticDeathAge.Fill(1, 70, 101), SemanticDeathAge.Fill(2, 90, 20)),
+            fills
+        )
+    }
+
+    @Test
+    fun `이미 적힌 값은 어긋나도 덮지 않는다`() {
+        val fills = SemanticDeathAge.backfill(
+            mapOf(1L to 7L), mapOf(7L to 70L), filled = setOf(1L to 70L), changes = lived(1, 1074, 1175)
+        )
+        assertTrue("어긋남은 정합성 카드가 말한다 — 채우기가 고치지 않는다", fills.isEmpty())
+    }
+
+    @Test
+    fun `재료가 모자라거나 거꾸로면 쓰지 않는다`() {
+        val changes = listOf(change(1, CharacterStateChange.KEY_DEATH, 1175)) +   // 출생 없음
+            lived(2, 0, 1175) +                                                    // 출생 미상(0)
+            lived(3, 1200, 1100)                                                   // 사망이 출생보다 앞
+        val fills = SemanticDeathAge.backfill(
+            mapOf(1L to 7L, 2L to 7L, 3L to 7L, 4L to 7L), mapOf(7L to 70L), emptySet(), changes
+        )
+        assertTrue(fills.isEmpty())
+    }
+
+    @Test
+    fun `사망 기준 나이 필드가 없는 세계관의 캐릭터는 건너뛴다`() {
+        val fills = SemanticDeathAge.backfill(
+            mapOf(1L to 8L, 2L to null), mapOf(7L to 70L), emptySet(), lived(1, 10, 50) + lived(2, 10, 50)
+        )
+        assertTrue(fills.isEmpty())
+    }
+
+    @Test
+    fun `밑줄 키 행이 둘이면 저장 경로와 같은 정본 행을 읽는다`() {
+        val changes = lived(1, 1000, 1050) + change(1, CharacterStateChange.KEY_BIRTH, 1010, id = 99)
+        val expectedBirth = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_BIRTH)!!.year
+        val fills = SemanticDeathAge.backfill(mapOf(1L to 7L), mapOf(7L to 70L), emptySet(), changes)
+        assertEquals(1050 - expectedBirth, fills.single().age)
     }
 }

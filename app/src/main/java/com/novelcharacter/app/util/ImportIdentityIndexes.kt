@@ -512,6 +512,24 @@ class DefaultFieldTemplateIndexes(rows: List<DefaultFieldTemplate>) {
         bySlot.put(row)
         allById[row.id] = row
     }
+
+    companion object {
+        /**
+         * 파일의 템플릿이 **코드가 아니라 자리로** 이 기기의 템플릿과 맞춰졌을 때, 파일 코드가
+         * 가리켜야 할 기기 코드. 코드로 맞춰졌거나 파일이 코드를 말하지 않았으면 null.
+         *
+         * **왜 있나 (에뮬레이터 2026.12.04 — 폰 엑셀을 새 설치본에 복원).** 앱은 첫 실행에 '사망 기준
+         * 나이' 기본 필드 템플릿을 **새 코드로** 심는다. 그 뒤 옛 기기의 파일을 들이면 같은 자리
+         * (`character`, `death_age`)라 그 템플릿을 *갱신*하지만 코드는 기기 쪽 것이 남는다 — 정체를
+         * 빼앗지 않는 것이 규약이다. 그런데 '필드 정의' 시트의 `기본필드코드`는 **파일의 코드**를
+         * 가리키므로 연결 여덟 개가 *"찾을 수 없다"*로 전부 강등됐다. 기기 이전이 그대로 밟는 길이다.
+         *
+         * 코드를 바꿔 쓰지 않고 **이 가져오기 동안만 대응을 기억해** 참조를 기기 코드로 잇는다 —
+         * 기기에 이미 그 코드로 이어진 필드(전역 구역에 막 심긴 것)의 연결도 그대로 산다.
+         */
+        fun codeAlias(fileCode: String, matched: DefaultFieldTemplate): String? =
+            fileCode.takeIf { it.isNotBlank() && it != matched.code && matched.code.isNotBlank() }
+    }
 }
 
 /**
