@@ -426,6 +426,7 @@ $MAIN/util/FieldValueFixRoute.kt
 $MAIN/util/GlobalScopeFieldMove.kt
 $MAIN/util/UnassignedHistoryScope.kt
 $MAIN/util/DefaultFieldPlan.kt
+$MAIN/util/CompanionPlacement.kt
 $MAIN/data/repository/FieldValueRules.kt
 $MAIN/share/WorldPackageFactionRelationships.kt
 $MAIN/share/WorldPackageContents.kt
@@ -606,6 +607,7 @@ $TEST/util/EpochMemoTest.kt
 $TEST/util/PresetTemplatesRoundtripTest.kt
 $TEST/util/PresetMergeTest.kt
 $TEST/util/DefaultFieldPlanTest.kt
+$TEST/util/CompanionPlacementTest.kt
 $TEST/util/GlobalScopeFieldMoveTest.kt
 $TEST/util/UnassignedHistoryScopeTest.kt
 $TEST/data/model/DefaultFieldRefTest.kt

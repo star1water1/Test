@@ -140,8 +140,13 @@ object DefaultFieldPlan {
         val placement: Placement,
         /** 그 자리를 이미 차지한 필드. [Placement.PLANT]면 null이다. */
         val existing: FieldDefinition?,
-        /** 새로 심을 때 쓸 순서 — 그 세계관의 같은 종류 최댓값 뒤다. */
-        val nextOrder: Int
+        /**
+         * 새로 심을 때 쓸 순서 — 같은 계열 역할의 필드가 같은 그룹에 있으면 **그 바로 뒤**,
+         * 없으면 그 세계관의 같은 종류 최댓값 뒤다([CompanionPlacement]).
+         */
+        val nextOrder: Int,
+        /** 그 자리를 내느라 한 칸씩 밀리는 필드들 — [Placement.PLANT]일 때만 있다. */
+        val reorders: List<FieldDefinition> = emptyList()
     )
 
     /**
@@ -171,17 +176,24 @@ object DefaultFieldPlan {
             val existing = target.fields.firstOrNull {
                 DefaultFieldPlanKeys.slot(it.entityType, it.key) == slot
             }
-            // 순서는 **같은 종류의 최댓값 뒤**다 — 종류별로 따로 세는 것은 한 세계관 안에서
-            // 두 종류의 순서가 서로 독립이기 때문이다(PresetMerge.resolve와 같은 규칙).
-            val nextOrder = (target.fields
-                .filter { it.entityType == template.entityType }
-                .maxOfOrNull { it.displayOrder } ?: -1) + 1
+            // 순서는 종류별로 센다 — 한 세계관 안에서 두 종류의 순서가 서로 독립이기
+            // 때문이다(PresetMerge.resolve와 같은 규칙).
+            val sameKind = target.fields.filter { it.entityType == template.entityType }
             val placement = when {
                 existing == null -> Placement.PLANT
                 DefaultFieldRef.codeFromConfig(existing.config) == template.code -> Placement.ALREADY
                 else -> Placement.LINK
             }
-            PlantItem(target.universeId, target.universeName, placement, existing, nextOrder)
+            // 짝(같은 계열 역할)이 같은 그룹에 있으면 그 바로 뒤, 없으면 맨 뒤.
+            val anchor = if (placement == Placement.PLANT) {
+                CompanionPlacement.anchor(template.config, template.groupName, sameKind)
+            } else null
+            val (nextOrder, reorders) = if (anchor != null) {
+                CompanionPlacement.makeRoomAfter(anchor, sameKind)
+            } else {
+                ((sameKind.maxOfOrNull { it.displayOrder } ?: -1) + 1) to emptyList()
+            }
+            PlantItem(target.universeId, target.universeName, placement, existing, nextOrder, reorders)
         }
         return PlantPlan(items)
     }
@@ -189,9 +201,15 @@ object DefaultFieldPlan {
     /** [resolvePlant]가 내놓는 쓰기 목록 — 이 둘이 한 트랜잭션에 들어간다. */
     data class PlantWrites(
         val inserts: List<FieldDefinition>,
-        val updates: List<FieldDefinition>
+        /** 기존 필드에 연결 표식을 다는 쓰기 — 이 수가 *"연결 M곳"*이다. */
+        val updates: List<FieldDefinition>,
+        /**
+         * 새 필드의 자리를 내느라 순서만 한 칸 밀리는 기존 필드들 — 연결이 아니므로
+         * [updates]와 섞지 않는다(섞으면 *"연결 M곳"*이 부풀어 거짓이 된다).
+         */
+        val reorders: List<FieldDefinition> = emptyList()
     ) {
-        val isEmpty: Boolean get() = inserts.isEmpty() && updates.isEmpty()
+        val isEmpty: Boolean get() = inserts.isEmpty() && updates.isEmpty() && reorders.isEmpty()
     }
 
     /**
@@ -207,7 +225,7 @@ object DefaultFieldPlan {
             val existing = item.existing ?: return@mapNotNull null
             existing.copy(config = DefaultFieldRef.write(existing.config, template.code))
         }
-        return PlantWrites(inserts, updates)
+        return PlantWrites(inserts, updates, plan.plants.flatMap { it.reorders })
     }
 
     // ──────────────────────────────────────────────────────────────────────

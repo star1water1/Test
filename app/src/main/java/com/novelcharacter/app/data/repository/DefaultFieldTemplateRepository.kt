@@ -7,6 +7,7 @@ import com.novelcharacter.app.data.model.DefaultFieldRef
 import com.novelcharacter.app.data.model.DefaultFieldTemplate
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.generateEntityCode
+import com.novelcharacter.app.util.CompanionPlacement
 import com.novelcharacter.app.util.DefaultFieldPlan
 import com.novelcharacter.app.util.SqlInChunks
 
@@ -163,6 +164,32 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
         plantNow(saved)
     }
 
+    /**
+     * 이 템플릿으로 **이미 맨 뒤에 심긴** 필드를 짝 필드 바로 뒤로 옮긴다 — 1회 바로잡기
+     * ([CompanionPlacement.relocateIfTrailing]). 짝 뒤에 심는 규칙이 서기 전에 심긴 설치본용이다.
+     *
+     * 템플릿에 연결된 필드 중 **템플릿 이름 그대로이고 그룹 끝에 그대로 있는 것만** 옮긴다 —
+     * 사용자가 이름을 바꾸었거나 자리를 옮긴 필드는 그 사람의 것이다.
+     *
+     * @return 옮긴 필드 수
+     */
+    suspend fun relocateToCompanion(template: DefaultFieldTemplate): Int = db.withTransaction {
+        var moved = 0
+        val byScope = fieldDao.getAllFieldsAllTypes().groupBy { it.universeId to it.entityType }
+        for ((_, fields) in byScope) {
+            val field = fields.firstOrNull {
+                it.key == template.key && it.entityType == template.entityType &&
+                    it.name == template.name &&
+                    DefaultFieldRef.codeFromConfig(it.config) == template.code
+            } ?: continue
+            val updates = CompanionPlacement.relocateIfTrailing(field, fields)
+            if (updates.isEmpty()) continue
+            for (row in updates) fieldDao.update(row)
+            moved++
+        }
+        moved
+    }
+
     /** '다시 심기' — 그 사이 생긴 세계관·지워진 필드를 따라잡는다. */
     suspend fun plantAll(template: DefaultFieldTemplate): PlantResult = db.withTransaction {
         plantNow(template)
@@ -194,6 +221,12 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                 template, listOf(DefaultFieldPlan.Target(universeId, universeName, fields))
             )
             val writes = DefaultFieldPlan.resolvePlant(template, plan)
+            // 자리 밀기가 먼저다 — 다음 템플릿의 계획이 밀린 뒤의 순서를 봐야 한다.
+            for (row in writes.reorders) {
+                fieldDao.update(row)
+                val at = fields.indexOfFirst { it.id == row.id }
+                if (at >= 0) fields[at] = row
+            }
             for (row in writes.inserts) {
                 // 전역키 보증(planPlant가 `fields`에 없는 key만 낸다 — 아래 add로 그 목록을
                 // 최신으로 유지하는 것이 보증의 절반이다. 여기 universeId는 비-null이지만
@@ -217,6 +250,7 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
         val writes = DefaultFieldPlan.resolvePlant(template, plan)
         // 전역키 보증(planPlant가 대상마다 그 구역의 현재 필드를 보고 기존 key를 걸러 낸다 —
         // planPlant의 Target에 전역 구역(universeId null)이 들어 있어 이 자리가 그 구역에도 쓴다)
+        for (row in writes.reorders) fieldDao.update(row)
         if (writes.inserts.isNotEmpty()) fieldDao.insertAll(writes.inserts)
         for (row in writes.updates) fieldDao.update(row)
         return PlantResult(template, writes.inserts.size, writes.updates.size)
@@ -486,6 +520,11 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                 // 아무것도 막지 않는다. 막는 것은 planPlant가 `fields`(=getGlobalFieldsAllTypes)에
                 // 없는 key만 낸다는 것뿐이고, 그래서 심은 행을 곧바로 `fields`에 되먹인다.
                 // 이 되먹임을 빠뜨리면 템플릿 둘이 같은 key일 때 중복이 조용히 들어간다)
+                for (row in writes.reorders) {
+                    fieldDao.update(row)
+                    val at = fields.indexOfFirst { it.id == row.id }
+                    if (at >= 0) fields[at] = row
+                }
                 for (row in writes.inserts) fields.add(row.copy(id = fieldDao.insert(row)))
                 for (row in writes.updates) {
                     fieldDao.update(row)
