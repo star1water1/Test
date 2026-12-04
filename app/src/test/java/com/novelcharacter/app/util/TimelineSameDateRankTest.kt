@@ -218,4 +218,16 @@ class TimelineSameDateRankTest {
         assertEquals(mapOf(3L to 1, 1L to 2, 2L to 3),
             TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 1), req(2, 100, 2), req(3, 100, 1)), RANK))
     }
+
+    /** PR #476 리뷰 — 옛 머리글 전원 파일이 저장값 57·70·80을 실을 때, C를 80→70으로 올리면 A·C·B다. */
+    @Test
+    fun `옛 저장값으로 적힌 전원 파일의 방향은 저장값 체계로 잰다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 100, order = 80)
+        val all = listOf(a, b, c)
+        assertEquals(mapOf(1L to 1, 3L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 57), req(2, 100, 70), req(3, 100, 70))))
+        // 뒤로도 — A를 57→70이면 B·A·C.
+        assertEquals(mapOf(2L to 1, 1L to 2, 3L to 3),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 70), req(2, 100, 70), req(3, 100, 80))))
+    }
 }

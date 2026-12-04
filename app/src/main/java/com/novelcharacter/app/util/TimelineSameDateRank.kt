@@ -129,6 +129,17 @@ object TimelineSameDateRank {
             // 사건을 어디에 끼울지 숫자의 뜻이 필요하므로 아래 행 단위 판정을 그대로 쓴다.
             val listed = members.all { requestById[it.id]?.fileValue != null }
             if (listed) {
+                // 방향은 **그 숫자의 체계 안에서** 잰다(PR #476 리뷰). 옛 머리글 파일은 저장값(57·70·80)을 실을 수
+                // 있어, C를 80→70으로 올린 것을 차례(3)와 견주면 "뒤로"로 읽힌다. 그대로인 구성원이 어느 체계와
+                // 맞는지로 묶음의 체계를 정하고, 가릴 근거가 없으면 종전대로 옮긴 사건을 앞에 둔다.
+                val fileOf = { e: TimelineEvent -> requestById.getValue(e.id).fileValue!! }
+                val storedVotes = members.count { fileOf(it) == it.displayOrder && fileOf(it) != ranks[it.id] }
+                val rankVotes = members.count { fileOf(it) == ranks[it.id] && fileOf(it) != it.displayOrder }
+                val current: ((TimelineEvent) -> Int)? = when {
+                    format == Format.RANK || rankVotes > storedVotes -> { e -> ranks[e.id] ?: Int.MAX_VALUE }
+                    storedVotes > rankVotes -> { e -> e.displayOrder }
+                    else -> null
+                }
                 val wanted = members.sortedWith(
                     compareBy<TimelineEvent>(
                         { requestById.getValue(it.id).fileValue!! },
@@ -138,7 +149,7 @@ object TimelineSameDateRank {
                             val v = requestById.getValue(it.id).fileValue!!
                             when {
                                 sameAsNow(it, v) -> 1
-                                v < (ranks[it.id] ?: Int.MAX_VALUE) -> 0
+                                current == null || v < current(it) -> 0
                                 else -> 2
                             }
                         },
