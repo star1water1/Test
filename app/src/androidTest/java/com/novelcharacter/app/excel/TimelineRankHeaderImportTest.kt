@@ -1,0 +1,97 @@
+package com.novelcharacter.app.excel
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.novelcharacter.app.data.database.AppDatabase
+import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.Universe
+import kotlinx.coroutines.runBlocking
+import org.apache.poi.ss.usermodel.Sheet
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * 연표 차례 칸의 머리글이 가져오기 끝까지 뜻을 싣는가 (코덱스 검토 2026.12.04).
+ *
+ * 같은 날짜의 A·B·C(저장값 0·1·2, 차례 1·2·3)를 내보낸 뒤 **B 행만 남겨** B를 2→1로 고친다.
+ * 새 머리글이면 B·A·C, 옛 머리글 '정렬순서'로 바꾸면 B의 1이 옛 저장값과 같아 종전대로 손대지 않는다.
+ */
+@RunWith(AndroidJUnit4::class)
+class TimelineRankHeaderImportTest {
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var db: AppDatabase
+
+    @Before fun setup() = runBlocking {
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db.universeDao().insert(Universe(id = 1, name = "World", code = "world"))
+        listOf("a" to 0, "b" to 1, "c" to 2).forEachIndexed { i, (name, order) ->
+            db.timelineDao().insert(TimelineEvent(
+                id = i + 1L, year = 100, description = "event $name", displayOrder = order,
+                universeId = 1, code = "ev-$name"
+            ))
+        }
+        Unit
+    }
+
+    @After fun close() = db.close()
+
+    private suspend fun order(): List<String> =
+        db.timelineDao().getAllEventsList().sortedBy { it.displayOrder }.map { it.code!! }
+
+    private fun Sheet.column(header: String): Int =
+        getRow(0).first { it.stringCellValue == header }.columnIndex
+
+    /** 내보내고 B 행만 남긴 뒤 B의 차례를 [value]로 고친다. */
+    private suspend fun exportOnlyB(workbook: XSSFWorkbook, value: Int?): Sheet {
+        ExcelExporter(context, db).populateWorkbook(workbook)
+        val sheet = workbook.getSheet("사건 연표")
+        val codeCol = sheet.column("코드")
+        val rankCol = sheet.column(ExcelHeaderAliases.TIMELINE_SAME_DATE_RANK_HEADER)
+        for (i in sheet.lastRowNum downTo 1) {
+            val row = sheet.getRow(i) ?: continue
+            val code = row.getCell(codeCol)?.stringCellValue
+            if (code == "ev-b") { if (value != null) row.getCell(rankCol).setCellValue(value.toDouble()) }
+            else sheet.removeRow(row)
+        }
+        return sheet
+    }
+
+    /** 앱이 실제로 xlsx를 읽는 길(스트리밍) — 머리글이 그 길 끝까지 살아남는지 본다. */
+    private suspend fun importAsUserFile(wb: XSSFWorkbook) {
+        val file = java.io.File.createTempFile("timeline-rank", ".xlsx", context.cacheDir)
+        try {
+            file.outputStream().use { wb.write(it) }
+            StreamingImportWorkbook(file).use { ExcelImportService(db, context).importAll(it) }
+        } finally { file.delete() }
+    }
+
+    @Test fun newHeaderPartialFileMovesBFirst() = runBlocking {
+        XSSFWorkbook().use { wb ->
+            exportOnlyB(wb, 1)
+            importAsUserFile(wb)
+        }
+        assertEquals(listOf("ev-b", "ev-a", "ev-c"), order())
+    }
+
+    @Test fun newHeaderUnchangedRoundTripKeepsStoredValues() = runBlocking {
+        XSSFWorkbook().use { wb ->
+            exportOnlyB(wb, null)
+            importAsUserFile(wb)
+        }
+        assertEquals(listOf(0, 1, 2), db.timelineDao().getAllEventsList().sortedBy { it.id }.map { it.displayOrder })
+    }
+
+    @Test fun legacyHeaderKeepsOldReading() = runBlocking {
+        XSSFWorkbook().use { wb ->
+            val sheet = exportOnlyB(wb, 1)
+            sheet.getRow(0).getCell(sheet.column(ExcelHeaderAliases.TIMELINE_SAME_DATE_RANK_HEADER)).setCellValue("정렬순서")
+            importAsUserFile(wb)
+        }
+        assertEquals(listOf(0, 1, 2), db.timelineDao().getAllEventsList().sortedBy { it.id }.map { it.displayOrder })
+    }
+}

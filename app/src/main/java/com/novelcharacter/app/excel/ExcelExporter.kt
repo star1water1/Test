@@ -1263,7 +1263,11 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             // 사용자 보고(2026.12.01): 연표 순서가 꼬인다 — 행 순서와 '정렬순서' 칸의 뜻을 말하지 않았다.
             GuideLine("", styles.guideBody, "  행 순서는 상관없습니다 — 앱은 연도 → 월 → 일 순으로 정렬해 보여 주고, 내보낼 때도 그 순서로 씁니다."),
             GuideLine("", styles.guideBody, "  새 사건은 맨 아래에 붙여도 됩니다. 월·일이 빈 사건은 같은 해의 날짜가 적힌 사건보다 앞에 놓입니다."),
-            GuideLine("", styles.guideBody, "  '정렬순서'는 같은 날짜(연·월·일)에 사건이 여럿일 때 그 안의 차례(1, 2, …)입니다. 시트 전체의 순서가 아니며 비워도 됩니다."),
+            GuideLine("", styles.guideBody, "  '같은 날짜 내 차례'는 같은 날짜(연·월·일)에 사건이 여럿일 때 그 안의 차례(1, 2, …)입니다. 시트 전체의 순서가 아니며 비워도 됩니다."),
+            // 코덱스 검토(2026.12.04): 옛 '정렬순서' 머리글은 저장값과 차례 두 뜻을 실어 값만으로 못 가린다 — 탈출구를 알린다.
+            GuideLine("", styles.guideBody, "  예전 파일의 이 칸 머리글은 '정렬순서'이며, 그 숫자는 예전 방식으로 읽습니다."),
+            GuideLine("", styles.guideBody, "  2026년 12월 1~4일에 내보낸 파일은 '정렬순서' 칸에 이미 같은 날짜 안 차례가 들어 있습니다 — 그 파일에서"),
+            GuideLine("", styles.guideBody, "  차례를 고쳤다면 머리글을 '같은 날짜 내 차례'로 바꿔 가져와야 정확히 반영됩니다."),
             // 둘 다 파란(편집 가능) 열이고 화면을 바꾸는데 안내에 없었다.
             GuideLine("", styles.guideBody, "  '역법'은 그 연도를 세는 달력 이름입니다 — 아무 이름이나 쓸 수 있고, 통계가 역법별로 나눠 셉니다"),
             GuideLine("", styles.guideBody, "  '임시배치' Y는 자리만 잡아 둔 사건이라는 표시입니다(연표에서 📌와 흐린 배경으로 보입니다)"),
@@ -2280,7 +2284,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
         // Novel cross-ref: 사건별 연결 작품 (다대다)
         val allEventNovelCrossRefs = db.timelineDao().getAllEventNovelCrossRefs()
         val eventNovelIdMap = allEventNovelCrossRefs.groupBy({ it.eventId }, { it.novelId })
-        // '정렬순서' 칸은 같은 날짜 안의 차례다 — 저장값(옛 행 번호가 섞임)을 그대로 적으면
+        // '같은 날짜 내 차례' 칸(옛 머리글 '정렬순서')은 같은 날짜 안의 차례다 — 저장값(옛 행 번호가 섞임)을 그대로 적으면
         // 이 칸으로 시트를 정렬했을 때 연표가 꼬인다(근거는 [TimelineSameDateRank] KDoc).
         val sameDateRanks = com.novelcharacter.app.util.TimelineSameDateRank.of(events)
 

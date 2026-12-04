@@ -134,4 +134,53 @@ class TimelineSameDateRankTest {
         val plan = TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(1, 100, 1), req(2, 100, 3)))
         assertEquals(mapOf(1L to 1, 2L to 2), plan)
     }
+
+    // ── 새 머리글('같은 날짜 내 차례') — 숫자는 언제나 차례다 (코덱스 검토 2026.12.04) ──
+
+    private val RANK = TimelineSameDateRank.Format.RANK
+
+    /** 코덱스 재현 — 저장값 0·1인 A·B에서 B 행만 남겨 2→1로 고치면 B·A여야 한다. */
+    @Test
+    fun `새 형식의 부분 파일 - 저장값과 겹치는 차례도 옮긴 것이다`() {
+        val a = event(1, 100, order = 0); val b = event(2, 100, order = 1)
+        assertEquals(mapOf(2L to 1, 1L to 2),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(2, 100, 1)), RANK))
+        // 옛 머리글은 종전대로 "옛 저장값 그대로"로 읽는다 — 옛 파일 보존.
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(listOf(a, b), listOf(req(2, 100, 1))))
+    }
+
+    @Test
+    fun `새 형식에서 안 고친 왕복은 아무것도 다시 매기지 않는다`() {
+        val a = event(1, 100, order = 57); val b = event(2, 100, order = 70); val c = event(3, 200, order = 1)
+        val all = listOf(a, b, c)
+        assertEquals(emptyMap<Long, Int>(),
+            TimelineSameDateRank.planGroups(all, listOf(req(1, 100, 1), req(2, 100, 2), req(3, 200, 1)), RANK))
+        assertEquals(emptyMap<Long, Int>(), TimelineSameDateRank.planGroups(all, listOf(req(2, 100, 2)), RANK))
+        assertEquals(70, TimelineSameDateRank.resolve(70, 2, 2, dateChanged = false, format = RANK))
+    }
+
+    @Test
+    fun `새 형식 - 파일에 없는 사건은 지금 차례를 지킨다`() {
+        val a = event(1, 100, order = 0); val b = event(2, 100, order = 1); val c = event(3, 100, order = 2)
+        // C만 첫째로 — 파일에 없는 A·B는 서로의 차례를 지킨 채 뒤로 밀린다.
+        assertEquals(mapOf(3L to 1, 1L to 2, 2L to 3),
+            TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(3, 100, 1)), RANK))
+    }
+
+    @Test
+    fun `새 형식 - 날짜를 옮긴 사건은 새 묶음에서 자리를 잡는다`() {
+        val a = event(1, 100, order = 1); val b = event(2, 200, order = 1); val c = event(3, 200, order = 2)
+        assertEquals(mapOf(1L to 1, 2L to 2, 3L to 3),
+            TimelineSameDateRank.planGroups(listOf(a, b, c), listOf(req(1, 200, 1)), RANK))
+    }
+
+    @Test
+    fun `차례 머리글은 정렬순서의 별칭이 아니다`() {
+        val header = com.novelcharacter.app.excel.ExcelHeaderAliases.TIMELINE_SAME_DATE_RANK_HEADER
+        val map = com.novelcharacter.app.excel.ExcelHeaderAliases.map
+        assertEquals(header, map["같은날짜내차례"])
+        assertEquals(header, map["같은 날짜 내 차례".replace(" ", "")])
+        assertEquals("정렬순서", map["정렬순서"])
+    }
 }
