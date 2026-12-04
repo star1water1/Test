@@ -103,4 +103,41 @@ class TimelineRankHeaderImportTest {
         }
         assertEquals(listOf("ev-a", "ev-c", "ev-b"), order())
     }
+
+    /** 내보내고 [values](코드 → 차례)를 적는다. [onlyEdited]면 고친 행만 남긴다. */
+    private suspend fun exportEdited(workbook: XSSFWorkbook, values: Map<String, Int>, onlyEdited: Boolean) {
+        ExcelExporter(context, db).populateWorkbook(workbook)
+        val sheet = workbook.getSheet("사건 연표")
+        val codeCol = sheet.column("코드")
+        val rankCol = sheet.column(ExcelHeaderAliases.TIMELINE_SAME_DATE_RANK_HEADER)
+        for (i in sheet.lastRowNum downTo 1) {
+            val row = sheet.getRow(i) ?: continue
+            val value = values[row.getCell(codeCol)?.stringCellValue]
+            if (value != null) row.getCell(rankCol).setCellValue(value.toDouble())
+            else if (onlyEdited) sheet.removeRow(row)
+        }
+    }
+
+    private suspend fun resetOrder() {
+        listOf(0, 1, 2).forEachIndexed { i, order ->
+            val e = db.timelineDao().getEventById(i + 1L)!!
+            db.timelineDao().update(e.copy(displayOrder = order))
+        }
+    }
+
+    /** 같은 수정은 전원 파일이든 고친 행만 든 파일이든 결과가 같다 — 동시 이동과 맞바꾸기. */
+    @Test fun newHeaderFullAndPartialFilesAgree() = runBlocking {
+        val cases = listOf(
+            mapOf("ev-a" to 3, "ev-c" to 2) to listOf("ev-b", "ev-c", "ev-a"),   // 동시 이동
+            mapOf("ev-b" to 3, "ev-c" to 2) to listOf("ev-a", "ev-c", "ev-b")    // 맞바꾸기
+        )
+        for ((edits, expected) in cases) for (onlyEdited in listOf(true, false)) {
+            resetOrder()
+            XSSFWorkbook().use { wb ->
+                exportEdited(wb, edits, onlyEdited)
+                importAsUserFile(wb)
+            }
+            assertEquals("$edits onlyEdited=$onlyEdited", expected, order())
+        }
+    }
 }
