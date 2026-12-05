@@ -40,9 +40,18 @@ import kotlin.random.Random
 import com.novelcharacter.app.ui.common.filterChip
 
 class ColorPaletteSheet : BottomSheetDialogFragment() {
-    private data class Target(val fieldId: Long, val index: Int, val label: String, val state: ColorPickerState) {
+    /**
+     * 배색의 한 칸. [word]가 있으면 말로 적힌 칸이다 — 적용하면 값은 그대로, 이 캐릭터의 색이 붙는다(결정 ②).
+     * [owned]는 그 말에 이미 붙은 주인의 색. [repeat]는 같은 (필드, 칸, 말)이 몇 번 나오는지(하나로 묶었다, 6-5).
+     */
+    private data class Target(
+        val fieldId: Long, val index: Int, val label: String, val state: ColorPickerState,
+        val slotKey: String = "", val word: String? = null, val owned: Int? = null, val repeat: Int = 1
+    ) {
         val key = fieldId.toString() + "/" + index
         val raw get() = state.current(index)
+        /** 지금 보이는 색 — 코드, 아니면 주인의 색. */
+        val current: Int? get() = ColorValue.exactRgb(raw) ?: owned
     }
 
     private val locks = linkedSetOf<String>()
@@ -83,6 +92,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         }
         val settings = args.getBundle("fields") ?: Bundle()
         val ordered = args.getLongArray("ordered") ?: longArrayOf()
+        val ownerMode = args.getBoolean("owner")
         val targets = ordered.flatMap { id ->
             val data = settings.getBundle(id.toString()) ?: return@flatMap emptyList()
             val config = ColorFieldConfig.fromConfig(data.getString("config").orEmpty())
@@ -95,17 +105,33 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                 ColorFieldConfig.Mode.LIST -> if (state.targets.size == 1) listOf(0) else state.targets.indices.toList().dropLast(1)
                 ColorFieldConfig.Mode.SLOTS -> config.slots.indices.toList()
             }
-            indices.map { index ->
+            val owned = if (ownerMode) ColorPickerSheet.decodeOwnerRows(data.getString("owner_rows")) else emptyMap()
+            val made = indices.map { index ->
                 val title = state.targets[index].slot?.let { name + " · " + it }
                     ?: if (config.mode != ColorFieldConfig.Mode.LIST) name else name + " " + (index + 1)
-                Target(id, index, title, state)
+                val raw = state.current(index).trim()
+                val word = raw.takeIf { ownerMode && it.isNotEmpty() && ColorValue.exactRgb(it) == null }
+                val slotKey = com.novelcharacter.app.util.color.OwnerColorEdits.slotKey(config.mode, state.targets[index].slot)
+                val wordKey = word?.let(com.novelcharacter.app.data.model.ColorOverrideKeys::wordKey)
+                Target(id, index, title, state, slotKey, word, wordKey?.let { owned[slotKey to it] })
+            }
+            // 같은 말이 여러 번 나오면 한 칸으로 — 짝은 (필드, 칸, 말)마다 하나라 따로 바꿀 수 없다(설계 6-5).
+            val groups = made.groupBy { target ->
+                target.word?.let { Triple(target.slotKey, com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(it), "") }
+                    ?: Triple(target.key, "", "code")
+            }
+            groups.values.map { same ->
+                val first = same.first()
+                if (same.size == 1) first
+                else first.copy(label = first.word.orEmpty() + " ×" + same.size, repeat = same.size)
             }
         }
         locks.clear()
         ranges.clear()
         lockOverrides = Bundle(savedInstanceState?.getBundle("lock_overrides") ?: args.getBundle("lock_overrides") ?: Bundle())
         for (target in targets) {
-            if (lockOverrides.getBoolean(target.key, ColorValue.exactRgb(target.raw) != null)) locks.add(target.key)
+            // 코드 칸과, 이미 이 캐릭터의 색이 붙은 말은 기본으로 잠근다(설계 6-5).
+            if (lockOverrides.getBoolean(target.key, target.current != null)) locks.add(target.key)
         }
         savedInstanceState?.getBundle("ranges")?.let { saved ->
             for (key in saved.keySet()) {
@@ -121,9 +147,12 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         for (target in targets) {
             controls.addView(MaterialSwitch(context).apply {
                 lockSwitches[target.key] = this
-                text = getString(R.string.color_palette_lock, target.label, target.raw.ifBlank { getString(R.string.color_current_empty) })
+                val shown = target.raw.ifBlank { getString(R.string.color_current_empty) } +
+                    (if (target.owned != null) " · " + getString(R.string.color_owner_tag) else "")
+                text = getString(R.string.color_palette_lock, target.label, shown)
                 isChecked = target.key in locks
-                val icon = ColorSwatchDrawable.of(context, ColorValue.parse(target.raw))?.apply { setBounds(0, 0, dp(18), dp(18)) }
+                val icon = ColorSwatchDrawable.of(context, target.owned?.let { ColorValue.Exact(target.raw, it) } ?: ColorValue.parse(target.raw))
+                    ?.apply { setBounds(0, 0, dp(18), dp(18)) }
                 setCompoundDrawablesRelative(icon, null, null, null)
                 compoundDrawablePadding = dp(8)
                 minHeight = dp(48)
@@ -150,6 +179,10 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         }
         // scroll-cap-exempt: 배색 관계 선택 칩 한 줄을 가로로 스크롤한다.
         controls.addView(HorizontalScrollView(context).apply { addView(selector) })
+        if (targets.any { it.word != null }) controls.addView(TextView(context).apply {
+            setText(R.string.color_palette_owner_note)
+            textSize = 12f
+        })
         refresh.setOnClickListener { drawAgain() }
         val byKey = targets.associateBy { it.key }
         var candidateCache: Map<String, List<ColorRandom.Candidate>> = emptyMap()
@@ -192,7 +225,7 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                     candidateCache = pools
                     cachedRanges = overrides
                     val slots = targets.map { target ->
-                        ColorPalette.Slot(target.key, target.key in locked, ColorValue.exactRgb(target.raw), pools.getValue(target.key))
+                        ColorPalette.Slot(target.key, target.key in locked, target.current, pools.getValue(target.key))
                     }
                     val relation = ColorHarmony.Relation.entries.getOrNull(mode - 1)
                     val result = withContext(Dispatchers.Default) {
@@ -333,7 +366,8 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
                 }
             }
             for (target in targets) {
-                val color = ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
+                val color = target.owned?.let { ColorValue.Exact(target.raw, it) }
+                    ?: ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
                 val icon = ColorSwatchDrawable.of(context, color)?.apply { setBounds(0, 0, dp(18), dp(18)) }
                 lockSwitches[target.key]?.setCompoundDrawablesRelative(icon, null, null, null)
             }
@@ -360,7 +394,8 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
         val context = requireContext()
         val rgb = choice.rgb
         val code = rgb?.let(ColorValue::format) ?: target.raw
-        val color = rgb?.let { ColorValue.Exact(code, it) } ?: ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
+        val color = rgb?.let { ColorValue.Exact(code, it) } ?: target.owned?.let { ColorValue.Exact(target.raw, it) }
+            ?: ColorValue.parse(target.raw, nameResolvers[target.fieldId] ?: { null })
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -406,14 +441,24 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
 
     private fun applyOption(option: ColorPalette.Option, byKey: Map<String, Target>, key: String) {
         val changed = linkedMapOf<Long, ColorPickerState>()
+        val owned = linkedMapOf<Long, ArrayList<String>>()
         for (choice in option.choices) {
             val rgb = choice.rgb?.takeIf { choice.replace } ?: continue
             val target = byKey.getValue(choice.key)
             val code = ColorValue.format(rgb)
+            val word = target.word
+            if (word != null) {
+                // 말은 그대로 두고 이 캐릭터의 색으로 붙인다(결정 ②).
+                owned.getOrPut(target.fieldId) { arrayListOf() }.add(ColorPickerSheet.encodeOwnerLine(target.slotKey, word, code))
+                continue
+            }
             target.state.select(target.index, code, ColorValue.Exact(code, rgb))
             changed[target.fieldId] = target.state
         }
         val data = Bundle().apply {
+            if (owned.isNotEmpty()) putBundle(RESULT_OWNER, Bundle().apply {
+                owned.forEach { (id, lines) -> putStringArrayList(id.toString(), lines) }
+            })
             changed.forEach { (id, state) -> putString(id.toString(), state.apply().raw) }
             putBundle(RESULT_EDITORS, Bundle().apply {
                 changed.forEach { (id, state) -> putString(id.toString(), state.snapshot()) }
@@ -433,20 +478,24 @@ class ColorPaletteSheet : BottomSheetDialogFragment() {
 
     companion object {
         const val RESULT_EDITORS = "editor_snapshots"
+        /** 필드 id → 짝 줄 목록([ColorPickerSheet.encodeOwnerLine]). 말로 적힌 칸에 적용한 색. */
+        const val RESULT_OWNER = "owner_colors"
         fun lockResultKey(key: String) = key + "_locks"
 
         fun open(
             manager: FragmentManager, key: String, title: String, fields: List<FieldDefinition>,
             lockOverrides: Bundle?, read: (FieldDefinition) -> String,
-            editorSnapshot: (FieldDefinition) -> String? = { null }
+            editorSnapshot: (FieldDefinition) -> String? = { null },
+            ownerRows: ((FieldDefinition) -> List<com.novelcharacter.app.data.model.ColorOverrideRow>)? = null
         ) {
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
             ColorPaletteSheet().apply {
                 arguments = bundleOf("title" to title, "key" to key, "ordered" to fields.map { it.id }.toLongArray(),
-                    "lock_overrides" to lockOverrides,
+                    "lock_overrides" to lockOverrides, "owner" to (ownerRows != null),
                     "fields" to Bundle().apply {
                         fields.forEach { field -> putBundle(field.id.toString(),
-                            bundleOf("name" to field.name, "raw" to read(field), "config" to field.config, "editor_snapshot" to editorSnapshot(field))) }
+                            bundleOf("name" to field.name, "raw" to read(field), "config" to field.config, "editor_snapshot" to editorSnapshot(field),
+                                "owner_rows" to ownerRows?.invoke(field)?.let(ColorPickerSheet::encodeOwnerRows))) }
                     })
             }.show(manager, key)
         }

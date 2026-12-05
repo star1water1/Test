@@ -88,6 +88,8 @@ class DynamicFieldFormBuilder(
     private val palettePickerActions = hashMapOf<Long, (Int) -> Unit>()
     private val paletteLockOverrides = Bundle()
     private var paletteUndo: Map<FieldDefinition, ColorPalette.Edit> = emptyMap()
+    /** 배색 적용의 짝 전·후 — 필드 id → (전, 후). 되돌리기는 지금 짝이 '후'와 같을 때만 '전'으로(설계 6-5). */
+    private var paletteOwnerUndo: Map<Long, Pair<List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit>, List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit>>> = emptyMap()
     private var paletteSnackbar: Snackbar? = null
 
     private fun colorInput(field: FieldDefinition): String =
@@ -146,10 +148,12 @@ class DynamicFieldFormBuilder(
     private fun refreshOwnerColors() {
         if (!ownerColorsEnabled) return
         for ((id, widget) in fieldInputMap) (widget as? ColorFieldInput)?.setOwnerRows(ownerRowsOf(id))
+        colorPaletteHeaders.values.forEach { it.bind(::colorInput) }
     }
 
     private fun clearPaletteUndo() {
         paletteUndo = emptyMap()
+        paletteOwnerUndo = emptyMap()
         paletteSnackbar?.dismiss()
         paletteSnackbar = null
     }
@@ -167,14 +171,39 @@ class DynamicFieldFormBuilder(
             input.setValue(next)
             input.restoreEditorSnapshot(result.getBundle(ColorPaletteSheet.RESULT_EDITORS)?.getString(field.id.toString()))
         }
-        if (changes.isEmpty()) return
+        // 말로 적힌 칸에 적용한 색은 값을 바꾸지 않고 이 캐릭터의 색으로 붙는다(결정 ②).
+        val ownerChanges = linkedMapOf<Long, Pair<List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit>, List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit>>>()
+        val owned = result.getBundle(ColorPaletteSheet.RESULT_OWNER)
+        if (ownerColorsEnabled && owned != null) for (field in group) {
+            val lines = owned.getStringArrayList(field.id.toString()) ?: continue
+            val before = ownerColorEdits.forField(field.id)
+            for (line in lines) {
+                val (slot, word, color) = ColorPickerSheet.decodeOwnerLine(line) ?: continue
+                if (color != null) ownerColorEdits.set(field.id, slot, word, color)
+            }
+            val after = ownerColorEdits.forField(field.id)
+            if (after != before) ownerChanges[field.id] = before to after
+            (fieldInputMap[field.id] as? ColorFieldInput)?.setOwnerRows(ownerRowsOf(field.id))
+        }
+        if (ownerChanges.isNotEmpty()) colorPaletteHeaders.values.forEach { it.bind(::colorInput) }
+        if (changes.isEmpty() && ownerChanges.isEmpty()) return
         onFieldChanged()
+        paletteOwnerUndo = ownerChanges
         paletteUndo = changes
         paletteSnackbar = Snackbar.make(containerGetter(), R.string.color_palette_applied, 10_000).apply {
             setAction(R.string.color_palette_undo) {
                 val restored = paletteUndo.mapValues { (field, change) -> change.restore(colorInput(field)) }
+                val ownerUndo = paletteOwnerUndo
+                // 짝 쪽이 어긋나도(적용 뒤 손으로 고쳤으면) 배색 되돌리기 전체가 만료된다 — 반쪽 배색을 남기지 않는다.
+                val ownerIntact = ownerUndo.all { (id, change) -> ownerColorEdits.forField(id) == change.second }
                 clearPaletteUndo()
-                if (restored.values.none { it == null }) {
+                if (restored.values.none { it == null } && ownerIntact) {
+                    for ((id, change) in ownerUndo) {
+                        ownerColorEdits.replaceField(id, change.first)
+                        (fieldInputMap[id] as? ColorFieldInput)?.setOwnerRows(ownerRowsOf(id))
+                    }
+                    if (ownerUndo.isNotEmpty()) colorPaletteHeaders.values.forEach { it.bind(::colorInput) }
+                    if (ownerUndo.isNotEmpty() && restored.isEmpty()) onFieldChanged()
                     restored.forEach { (field, value) ->
                         if (value != null) (fieldInputMap[field.id] as? ColorFieldInput)?.let { input ->
                             input.setValue(value)
@@ -188,6 +217,7 @@ class DynamicFieldFormBuilder(
                 override fun onDismissed(transientBottomBar: Snackbar, event: Int) {
                     if (paletteSnackbar === transientBottomBar) {
                         paletteUndo = emptyMap()
+                        paletteOwnerUndo = emptyMap()
                         paletteSnackbar = null
                     }
                 }
@@ -1080,14 +1110,15 @@ class DynamicFieldFormBuilder(
                 }
                 val recommend = if (manager == null) null else {
                     { ColorPaletteSheet.open(manager, key, field.groupName, group, paletteLockOverrides.getBundle(key), ::colorInput,
-                        { (fieldInputMap[it.id] as? ColorFieldInput)?.editorSnapshot() }) }
+                        { (fieldInputMap[it.id] as? ColorFieldInput)?.editorSnapshot() },
+                        ownerRows = if (ownerColorsEnabled) { f -> ownerRowsOf(f.id) } else null) }
                 }
                 val openColor: ((FieldDefinition, Int) -> Unit)? = if (manager == null) null else { chosen, index ->
                     palettePickerActions[chosen.id]?.invoke(index)
                 }
-                val header = ColorPaletteHeader(context, field.groupName, group, recommend, openColor) {
-                    (fieldInputMap[it.id] as? ColorFieldInput)?.currentState()
-                }
+                val header = ColorPaletteHeader(context, field.groupName, group, recommend, openColor,
+                    { (fieldInputMap[it.id] as? ColorFieldInput)?.currentState() },
+                    { if (ownerColorsEnabled) ownerRowsOf(it.id) else emptyList() })
                 colorPaletteHeaders[field.groupName] = header
                 container.addView(header)
             }
@@ -1414,7 +1445,8 @@ class DynamicFieldFormBuilder(
                                         else ownerColorEdits.set(field.id, slot, word, color)
                                     }
                                     input.setOwnerRows(ownerRowsOf(field.id))
-                                    if (paletteUndo.containsKey(field)) clearPaletteUndo()
+                                    colorPaletteHeaders[field.groupName]?.bind(::colorInput)
+                                    if (paletteUndo.containsKey(field) || paletteOwnerUndo.containsKey(field.id)) clearPaletteUndo()
                                     onFieldChanged()
                                 }
                                 // 공통 기본색을 바로 저장했다 — 말의 색을 다시 읽는다.

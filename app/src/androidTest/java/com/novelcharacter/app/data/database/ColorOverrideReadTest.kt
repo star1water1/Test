@@ -63,4 +63,16 @@ class ColorOverrideReadTest {
         )
         assertEquals(emptySet<Long>(), legacy)
     }
+
+    /** 3c — 값 상세가 이 말에 따로 색을 붙인 주인을 이름과 함께 보이고, 하나씩 지운다(설계 6-3). */
+    @Test fun valueDetailListsAndDeletesOwnerColors() = runBlocking {
+        val library = com.novelcharacter.app.data.repository.FieldValueLibraryRepository(db)
+        val fd = db.fieldDefinitionDao().getFieldById(30)!!
+        val items = library.ownerColorsForWord(fd, " Harbor Skylight ")
+        assertEquals(listOf("Ann"), items.map { it.ownerName })
+        assertEquals("#2E5A9C", items.single().colorCode)
+        library.deleteOwnerColor(fd, items.single())
+        assertEquals(0, db.characterColorOverrideDao().count())
+        assertEquals(emptyList<Any>(), library.ownerColorsForWord(fd, "Harbor Skylight"))
+    }
 }

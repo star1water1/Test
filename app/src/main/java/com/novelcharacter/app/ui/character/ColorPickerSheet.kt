@@ -1074,12 +1074,12 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             return Triple(parts[0], parts[1], parts[2].ifEmpty { null })
         }
 
-        private fun encodeOwnerRows(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>): String =
+        internal fun encodeOwnerRows(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>): String =
             org.json.JSONArray().apply {
                 rows.forEach { put(org.json.JSONArray().put(it.slot).put(it.wordKey).put(it.colorCode)) }
             }.toString()
 
-        private fun decodeOwnerRows(encoded: String?): Map<Pair<String, String>, Int> {
+        internal fun decodeOwnerRows(encoded: String?): Map<Pair<String, String>, Int> {
             if (encoded.isNullOrBlank()) return emptyMap()
             return runCatching {
                 val array = org.json.JSONArray(encoded)

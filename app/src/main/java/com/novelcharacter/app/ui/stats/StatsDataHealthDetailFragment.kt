@@ -93,7 +93,65 @@ class StatsDataHealthDetailFragment : Fragment() {
             // 작품 미배정
             binding.textNoNovelCount.text = getString(R.string.stats_person_suffix, stats.noNovelChars.size)
             populateSimpleList(binding.listNoNovel, stats.noNovelChars)
+
+            populateRestingColors(stats.restingColorOverrides)
         }
+    }
+
+    private var restingSection: LinearLayout? = null
+
+    /**
+     * 쉬는 캐릭터별 색(설계 6-4) — 있을 때만 맨 아래에 선다. 지우기는 한 줄씩, 지운 뒤 다시 센다.
+     * 문제 수에는 넣지 않는다 — 말을 되돌리면 다시 쓰인다.
+     */
+    private fun populateRestingColors(items: List<RestingColorOverride>) {
+        val host = binding.listNoNovel.parent as? LinearLayout ?: return
+        val section = restingSection ?: LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            host.addView(this)
+            restingSection = this
+        }
+        section.removeAllViews()
+        if (items.isEmpty()) return
+        val margin = resources.getDimensionPixelSize(R.dimen.stats_margin_xs)
+        section.addView(makeTextView(getString(R.string.stats_resting_colors_title, items.size)).apply {
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            (layoutParams as LinearLayout.LayoutParams).topMargin = margin * 4
+        })
+        section.addView(makeCaptionTextView(getString(R.string.stats_resting_colors_hint)))
+        StatsCappedList.populate(
+            container = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL; section.addView(this) },
+            items = items,
+            emptyView = { makeEmptyTextView() },
+            toggleView = { makeToggleTextView(it) },
+            moreText = { getString(R.string.stats_show_more, it) },
+            lessText = { getString(R.string.stats_show_less) },
+            makeRow = { item ->
+                LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    val label = listOfNotNull(item.ownerName, item.fieldName, item.slot.takeIf { it.isNotEmpty() },
+                        "‘" + item.word + "’ " + item.colorCode).joinToString(" · ")
+                    addView(makeTextView(label).apply {
+                        val size = (16 * resources.displayMetrics.density).toInt()
+                        val swatch = com.novelcharacter.app.ui.character.ColorSwatchDrawable.of(requireContext(),
+                            com.novelcharacter.app.util.color.ColorValue.parse(item.colorCode))?.apply { setBounds(0, 0, size, size) }
+                        setCompoundDrawablesRelative(swatch, null, null, null)
+                        compoundDrawablePadding = margin
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(com.google.android.material.button.MaterialButton(
+                        requireContext(), null, com.google.android.material.R.attr.borderlessButtonStyle
+                    ).apply {
+                        setText(R.string.color_owner_delete)
+                        setOnClickListener {
+                            isEnabled = false
+                            viewModel.deleteRestingColorOverride(item)
+                        }
+                    })
+                }
+            }
+        )
     }
 
     /**
@@ -413,6 +471,7 @@ class StatsDataHealthDetailFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        restingSection = null
         _binding?.chartDataHealthOverview?.clear()
         super.onDestroyView()
         _binding = null

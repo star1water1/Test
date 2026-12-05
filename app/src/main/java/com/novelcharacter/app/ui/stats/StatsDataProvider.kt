@@ -213,6 +213,19 @@ data class NameBankStats(
  * *"값 N개가 새 타입과 맞지 않게 됩니다"* 하나였고, 그것은 **창을 닫으면 사라지는 고지**에
  * 세계관별 개수뿐이라 고치러 갈 수가 없었다(개발 의도 2번 — 검증 → 알림 → **바로잡을 경로**).
  */
+/** 쉬는 짝 하나 — [DataHealthStats.restingColorOverrides]. */
+data class RestingColorOverride(
+    val ownerType: String,
+    val ownerId: Long,
+    val ownerName: String,
+    val fieldDefId: Long,
+    val fieldName: String,
+    val slot: String,
+    val wordKey: String,
+    val word: String,
+    val colorCode: String
+)
+
 data class TypeMismatchedValue(
     /** 값이 붙은 대상의 종류 — [FieldDefinition.ENTITY_CHARACTER] 등. */
     val ownerType: String,
@@ -308,6 +321,11 @@ data class DataHealthStats(
     val fieldCompletionByGroup: Map<String, Float>,
     val lowPrecisionEvents: Int, // 년도만 있는 사건 수
     val noNovelChars: List<String> = emptyList(), // 작품 미배정 캐릭터
+    /**
+     * 쉬는 캐릭터별 색(설계 color_owner_override 6-4) — 말이 바뀌었거나 칸 방식이 바뀌어 지금 값에 없는 짝.
+     * 틀린 것이 아니라 되살아날 수 있어 [issueCount]에 넣지 않는다. 사용자가 보고 지울 수 있게만 한다.
+     */
+    val restingColorOverrides: List<RestingColorOverride> = emptyList(),
     // ── 입력 현황: 문제가 아니다 (B-59) ──
     val inputProgress: DataInputProgress
 ) {
@@ -1957,6 +1975,7 @@ class StatsDataProvider(
             fieldCompletionByGroup = completionByGroup,
             lowPrecisionEvents = lowPrecision,
             noNovelChars = noNovel,
+            restingColorOverrides = collectRestingColorOverrides(s),
             inputProgress = DataInputProgress(
                 noImageChars = noImage,
                 noMemoChars = noMemo,
@@ -2102,6 +2121,38 @@ class StatsDataProvider(
             overrides = s.novelColorOverrides
         )
         return out
+    }
+
+    /**
+     * 지금 값에서 보이지 않는 짝(설계 6-4) — 스코프 안의 주인·필드만 본다. 필드가 색상이 아니게 됐으면
+     * 그 필드의 짝은 전부 쉰다. 짝을 지우지 않는다 — 말을 되돌리면 다시 보이므로 판단은 사용자 몫이다.
+     */
+    internal fun collectRestingColorOverrides(s: StatsSnapshot): List<RestingColorOverride> {
+        val out = ArrayList<RestingColorOverride>()
+        fun <V> collect(
+            ownerType: String, defs: List<FieldDefinition>, names: Map<Long, String>,
+            values: List<V>, ownerOf: (V) -> Long, fieldOf: (V) -> Long, rawOf: (V) -> String,
+            rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>
+        ) {
+            if (rows.isEmpty()) return
+            val defById = defs.associateBy { it.id }
+            val valueOf = values.associateBy({ ownerOf(it) to fieldOf(it) }, rawOf)
+            for (row in rows) {
+                val name = names[row.ownerId] ?: continue
+                val fd = defById[row.fieldDefinitionId] ?: continue
+                val visible = fd.fieldType == FieldType.COLOR && com.novelcharacter.app.util.color.ColorOverrideMoves.keyOf(row) in
+                    com.novelcharacter.app.util.color.ColorOverrideMoves.visibleKeys(
+                        valueOf[row.ownerId to fd.id], com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode)
+                if (!visible) out.add(RestingColorOverride(ownerType, row.ownerId, name, fd.id, fd.name, row.slot, row.wordKey, row.word, row.colorCode))
+            }
+        }
+        collect(FieldDefinition.ENTITY_CHARACTER, s.fieldDefinitions, s.characters.associate { it.id to it.name },
+            s.fieldValues, { it.characterId }, { it.fieldDefinitionId }, { it.value }, s.characterColorOverrides)
+        collect(FieldDefinition.ENTITY_EVENT, s.eventFieldDefinitions, s.events.associate { it.id to it.description },
+            s.eventFieldValues, { it.eventId }, { it.fieldDefinitionId }, { it.value }, s.eventColorOverrides)
+        collect(FieldDefinition.ENTITY_NOVEL, s.novelFieldDefinitions, s.novels.associate { it.id to it.title },
+            s.novelFieldValues, { it.novelId }, { it.fieldDefinitionId }, { it.value }, s.novelColorOverrides)
+        return out.sortedWith(compareBy({ it.ownerName }, { it.fieldName }, { it.word }))
     }
 
     // ===== 필드 인사이트 (신규) =====

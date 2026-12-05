@@ -22,7 +22,9 @@ internal class ColorPaletteHeader(
     private val fields: List<FieldDefinition>,
     recommend: (() -> Unit)? = null,
     private val openColor: ((FieldDefinition, Int) -> Unit)? = null,
-    private val stateOf: (FieldDefinition) -> ColorPickerState? = { null }
+    private val stateOf: (FieldDefinition) -> ColorPickerState? = { null },
+    /** 이 캐릭터의 짝(저장된 것 + 저장 전 편집) — 견본과 관계가 주인의 색을 먼저 본다(설계 5장). */
+    private val ownerRowsOf: (FieldDefinition) -> List<com.novelcharacter.app.data.model.ColorOverrideRow> = { emptyList() }
 ) : LinearLayout(context) {
     private data class Swatch(val field: FieldDefinition, val index: Int, val name: String, val value: ColorValue)
     private val swatches = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -81,7 +83,12 @@ internal class ColorPaletteHeader(
                 val label = if (target.slot != null) field.name + " · " + target.slot
                     else if (config.mode == ColorFieldConfig.Mode.LIST) field.name + " " + (index + 1)
                     else field.name
-                Swatch(field, index, label, ColorValue.parse(state.current(index), presentation[field.id] ?: { null }))
+                val named = presentation[field.id] ?: { null }
+                val raw = state.current(index)
+                val slot = if (config.mode == ColorFieldConfig.Mode.SLOTS) target.slot else null
+                // 주인의 색은 사용자가 고른 정확한 색이다(설계 6-2) — 관계 계산에도 든다.
+                val own = com.novelcharacter.app.util.color.ColorResolution.of(config.mode, ownerRowsOf(field), named).ownerRgb(slot, raw)
+                Swatch(field, index, label, own?.let { ColorValue.Exact(raw, it) } ?: ColorValue.parse(raw, named))
             }
         }
         swatches.removeAllViews()

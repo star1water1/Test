@@ -768,6 +768,26 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
         return provider.getMergedFieldGroups(axis.definitionsIn(filtered))
     }
 
+    /** 쉬는 짝 하나를 지우고 점검을 다시 센다(설계 6-4). */
+    fun deleteRestingColorOverride(item: RestingColorOverride) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val db = app.database
+                    when (item.ownerType) {
+                        FieldDefinition.ENTITY_EVENT -> db.eventColorOverrideDao().delete(item.ownerId, item.fieldDefId, item.slot, item.wordKey)
+                        FieldDefinition.ENTITY_NOVEL -> db.novelColorOverrideDao().delete(item.ownerId, item.fieldDefId, item.slot, item.wordKey)
+                        else -> db.characterColorOverrideDao().delete(item.ownerId, item.fieldDefId, item.slot, item.wordKey)
+                    }
+                }
+                invalidateSnapshots()
+                loadDataHealthStats()
+            } catch (e: Exception) {
+                reportError(e)
+            }
+        }
+    }
+
     // ===== 인라인 분석 설정 업데이트 =====
 
     fun updateFieldStatsConfig(fieldDef: FieldDefinition, newConfig: FieldStatsConfig) {
