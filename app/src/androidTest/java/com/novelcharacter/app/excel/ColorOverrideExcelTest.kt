@@ -262,7 +262,8 @@ class ColorOverrideExcelTest {
      * 뺀 파일의 사건)도, 코드 없는 사건도. 주인은 지워지지 않았으므로 원래 번호로 찾는다.
      */
     @Test fun aUniverseWipeReattachesPairsToTheRecreatedFields() = runBlocking {
-        addCodeLessEventPair()
+        // 남는 사건이 세계관에 배정돼 있으면 세계관 통삭제가 (배정을 지키려고) 따로 막힌다 — 배정 없는 사건으로 둔다.
+        addCodeLessEventPair(universeId = null)
         val wb = exported { book, _ -> book.removeSheetAt(book.getSheetIndex(timelineSpec(emptyList()).sheetName)) }
         val result = import(wb, ImportStrategy.OVERWRITE)
         val log = result.warnings.joinToString("\n")
@@ -274,10 +275,10 @@ class ColorOverrideExcelTest {
         assertTrue(log, result.warnings.none { "되살리지 못했습니다" in it })
     }
 
-    private suspend fun addCodeLessEventPair() {
+    private suspend fun addCodeLessEventPair(universeId: Long? = 1) {
         db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
             type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
-        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = null))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = universeId, code = null))
         db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
             wordKey = "Ash", word = "Ash", colorCode = "#444444"))
     }
