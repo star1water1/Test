@@ -776,6 +776,12 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
      */
     private var colorSnapshot: List<ColorSnap> = emptyList()
 
+    /**
+     * 가져오기 **시작 때** 코드가 없던 주인([codelessColorOwners]). 지금 다시 재면 안 된다 — 연표 가져오기가 옛 사건에
+     * 코드를 붙여 주므로, 색 짝 시트를 처리할 때는 이미 코드가 있는 것처럼 보인다(그래도 그 짝은 시트에 실리지 못했다).
+     */
+    private var colorCodelessAtStart: Set<Pair<ColorOverrideSheet.Kind, Long>> = emptySet()
+
     private data class ColorSnap(
         val kind: ColorOverrideSheet.Kind,
         val ownerId: Long,
@@ -1005,6 +1011,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         truncatedFieldCount = 0
         wipedByOverwrite.clear()
         colorSnapshot = emptyList()
+        colorCodelessAtStart = if (strategy == ImportStrategy.OVERWRITE) codelessColorOwners() else emptySet()
         createdAfterWipe.clear()
         createdNewMessages.clear()
         createdNewCounts.clear()
@@ -8709,7 +8716,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             val inFile = colorOwnerKindsInFile(workbook)
             // 주인 시트가 없는 종류의 짝은 이 파일이 담지 않은 것이다 — 지울 근거가 아니다.
             // 코드 없는 주인(옛 사건)의 짝도 그렇다 — 내보내기가 싣지 못하므로 시트에 없다고 지울 근거가 아니다.
-            val codeless = codelessColorOwners()
+            val codeless = colorCodelessAtStart
             val unwritten = existing.keys.filter { it !in written && it.kind in inFile && (it.kind to it.ownerId) !in codeless }
             if (verdict.clean) {
                 // 이번에 고른 종류만 — 고르지 않은 종류의 짝은 이 시트가 지우지 않았다
