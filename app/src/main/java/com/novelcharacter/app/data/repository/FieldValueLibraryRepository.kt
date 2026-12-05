@@ -467,7 +467,136 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         preview: com.novelcharacter.app.util.color.ColorSlotEdits.Preview
     ): Boolean {
         val rewrites = planColorSlotRewrites(old, updated, preview) ?: return false
-        return applyColorSlotRewrites(old, rewrites)
+        // 짝은 값을 다시 쓰기 **전에** 계획한다 — 보이던 키가 바꾸기 전 값에서 나와야 한다(4-1).
+        val swap = planColorOverrideSlotSwap(old, preview.edits)
+        if (!applyColorSlotRewrites(old, rewrites)) return false
+        return swap == null || applyColorOverrideSwap(swap)
+    }
+
+    /**
+     * 칸 이름 바꿈에 주인의 색이 따라가는 계획(설계 4-1·4-2·4-3) — 바꾸기 **전에**, 같은 트랜잭션 안에서 부를 것.
+     * 옮길 짝이 없으면 null. 결과는 [applyColorOverrideSwap]로 쓰고, 백업에는 [ColorOverrideSwap.reversed]를 담는다.
+     *
+     * - 칸이 바뀐 이름인 짝(쉬는 짝 포함)을 같은 말의 새 칸으로. 지운 칸의 짝은 그대로 쉰다.
+     * - 겹치면 보이는 짝, 둘 다 보이면 옮겨 오는 짝이 이긴다. 진 짝은 swap의 remove에 담겨 되돌리기로 돌아온다.
+     * - 다시 쓰기가 손대지 않는 이력(가리지 못한 미분류 캐릭터)에 옛 칸이 남는 캐릭터는 옮기지 않고 복사한다.
+     */
+    internal suspend fun planColorOverrideSlotSwap(
+        field: FieldDefinition, edits: com.novelcharacter.app.util.color.ColorSlotEdits
+    ): com.novelcharacter.app.data.model.ColorOverrideSwap? {
+        if (field.fieldType != com.novelcharacter.app.data.model.FieldType.COLOR || edits.renamed.isEmpty()) return null
+        val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+        if (mode != com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS) return null
+        val oldSlots = edits.renamed.keys.mapTo(HashSet()) { com.novelcharacter.app.data.model.ColorOverrideKeys.slot(it) }
+        val renamed = edits.renamed.entries.associate {
+            com.novelcharacter.app.data.model.ColorOverrideKeys.slot(it.key) to it.value
+        }
+        val charPairs = db.characterColorOverrideDao().getByField(field.id).filter { it.slot in oldSlots }
+        val eventPairs = db.eventColorOverrideDao().getByField(field.id).filter { it.slot in oldSlots }
+        val novelPairs = db.novelColorOverrideDao().getByField(field.id).filter { it.slot in oldSlots }
+        if (charPairs.isEmpty() && eventPairs.isEmpty() && novelPairs.isEmpty()) return null
+
+        val remainsFor: Set<Long> = if (charPairs.isEmpty()) emptySet() else
+            scanStateChanges(field).untouched
+                .filter { change ->
+                    com.novelcharacter.app.util.color.ColorValue.parseList(change.newValue, mode)
+                        .any { com.novelcharacter.app.data.model.ColorOverrideKeys.slot(it.slot) in oldSlots }
+                }
+                .mapTo(HashSet()) { it.characterId }
+        val now = System.currentTimeMillis()
+
+        suspend fun <R : com.novelcharacter.app.data.model.ColorOverrideRow> planOwners(
+            pairs: List<R>, all: suspend (Long) -> List<R>, value: suspend (Long) -> String?,
+            remains: (Long) -> Boolean, copy: (R, ColorOverrideMoves.Key) -> R
+        ): Pair<List<R>, List<R>> {
+            val remove = ArrayList<R>()
+            val put = ArrayList<R>()
+            for (ownerId in pairs.map { it.ownerId }.distinct()) {
+                val plan = ColorOverrideMoves.plan(
+                    all(ownerId).filter { it.fieldDefinitionId == field.id },
+                    ColorOverrideMoves.Move.slot(renamed, ColorOverrideMoves.visibleKeys(value(ownerId), mode), remains(ownerId)),
+                    copy
+                )
+                remove.addAll(plan.deletes)
+                put.addAll(plan.inserts)
+            }
+            return remove to put
+        }
+
+        val (cRemove, cPut) = planOwners(
+            charPairs, { db.characterColorOverrideDao().getByOwner(it) }, { charValueDao.getValue(it, field.id)?.value },
+            { it in remainsFor }
+        ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, updatedAt = now) }
+        val (eRemove, ePut) = planOwners(
+            eventPairs, { db.eventColorOverrideDao().getByOwner(it) }, { eventValueDao.getValue(it, field.id)?.value },
+            { false }
+        ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, updatedAt = now) }
+        val (nRemove, nPut) = planOwners(
+            novelPairs, { db.novelColorOverrideDao().getByOwner(it) }, { novelValueDao.getValue(it, field.id)?.value },
+            { false }
+        ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, updatedAt = now) }
+
+        return com.novelcharacter.app.data.model.ColorOverrideSwap(
+            remove = com.novelcharacter.app.data.model.ColorOverrideRows(cRemove, eRemove, nRemove),
+            put = com.novelcharacter.app.data.model.ColorOverrideRows(cPut, ePut, nPut)
+        ).takeIf { !it.isEmpty }
+    }
+
+    /** [swap]을 지금 쓸 수 있는가 — remove의 행이 그 색 그대로 있고, put에만 있는 키가 비어 있다. */
+    internal suspend fun canApplyColorOverrideSwap(swap: com.novelcharacter.app.data.model.ColorOverrideSwap): Boolean {
+        val remove = swap.remove
+        val put = swap.put
+        val c = db.characterColorOverrideDao()
+        val e = db.eventColorOverrideDao()
+        val n = db.novelColorOverrideDao()
+        @Suppress("SENSELESS_COMPARISON")
+        fun bad(r: com.novelcharacter.app.data.model.ColorOverrideRow?) =
+            r == null || r.slot == null || r.wordKey == null || r.colorCode == null
+        for (r in remove?.characters.orEmpty()) {
+            if (bad(r) || c.get(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)?.colorCode != r.colorCode) return false
+        }
+        for (r in remove?.events.orEmpty()) {
+            if (bad(r) || e.get(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)?.colorCode != r.colorCode) return false
+        }
+        for (r in remove?.novels.orEmpty()) {
+            if (bad(r) || n.get(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)?.colorCode != r.colorCode) return false
+        }
+        val removedChars = remove?.characters.orEmpty().mapTo(HashSet()) { listOf(it.characterId, it.fieldDefinitionId, it.slot, it.wordKey) }
+        val removedEvents = remove?.events.orEmpty().mapTo(HashSet()) { listOf(it.eventId, it.fieldDefinitionId, it.slot, it.wordKey) }
+        val removedNovels = remove?.novels.orEmpty().mapTo(HashSet()) { listOf(it.novelId, it.fieldDefinitionId, it.slot, it.wordKey) }
+        for (r in put?.characters.orEmpty()) {
+            if (bad(r)) return false
+            if (listOf(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey) !in removedChars &&
+                c.get(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey) != null) return false
+        }
+        for (r in put?.events.orEmpty()) {
+            if (bad(r)) return false
+            if (listOf(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey) !in removedEvents &&
+                e.get(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey) != null) return false
+        }
+        for (r in put?.novels.orEmpty()) {
+            if (bad(r)) return false
+            if (listOf(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey) !in removedNovels &&
+                n.get(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey) != null) return false
+        }
+        return true
+    }
+
+    /** [swap]을 쓴다 — 낡았으면 아무것도 쓰지 않고 false. 트랜잭션 안에서 부를 것. */
+    internal suspend fun applyColorOverrideSwap(swap: com.novelcharacter.app.data.model.ColorOverrideSwap): Boolean {
+        if (!canApplyColorOverrideSwap(swap)) return false
+        val c = db.characterColorOverrideDao()
+        val e = db.eventColorOverrideDao()
+        val n = db.novelColorOverrideDao()
+        for (rows in listOfNotNull(swap.remove, swap.put)) {
+            for (r in rows.characters.orEmpty()) c.delete(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)
+            for (r in rows.events.orEmpty()) e.delete(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)
+            for (r in rows.novels.orEmpty()) n.delete(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)
+        }
+        swap.put?.characters?.takeIf { it.isNotEmpty() }?.let { rows -> c.upsertAll(rows.map { it.copy(id = 0) }) }
+        swap.put?.events?.takeIf { it.isNotEmpty() }?.let { rows -> e.upsertAll(rows.map { it.copy(id = 0) }) }
+        swap.put?.novels?.takeIf { it.isNotEmpty() }?.let { rows -> n.upsertAll(rows.map { it.copy(id = 0) }) }
+        return true
     }
 
     internal suspend fun planColorSlotRewrites(
@@ -1152,10 +1281,9 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 }
                 .mapTo(HashSet()) { it.characterId }
 
-        fun move(visible: Set<ColorOverrideMoves.Key>, remains: Boolean) = ColorOverrideMoves.Move(
-            matchWords = words, newWord = replacement, visibleBefore = visible,
-            oldWordRemains = remains, bothVisibleMoverWins = false
-        )
+        fun move(visible: Set<ColorOverrideMoves.Key>, remains: Boolean) =
+            ColorOverrideMoves.Move.word(words, replacement, visible, remains)
+        val newWord = replacement.trim()
 
         var collapsed = 0
         var snapshotted = 0
@@ -1168,7 +1296,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 val plan = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, ownerId in remainsFor)
-                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
                 if (plan.isEmpty) continue
                 if (plan.losers.isNotEmpty()) {
                     db.characterDao().getCharacterById(ownerId)?.let { character ->
@@ -1194,7 +1322,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 val plan = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, false)
-                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
                 if (plan.isEmpty) continue
                 collapsed += plan.losers.size
                 for (r in plan.deletes) dao.delete(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)
@@ -1210,7 +1338,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 val plan = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, false)
-                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
                 if (plan.isEmpty) continue
                 collapsed += plan.losers.size
                 for (r in plan.deletes) dao.delete(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)

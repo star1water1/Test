@@ -25,8 +25,10 @@ class ColorOverrideMovesTest {
         moverWins: Boolean = false
     ) = ColorOverrideMoves.plan(
         rows,
-        ColorOverrideMoves.Move(match, newWord, visible, remains, moverWins)
-    ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word) }
+        ColorOverrideMoves.Move.word(match, newWord, visible, remains).let {
+            if (!moverWins) it else ColorOverrideMoves.Move(it.retarget, it.visibleBefore, it.oldWordRemains, true)
+        }
+    ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord) }
 
     /** 계획을 적용한 뒤 남는 (칸, 말) → 색 */
     private fun after(rows: List<CharacterColorOverride>, p: ColorOverrideMoves.Plan<CharacterColorOverride>): Map<Key, String> {
@@ -119,5 +121,39 @@ class ColorOverrideMovesTest {
     @Test fun nothingToMoveIsEmpty() {
         val rows = listOf(pair("silver", "#C0C0C0"))
         assertTrue(plan(rows, setOf("gold"), "blond", emptySet()).isEmpty)
+    }
+
+    // ── 칸 바꿈(4-1) ──
+
+    private fun slotPlan(rows: List<CharacterColorOverride>, renamed: Map<String, String>, visible: Set<Key>, remains: Boolean = false) =
+        ColorOverrideMoves.plan(rows, ColorOverrideMoves.Move.slot(renamed, visible, remains)) { r, k ->
+            r.copy(id = 0, slot = k.slot, wordKey = k.wordKey)
+        }
+
+    @Test fun slotRenameMovesPairsAndVisibleMoverBeatsRestingPair() {
+        // 머리/금발=빨강(쓰임), 머리색/금발=파랑(쉼). 머리→머리색: 빨강이 남고 파랑은 진 짝.
+        val resting = pair("gold", "#0000FF", slot = "haircolor")
+        val rows = listOf(pair("gold", "#FF0000", slot = "hair"), resting, pair("gold", "#00FF00", slot = "eye"))
+        val p = slotPlan(rows, mapOf("hair" to "haircolor"), setOf(Key("hair", "gold"), Key("eye", "gold")))
+        assertEquals(
+            mapOf(Key("haircolor", "gold") to "#FF0000", Key("eye", "gold") to "#00FF00"),
+            after(rows, p)
+        )
+        assertEquals(listOf(resting), p.losers)
+    }
+
+    @Test fun slotRenameBothVisibleMoverWins() {
+        val rows = listOf(pair("gold", "#FF0000", slot = "hair"), pair("gold", "#0000FF", slot = "head"))
+        val p = slotPlan(rows, mapOf("hair" to "head"), setOf(Key("hair", "gold"), Key("head", "gold")))
+        assertEquals(mapOf(Key("head", "gold") to "#FF0000"), after(rows, p))
+    }
+
+    @Test fun slotRenameCopiesWhenTheOldSlotRemains() {
+        val rows = listOf(pair("gold", "#FF0000", slot = "hair"))
+        val p = slotPlan(rows, mapOf("hair" to "head"), setOf(Key("hair", "gold")), remains = true)
+        assertEquals(
+            mapOf(Key("hair", "gold") to "#FF0000", Key("head", "gold") to "#FF0000"),
+            after(rows, p)
+        )
     }
 }
