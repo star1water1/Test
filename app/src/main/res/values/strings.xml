@@ -1758,6 +1758,7 @@
     <string name="color_apply_slot">%1$s에 적용</string>
     <string name="color_discard_drafts">고른 색 %1$d개를 적용하지 않고 닫으시겠습니까?</string>
     <string name="color_approximate">대략</string>
+    <string name="color_owner_tag">이 캐릭터</string>
     <string name="export_color_fill_skipped">색칠을 생략한 셀 %1$d개는 값만 내보냈습니다</string>
     <string name="color_settings_title">색상 설정</string>
     <string name="color_type_label">색상</string>

@@ -151,6 +151,12 @@ class CharacterFieldAiSuggester(
         /** 변형 표기(값·별칭) → canonical 접기 표. 숨김 엔트리도 포함(저장 검증과 동일 집합) */
         val canonicalByVariant: Map<String, String> = emptyMap(),
         /**
+         * 색상 필드에서 사용자가 색을 짝지은 말(공통 기본색, #483) — 사전으로 못 읽어도 색으로 받는다.
+         * 키는 [com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey]. AI에 보내는 것은 글자 그대로다
+         * (설계 color_owner_override 5장).
+         */
+        val colorWords: Set<String> = emptySet(),
+        /**
          * 다시 요청할 때 사용자가 덧붙인 지시("더 어둡게", "북부 출신 느낌으로").
          * 첫 요청에는 없고, 검토 화면의 '보완' 경로에서만 채워진다.
          */
@@ -893,7 +899,16 @@ class CharacterFieldAiSuggester(
                 usageDescriptions = glosses.entries,
                 usageDescriptionsOmitted = glosses.omitted,
                 usageDescriptionsTruncated = glosses.truncated,
-                canonicalByVariant = canonical
+                canonicalByVariant = canonical,
+                colorWords = if (spec.type != FieldType.COLOR) emptySet() else buildSet {
+                    for (e in entries) {
+                        if (com.novelcharacter.app.util.color.ColorNames.wordColor(e) == null) continue
+                        for (word in listOf(e.value, e.displayLabel) + e.aliases()) {
+                            val k = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(word)
+                            if (k.isNotEmpty()) add(k)
+                        }
+                    }
+                }
             )
         }
 
@@ -1452,7 +1467,11 @@ class CharacterFieldAiSuggester(
                 spec.type == FieldType.COLOR -> {
                     val tokens = ColorValue.parseList(folded, spec.colorMode)
                     val parsed = tokens.map { ColorValue.parse(it.raw) }
-                    if (tokens.isEmpty() || parsed.any { it is ColorValue.Unreadable }) null
+                    val readable = tokens.zip(parsed).all { (token, color) ->
+                        color !is ColorValue.Unreadable ||
+                            com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(token.raw) in spec.colorWords
+                    }
+                    if (tokens.isEmpty() || !readable) null
                     else ColorValue.joinList(tokens.zip(parsed) { token, color ->
                         if (color is ColorValue.Exact) token.copy(raw = ColorValue.format(color.rgb)) else token
                     }, spec.colorMode)

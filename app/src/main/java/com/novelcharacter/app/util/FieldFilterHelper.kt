@@ -41,6 +41,8 @@ object FieldFilterHelper {
         fieldDefinitionDao: FieldDefinitionDao,
         entryDao: FieldValueEntryDao,
         filters: List<FieldFilter>,
+        /** 캐릭터의 색 짝 — 있으면 색 조건이 짝이 있는 캐릭터의 그 색으로 잰다(설계 color_owner_override 5장). */
+        overrideDao: com.novelcharacter.app.data.dao.CharacterColorOverrideDao? = null,
         colorDictionary: suspend () -> ColorDictionary? = { null }
     ): Set<Long> {
         var resultIds: Set<Long>? = null
@@ -50,7 +52,7 @@ object FieldFilterHelper {
             val fieldIds = resolveFieldIds(fieldDefinitionDao, filter)
             var evaluated = false
             for (fieldId in fieldIds) {
-                if (matchOneField(dao, fieldDefinitionDao, entryDao, filter, fieldId, idsForFilter, colorDictionary)) {
+                if (matchOneField(dao, fieldDefinitionDao, entryDao, filter, fieldId, idsForFilter, overrideDao, colorDictionary)) {
                     evaluated = true
                 }
             }
@@ -105,6 +107,7 @@ object FieldFilterHelper {
         filter: FieldFilter,
         fieldId: Long,
         into: MutableSet<Long>,
+        overrideDao: com.novelcharacter.app.data.dao.CharacterColorOverrideDao?,
         colorDictionary: suspend () -> ColorDictionary?
     ): Boolean {
         if (filter.matchMode == "contains") {
@@ -123,11 +126,20 @@ object FieldFilterHelper {
             val matcher = ColorAnalytics.filter(filter.matchMode, filter.values) ?: return true
             val dictionary = colorDictionary()
             val labels = ColorNames.owned(entries)
+            val named: (String) -> Int? = { name -> labels[ColorNames.key(name)] ?: dictionary?.named(name)?.entry?.rgb }
+            val owned = overrideDao?.getByField(fieldId).orEmpty().groupBy { it.characterId }
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
             val results = HashMap<String, Boolean>()
             for (row in dao.getValuesByFieldDef(fieldId)) {
+                val mine = owned[row.characterId]
+                if (mine != null) {
+                    val resolution = com.novelcharacter.app.util.color.ColorResolution.of(mode, mine, named)
+                    if (ColorValue.parseList(row.value, mode).any { matcher(resolution.resolve(it)) }) into.add(row.characterId)
+                    continue
+                }
                 val match = FieldValueTokenizer.tokenize(fd, row.value).any { raw ->
                     results.getOrPut(raw) {
-                        matcher(ColorValue.parse(raw) { name -> labels[ColorNames.key(name)] ?: dictionary?.named(name)?.entry?.rgb })
+                        matcher(ColorValue.parse(raw, named))
                     }
                 }
                 if (match) into.add(row.characterId)

@@ -104,6 +104,12 @@ class DynamicFieldRenderer(
      */
     var valueResolvers: Map<Long, com.novelcharacter.app.util.FieldValueResolver> = emptyMap()
 
+    /**
+     * 이 주인의 색 짝 (fieldDefinitionId → 짝) — 호스트가 관측 쿼리로 읽어 주입한다
+     * (설계 color_owner_override 5장·5-1). 견본은 주인의 색 → 말의 색 → 사전 순으로 읽는다.
+     */
+    var colorOverrides: Map<Long, List<com.novelcharacter.app.data.model.ColorOverrideRow>> = emptyMap()
+
     private fun displayToken(field: FieldDefinition, token: String): String =
         valueResolvers[field.id]?.display(token) ?: token
 
@@ -132,11 +138,14 @@ class DynamicFieldRenderer(
         val config = ColorFieldConfig.fromConfig(field.config)
         val mode = config.mode
         val namedSlots = mode == ColorFieldConfig.Mode.SLOTS
-        val tokens = if (namedSlots) {
+        // 짝을 찾는 칸은 표시용 칸 이름('이름 없는 색')이 아니라 저장된 칸이다.
+        val slotTargets = if (namedSlots) {
             com.novelcharacter.app.util.color.ColorPickerState(raw, config).targets
                 .filter { it.slot != null || it.originalIndex != null }
-                .map { ColorValue.Token(it.slot ?: context.getString(R.string.color_detail_unassigned), it.original) }
-        } else ColorValue.parseList(raw, mode)
+        } else null
+        val tokens = slotTargets?.map { ColorValue.Token(it.slot ?: context.getString(R.string.color_detail_unassigned), it.original) }
+            ?: ColorValue.parseList(raw, mode)
+        val lookupSlots = slotTargets?.map { it.slot } ?: tokens.map { it.slot }
         val label = TextView(context).apply {
             text = if (tokens.isEmpty()) field.name + ": -" else field.name
             textSize = 14f
@@ -180,14 +189,17 @@ class DynamicFieldRenderer(
             entries: List<com.novelcharacter.app.data.model.FieldValueEntry>
         ) {
             val resolveName = ColorNames.resolver(entries, dictionary)
+            val resolution = com.novelcharacter.app.util.color.ColorResolution.of(mode, colorOverrides[field.id].orEmpty(), resolveName)
             val labels = buildMap {
                 for (entry in entries) {
                     val rgb = ColorValue.exactRgb(entry.value) ?: continue
                     if (entry.displayLabel.isNotBlank()) putIfAbsent(rgb, entry.displayLabel)
                 }
             }
-            for ((row, token) in rows) {
-                val value = ColorValue.parse(token.raw, resolveName)
+            for ((index, pair) in rows.withIndex()) {
+                val (row, token) = pair
+                val resolved = resolution.resolveWithSource(lookupSlots[index], token.raw)
+                val value = resolved.value
                 val drawable = ColorSwatchDrawable.selectionIcon(context, value).takeIf { token.raw.isNotBlank() }?.apply {
                     val size = (16 * density).toInt()
                     setBounds(0, 0, size, size)
@@ -210,7 +222,10 @@ class DynamicFieldRenderer(
                     }
                     is ColorValue.Approximate -> {
                         row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, dictionary) }
-                        token.raw + " · " + context.getString(R.string.color_approximate)
+                        // 주인의 색은 사용자가 고른 색이라 '대략'이 아니다(설계 6-2).
+                        val tag = if (resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER)
+                            context.getString(R.string.color_owner_tag) else context.getString(R.string.color_approximate)
+                        token.raw + " · " + tag
                     }
                     is ColorValue.Unreadable -> {
                         if (token.raw.isNotBlank()) row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, null) }

@@ -39,7 +39,7 @@ object FieldValueTypeWarning {
      * 빈 값은 언제나 `null`이다 — 비움은 잘못이 아니다([FieldValueTypeMismatch] 규약).
      */
     fun messageOf(field: FieldDefinition, value: String, namedColor: (String) -> Int? = { null }): String? =
-        when (FieldValueTypeMismatch.reasonFor(field, value, namedColor)) {
+        when (FieldValueTypeMismatch.reasonFor(field, value, namedColor = namedColor)) {
             FieldValueTypeMismatch.Reason.NOT_A_NUMBER ->
                 "숫자 필드 '${field.name}'에 숫자가 아닌 값 '$value'이(가) 저장됨 — 통계에서 제외될 수 있습니다"
 

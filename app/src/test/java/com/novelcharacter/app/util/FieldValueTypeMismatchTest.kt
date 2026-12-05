@@ -134,4 +134,11 @@ class FieldValueTypeMismatchTest {
     fun `계산 필드의 저장값은 잡지 않는다 — 수식이 덮어 쓰므로 값의 잘못이 아니다`() {
         assertNull(FieldValueTypeMismatch.reasonFor(field(FieldType.CALCULATED), "옛 계산 결과"))
     }
+
+    @Test
+    fun colorWordWithTheOwnersOwnColorIsReadable() {
+        val color = FieldDefinition(id = 1L, universeId = 1L, key = "c", name = "c", type = FieldType.COLOR.name)
+        assertEquals(FieldValueTypeMismatch.Reason.NOT_A_COLOR, FieldValueTypeMismatch.reasonFor(color, "Harbor Skylight"))
+        assertEquals(null, FieldValueTypeMismatch.reasonFor(color, "Harbor Skylight", { _, raw -> if (raw == "Harbor Skylight") 0x2E5A9C else null }))
+    }
 }

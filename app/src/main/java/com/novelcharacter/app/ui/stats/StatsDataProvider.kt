@@ -1090,6 +1090,9 @@ class StatsDataProvider(
             novelFieldDefinitions = db.fieldDefinitionDao().getAllFieldsList(FieldDefinition.ENTITY_NOVEL),
             novelFieldValues = db.novelFieldValueDao().getAllValuesList(),
             valueEntries = db.fieldValueEntryDao().getAllList(),
+            characterColorOverrides = db.characterColorOverrideDao().getAll(),
+            eventColorOverrides = db.eventColorOverrideDao().getAll(),
+            novelColorOverrides = db.novelColorOverrideDao().getAll(),
             // 축만 든다 — 판은 싣지 않는다(위 duelAxes 주석: 스냅샷에 계산을 붙이지 않는다).
             duelAxes = db.duelAxisDao().getAllList(),
             completionWeights = weights
@@ -1998,8 +2001,11 @@ class StatsDataProvider(
             ownerNames: Map<Long, String>,
             // 이 축의 def별 고유 원문 — 있는 축(캐릭터: 접힌 값 표 메모)은 그것을 그대로 쓰고,
             // 없는 축(사건·작품)은 null을 받아 행에서 모은다.
-            foldedRaws: Map<Long, Collection<String>>? = null
+            foldedRaws: Map<Long, Collection<String>>? = null,
+            // 주인의 색 짝 — 사전으로 못 읽는 말도 그 주인이 색을 붙였으면 읽을 수 있다(설계 color_owner_override 5장).
+            overrides: List<com.novelcharacter.app.data.model.ColorOverrideRow> = emptyList()
         ) {
+            val ownedByOwnerField by lazy { com.novelcharacter.app.util.color.ColorResolution.group(overrides) }
             if (defs.isEmpty() || values.isEmpty()) return
             val defById = defs.associateBy { it.id }
             // ① 판정 — (정의, 원문)의 순수 함수라 **고유 원문 위에서** 먼저 낸다(S6 5차).
@@ -2040,6 +2046,20 @@ class StatsDataProvider(
                 val raw = valueOf(row)
                 val reason = byRaw[raw] ?: return@forEach
                 val ownerId = ownerIdOf(row)
+                if (reason == FieldValueTypeMismatch.Reason.NOT_A_COLOR && overrides.isNotEmpty()) {
+                    val mine = ownedByOwnerField[ownerId to fieldDefIdOf(row)]
+                    if (mine != null) {
+                        val def = defById.getValue(fieldDefIdOf(row))
+                        val resolution = com.novelcharacter.app.util.color.ColorResolution.of(
+                            com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(def.config).mode, mine
+                        ) { null }
+                        val names = com.novelcharacter.app.util.color.ColorNames.owned(labels[def.id].orEmpty())
+                        val again = FieldValueTypeMismatch.reasonFor(def, raw, resolution::ownerRgb) { name ->
+                            names[com.novelcharacter.app.util.color.ColorNames.key(name)] ?: dictionary?.named(name)?.entry?.rgb
+                        }
+                        if (again == null) return@forEach
+                    }
+                }
                 found.add(
                     TypeMismatchedValue(
                         ownerType = ownerType,
@@ -2065,18 +2085,21 @@ class StatsDataProvider(
             s.characters.associate { it.id to it.name },
             // 저장 비블랭크 (def, 원문) 쌍은 전부 augmented에 실리므로 접힌 표의 키가 곧
             // 이 축의 판정 대상이다(계산값 쌍이 더 실리지만 CALCULATED는 판정이 늘 null이다).
-            foldedRaws = valueCountsOf(s).mapValues { it.value.keys }
+            foldedRaws = valueCountsOf(s).mapValues { it.value.keys },
+            overrides = s.characterColorOverrides
         )
         collect(
             s.eventFieldDefinitions, s.eventFieldValues, FieldDefinition.ENTITY_EVENT,
             { it.eventId }, { it.fieldDefinitionId }, { it.value },
             // 사건에는 제목 칸이 없다 — 목록에서 사건을 알아보는 이름은 설명이다.
-            s.events.associate { it.id to it.description }
+            s.events.associate { it.id to it.description },
+            overrides = s.eventColorOverrides
         )
         collect(
             s.novelFieldDefinitions, s.novelFieldValues, FieldDefinition.ENTITY_NOVEL,
             { it.novelId }, { it.fieldDefinitionId }, { it.value },
-            s.novels.associate { it.id to it.title }
+            s.novels.associate { it.id to it.title },
+            overrides = s.novelColorOverrides
         )
         return out
     }
@@ -2084,7 +2107,13 @@ class StatsDataProvider(
     // ===== 필드 인사이트 (신규) =====
     fun computeFieldInsights(s: StatsSnapshot): List<FieldInsightResult> {
         val universeMap = s.universes.associateBy { it.id }
-        val colorNames by lazy { s.valueEntries.filter { it.displayLabel.isNotBlank() }.groupBy { it.fieldDefinitionId } }
+        // 표시명이 있는 엔트리와 말에 색을 짝지은 엔트리(#483 — 표시명이 비어도 된다) 둘 다 색 이름이다.
+        val colorNames by lazy {
+            s.valueEntries.filter { it.displayLabel.isNotBlank() || !it.colorCode.isNullOrBlank() }.groupBy { it.fieldDefinitionId }
+        }
+        val ownedCharacter by lazy { ownedColorValues(s.fieldValues.map { Triple(it.characterId, it.fieldDefinitionId, it.value) }, s.characterColorOverrides) }
+        val ownedEvent by lazy { ownedColorValues(s.eventFieldValues.map { Triple(it.eventId, it.fieldDefinitionId, it.value) }, s.eventColorOverrides) }
+        val ownedNovel by lazy { ownedColorValues(s.novelFieldValues.map { Triple(it.novelId, it.fieldDefinitionId, it.value) }, s.novelColorOverrides) }
 
         // 저장 값 + CALCULATED 계산값의 **접힌 값 표** (원문 → 건수 — R-16 합성 규칙은
         // [valueCountsOf]가 [augmentedCharacterValues] 위에서 그대로 물려받는다). 분포·수치·
@@ -2134,7 +2163,7 @@ class StatsDataProvider(
                 mergedFieldDefIds = fds.map { it.id },
                 filledCount = filledCharactersForGroup(s, fds),
                 colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
-                    colorDistribution(fds, countsByFieldDef, colorNames)
+                    colorDistribution(fds, countsByFieldDef, colorNames, ownedCharacter)
                 } else null)
         }
 
@@ -2186,7 +2215,7 @@ class StatsDataProvider(
                 mergedFieldDefIds = fds.map { it.id },
                 filledCount = filledEvents,
                 colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
-                    colorDistribution(fds, eventValueCountsByFieldDef, colorNames)
+                    colorDistribution(fds, eventValueCountsByFieldDef, colorNames, ownedEvent)
                 } else null)
         }
 
@@ -2231,7 +2260,7 @@ class StatsDataProvider(
                 mergedFieldDefIds = fds.map { it.id },
                 filledCount = filledNovels,
                 colorDistribution = if (primaryFd.fieldType == FieldType.COLOR) {
-                    colorDistribution(fds, novelValueCountsByFieldDef, colorNames)
+                    colorDistribution(fds, novelValueCountsByFieldDef, colorNames, ownedNovel)
                 } else null)
         }
 
@@ -2295,19 +2324,49 @@ class StatsDataProvider(
             distributionWiderThanFilled = distributionWider, colorDistribution = colorDistribution)
     }
 
+    /**
+     * 짝이 있는 주인의 값 — 필드 id → (값 글자, 그 주인의 그 필드 짝). 짝이 없는 주인은 들지 않는다
+     * (접힌 표가 그대로 센다).
+     */
+    private fun ownedColorValues(
+        values: List<Triple<Long, Long, String>>,
+        overrides: List<com.novelcharacter.app.data.model.ColorOverrideRow>
+    ): Map<Long, List<Pair<String, List<com.novelcharacter.app.data.model.ColorOverrideRow>>>> {
+        if (overrides.isEmpty()) return emptyMap()
+        val byOwnerField = com.novelcharacter.app.util.color.ColorResolution.group(overrides)
+        val out = HashMap<Long, MutableList<Pair<String, List<com.novelcharacter.app.data.model.ColorOverrideRow>>>>()
+        for ((owner, field, raw) in values) {
+            if (raw.isBlank()) continue
+            val rows = byOwnerField[owner to field] ?: continue
+            out.getOrPut(field) { ArrayList() }.add(raw to rows)
+        }
+        return out
+    }
+
     private fun colorDistribution(
         fields: List<FieldDefinition>,
         counts: Map<Long, Map<String, Int>>,
-        labels: Map<Long, List<com.novelcharacter.app.data.model.FieldValueEntry>>
+        labels: Map<Long, List<com.novelcharacter.app.data.model.FieldValueEntry>>,
+        owned: Map<Long, List<Pair<String, List<com.novelcharacter.app.data.model.ColorOverrideRow>>>> = emptyMap()
     ): com.novelcharacter.app.util.color.ColorAnalytics.Result {
+        val dictionary = colorDictionary()
         val sources = fields.map { field ->
             val known = com.novelcharacter.app.util.color.ColorNames.owned(labels[field.id].orEmpty())
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+            val mine = owned[field.id].orEmpty()
+            // 짝이 있는 주인의 값은 접힌 표에서 빼어 그 주인의 색으로 따로 센다.
+            val folded = if (mine.isEmpty()) counts[field.id].orEmpty() else HashMap(counts[field.id].orEmpty()).also { left ->
+                for ((raw, _) in mine) left.computeIfPresent(raw) { _, n -> (n - 1).takeIf { it > 0 } }
+            }
+            val named: (String) -> Int? = { label ->
+                known[com.novelcharacter.app.util.color.ColorNames.key(label)] ?: dictionary?.named(label)?.entry?.rgb
+            }
             com.novelcharacter.app.util.color.ColorAnalytics.Source(
-                com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode,
-                counts[field.id].orEmpty(), known
+                mode, folded, known,
+                owned = mine.map { (raw, rows) -> raw to com.novelcharacter.app.util.color.ColorResolution.of(mode, rows, named) }
             )
         }
-        return com.novelcharacter.app.util.color.ColorAnalytics.analyze(sources, colorDictionary())
+        return com.novelcharacter.app.util.color.ColorAnalytics.analyze(sources, dictionary)
     }
 
     /**

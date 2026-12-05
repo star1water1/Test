@@ -96,7 +96,8 @@ class GlobalSearchViewModel(application: Application) : AndroidViewModel(applica
     // field_value_entries도 관측: 별칭 추가/병합은 값 테이블을 안 건드려도 exact 매칭 결과를 바꾼다.
     private val fieldFilterMemo = EpochMemo<List<FieldFilter>, Set<Long>> { filters ->
         FieldFilterHelper.applyFieldFilters(
-            db.characterFieldValueDao(), db.fieldDefinitionDao(), db.fieldValueEntryDao(), filters
+            db.characterFieldValueDao(), db.fieldDefinitionDao(), db.fieldValueEntryDao(), filters,
+            db.characterColorOverrideDao()
         ) { withContext(Dispatchers.IO) { runCatching { app.colorPackRepository.dictionary }.getOrNull() } }
     }
 
