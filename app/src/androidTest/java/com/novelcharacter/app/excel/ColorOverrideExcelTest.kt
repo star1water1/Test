@@ -1,0 +1,128 @@
+package com.novelcharacter.app.excel
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.novelcharacter.app.data.database.AppDatabase
+import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterColorOverride
+import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.Universe
+import kotlinx.coroutines.runBlocking
+import org.apache.poi.ss.usermodel.Sheet
+import org.apache.poi.xssf.usermodel.XSSFCellStyle
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * 4단계 — '색 짝' 시트의 엑셀 왕복(설계 docs/color_owner_override_design_2026-12.md 7장).
+ */
+@RunWith(AndroidJUnit4::class)
+class ColorOverrideExcelTest {
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var db: AppDatabase
+
+    @Before fun setup() = runBlocking {
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db.universeDao().insert(Universe(id = 1, name = "World", code = "world"))
+        db.novelDao().insert(Novel(id = 10, title = "Book", universeId = 1, code = "book"))
+        db.fieldDefinitionDao().insert(
+            FieldDefinition(id = 30, universeId = 1, key = "hair", name = "hair", type = FieldType.COLOR.name)
+        )
+        for ((id, name, word) in listOf(Triple(100L, "Ann", "Harbor Skylight"), Triple(101L, "Bob", "Gold"))) {
+            db.characterDao().insert(Character(id = id, name = name, novelId = 10, code = name.lowercase()))
+            db.characterFieldValueDao().insert(CharacterFieldValue(characterId = id, fieldDefinitionId = 30, value = word))
+        }
+        db.characterColorOverrideDao().upsert(CharacterColorOverride(characterId = 100, fieldDefinitionId = 30,
+            wordKey = "Harbor Skylight", word = "Harbor Skylight", colorCode = "#2E5A9C"))
+        db.characterColorOverrideDao().upsert(CharacterColorOverride(characterId = 101, fieldDefinitionId = 30,
+            wordKey = "Gold", word = "Gold", colorCode = "#FFD700"))
+        Unit
+    }
+
+    @After fun close() = db.close()
+
+    private suspend fun pairs(): Map<String, String> =
+        db.characterColorOverrideDao().getAll().associate { it.word to it.colorCode }
+
+    private fun Sheet.column(header: String): Int = getRow(0).first { it.stringCellValue == header }.columnIndex
+
+    private fun Sheet.rowOf(word: String): Int {
+        val col = column(ColorOverrideSheet.COL_WORD)
+        return (1..lastRowNum).first { getRow(it)?.getCell(col)?.stringCellValue == word }
+    }
+
+    private suspend fun exported(edit: (XSSFWorkbook, Sheet) -> Unit): XSSFWorkbook {
+        val wb = XSSFWorkbook()
+        ExcelExporter(context, db).populateWorkbook(wb)
+        edit(wb, wb.getSheet(ColorOverrideSheet.SHEET_NAME))
+        return wb
+    }
+
+    private suspend fun import(wb: XSSFWorkbook, strategy: ImportStrategy = ImportStrategy.MERGE): ImportResult {
+        val file = java.io.File.createTempFile("color-pairs", ".xlsx", context.cacheDir)
+        try {
+            file.outputStream().use { wb.write(it) }
+            return StreamingImportWorkbook(file).use { ExcelImportService(db, context).importAll(it, strategy = strategy) }
+        } finally { file.delete() }
+    }
+
+    @Test fun exportWritesOnePairPerRowAndColorsTheValueCell() = runBlocking {
+        exported { wb, sheet ->
+            assertEquals(2, sheet.lastRowNum)
+            val row = sheet.getRow(sheet.rowOf("Harbor Skylight"))
+            assertEquals("캐릭터", row.getCell(sheet.column(ColorOverrideSheet.COL_KIND)).stringCellValue)
+            assertEquals("ann", row.getCell(sheet.column(ColorOverrideSheet.COL_OWNER_CODE)).stringCellValue)
+            assertEquals("world", row.getCell(sheet.column(ColorOverrideSheet.COL_UNIVERSE_CODE)).stringCellValue)
+            assertEquals("#2E5A9C", row.getCell(sheet.column(ColorOverrideSheet.COL_COLOR)).stringCellValue)
+            // 캐릭터 시트의 값 셀이 그 캐릭터의 색으로 칠해진다.
+            val chars = wb.getSheet("World")
+            val nameCol = chars.column("이름")
+            val hairCol = chars.column("hair")
+            val ann = (1..chars.lastRowNum).first { chars.getRow(it)?.getCell(nameCol)?.stringCellValue == "Ann" }
+            val style = chars.getRow(ann).getCell(hairCol).cellStyle as XSSFCellStyle
+            assertEquals("2E5A9C", style.fillForegroundXSSFColor?.argbHex?.takeLast(6)?.uppercase())
+        }.close()
+    }
+
+    @Test fun mergeRestoresDeletedPairsFromTheSheet() = runBlocking {
+        val wb = exported { _, _ -> }
+        db.characterColorOverrideDao().deleteByOwnerAndField(100, 30)
+        db.characterColorOverrideDao().deleteByOwnerAndField(101, 30)
+        import(wb)
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+    }
+
+    /** 병합은 적힌 행만 — 지운 행은 '지워라'가 아니다(7-1). 빈 색 칸이 지우기다. */
+    @Test fun mergeTouchesOnlyWrittenRows() = runBlocking {
+        val wb = exported { _, sheet ->
+            sheet.removeRow(sheet.getRow(sheet.rowOf("Gold")))
+            sheet.getRow(sheet.rowOf("Harbor Skylight")).getCell(sheet.column(ColorOverrideSheet.COL_COLOR)).setCellValue("")
+        }
+        import(wb)
+        assertEquals(mapOf("Gold" to "#FFD700"), pairs())
+    }
+
+    @Test fun unreadableColorKeepsTheOldColorAndBlocksTheOverwriteWipe() = runBlocking {
+        val wb = exported { _, sheet ->
+            sheet.getRow(sheet.rowOf("Harbor Skylight")).getCell(sheet.column(ColorOverrideSheet.COL_COLOR)).setCellValue("bluish")
+        }
+        val result = import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "읽을 수 없는 행 1개" in it })
+    }
+
+    @Test fun cleanOverwriteRemovesPairsTheSheetDoesNotList() = runBlocking {
+        val wb = exported { _, sheet -> sheet.removeRow(sheet.getRow(sheet.rowOf("Gold"))) }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C"), pairs())
+    }
+}

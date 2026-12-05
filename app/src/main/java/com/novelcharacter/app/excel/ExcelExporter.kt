@@ -121,6 +121,26 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
     private var truncatedCellCount = 0
 
     /**
+     * 주인의 색 짝 — (대상 종류, 주인 id, 필드 id)로 묶는다. 필드값 셀의 색칠이 주인의 색을 먼저 본다(설계 7장 '셀 색칠').
+     * 내보내기 첫머리에 한 번 읽는다(셀마다 묻지 않는다).
+     */
+    private var ownerColorRows: Map<Triple<ColorOverrideSheet.Kind, Long, Long>, List<com.novelcharacter.app.data.model.ColorOverrideRow>> = emptyMap()
+
+    private suspend fun loadOwnerColorRows(): Map<Triple<ColorOverrideSheet.Kind, Long, Long>, List<com.novelcharacter.app.data.model.ColorOverrideRow>> {
+        val out = HashMap<Triple<ColorOverrideSheet.Kind, Long, Long>, MutableList<com.novelcharacter.app.data.model.ColorOverrideRow>>()
+        fun add(kind: ColorOverrideSheet.Kind, rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>) {
+            for (r in rows) out.getOrPut(Triple(kind, r.ownerId, r.fieldDefinitionId)) { ArrayList() }.add(r)
+        }
+        add(ColorOverrideSheet.Kind.CHARACTER, db.characterColorOverrideDao().getAll())
+        add(ColorOverrideSheet.Kind.NOVEL, db.novelColorOverrideDao().getAll())
+        add(ColorOverrideSheet.Kind.EVENT, db.eventColorOverrideDao().getAll())
+        return out
+    }
+
+    private fun ownerRowsOf(kind: ColorOverrideSheet.Kind, ownerId: Long, fieldId: Long) =
+        ownerColorRows[Triple(kind, ownerId, fieldId)].orEmpty()
+
+    /**
      * 셀 한도 초과 텍스트를 잘라 기록한다 — 값 하나 때문에 전체 내보내기가 실패(POI 예외)하지 않도록.
      *
      * **빈 값은 값을 넣지 않는다 — 빈 칸으로 둔다.** 이 함수가 부르는 모든 자리는 방금 만든
@@ -194,6 +214,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
     ): Int = db.withTransaction {
         truncatedCellCount = 0
         styles = ExcelStyles(workbook)
+        ownerColorRows = loadOwnerColorRows()
         val usedSheetNames = mutableSetOf<String>()
         // 이름은 여기서 못박는다(시트는 실제로 필요할 때 생긴다) — 예약명이라 세계관 시트가
         // 가져갈 수 없고, 미리 잡아 두면 만들어지는 시점과 무관하게 이름이 같다.
@@ -234,6 +255,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
                 ExportSheetStep.IMAGE_META -> exportImageMeta(workbook, usedSheetNames)
                 ExportSheetStep.CHARACTERS -> exportCharacters(workbook, usedSheetNames)
                 ExportSheetStep.TIMELINE -> exportTimeline(workbook, usedSheetNames)
+                ExportSheetStep.COLOR_OVERRIDES -> exportColorOverrides(workbook, usedSheetNames, options)
                 ExportSheetStep.STATE_CHANGES -> exportStateChanges(workbook, usedSheetNames)
                 ExportSheetStep.QUOTES -> exportQuotes(workbook, usedSheetNames)
                 ExportSheetStep.RELATIONSHIPS -> exportRelationships(workbook, usedSheetNames)
@@ -943,13 +965,20 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
      *   숫자 셀을 날짜로 해석하므로 제외한다 — 판정 소스는 가져오기와 같은 [SemanticRole.fromConfig].
      * - 그 외 타입: 종전대로 문자열([setTextSafe]).
      */
-    private fun org.apache.poi.ss.usermodel.Cell.setFieldValue(field: FieldDefinition, value: String) {
+    private fun org.apache.poi.ss.usermodel.Cell.setFieldValue(
+        field: FieldDefinition, value: String,
+        ownerRows: List<com.novelcharacter.app.data.model.ColorOverrideRow> = emptyList()
+    ) {
         if (value.isNotEmpty()) {
             if (field.fieldType == FieldType.COLOR) {
                 // A spreadsheet cell can display one swatch. Keep every token in the cell text.
                 val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
                 val token = com.novelcharacter.app.util.color.ColorValue.parseList(value, mode).singleOrNull()
+                // 말로 적힌 값은 그 주인이 붙인 색으로 칠한다(설계 7장) — 사전 색은 '대략'이라 칠하지 않는 종전 규칙 그대로.
                 val rgb = token?.let { com.novelcharacter.app.util.color.ColorValue.exactRgb(it.raw) }
+                    ?: token?.takeIf { ownerRows.isNotEmpty() }?.let {
+                        com.novelcharacter.app.util.color.ColorResolution.of(mode, ownerRows) { null }.ownerRgb(it.slot, it.raw)
+                    }
                 if (rgb != null) styles.pendingColors[this] = rgb
             } else if (field.fieldType == FieldType.CALCULATED) {
                 val d = value.toDoubleOrNull()
@@ -1337,6 +1366,12 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "• 같은 이름의 필드가 한 구역에 둘 있으면 열이 하나만 서므로, 나머지 값이 이 시트로 옵니다."),
             GuideLine("", styles.guideBody, "• 정체성은 작품코드/사건코드 + 세계관 + 필드키입니다. 같은 항목이 작품·연표 시트에도 있으면 그쪽이 우선합니다."),
             GuideLine("", styles.guideBody, ""),
+            GuideLine("'색 짝' 시트", styles.guideSection, ""),
+            GuideLine("", styles.guideBody, "• 색상 필드에 글자로 적은 말('물빛')에 캐릭터·작품·사건이 따로 붙인 색입니다. 한 행이 짝 하나입니다."),
+            GuideLine("", styles.guideBody, "• 정체성은 대상 + 대상코드 + 세계관(코드 우선) + 필드키 + 칸 + 말입니다. '세계관'은 필드가 속한 세계관입니다."),
+            GuideLine("", styles.guideBody, "• '색' 칸을 비우면 그 짝을 지웁니다. 적지 않은 짝은 그대로 둡니다(병합). 색은 #RRGGBB로 적습니다."),
+            GuideLine("", styles.guideBody, "• 색을 읽을 수 없는 행은 기존 색을 유지하고 알립니다. 열을 지우면(칸만 비운 것과 달리) 시트 전체를 읽지 않습니다."),
+            GuideLine("", styles.guideBody, ""),
             GuideLine("필드 열의 '(쉼표 구분)' 표시", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• 열 머리에 '(쉼표 구분)'이 붙은 칸은 쉼표로 여러 값을 적는 칸입니다(캐릭터·작품·연표 공통)."),
             GuideLine("", styles.guideBody, "• 값 자체에 쉼표를 넣으려면 그 값을 따옴표로 감싸세요: \"홍길동, 어릴 적 이름\", 아무개"),
@@ -1558,7 +1593,9 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             // 작품 커스텀 필드 값 (확-3) — 열이 없으면 내보내기에서 값이 유실된다(개발 의도 4)
             val fieldValues = novelFieldValuesByNovel[novel.id]?.associateBy { it.fieldDefinitionId } ?: emptyMap()
             novelFieldColumns.forEachIndexed { fi, (fieldDef, _) ->
-                fieldValues[fieldDef.id]?.let { row.createCell(15 + fi).setFieldValue(fieldDef, it.value) }
+                fieldValues[fieldDef.id]?.let {
+                    row.createCell(15 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.NOVEL, novel.id, fieldDef.id))
+                }
             }
             finishDataRow(row, spec, banded = novels.size < BANDING_ROW_LIMIT)
         }
@@ -1615,7 +1652,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             row.createCell(3).setTextSafe(universe?.code ?: "")
             row.createCell(4).setTextSafe(fd.key)
             row.createCell(5).setTextSafe(fd.name)
-            row.createCell(6).setFieldValue(fd, value)
+            row.createCell(6).setFieldValue(fd, value, ownerRowsOf(ColorOverrideSheet.Kind.NOVEL, novel.id, fd.id))
             finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
         }
         applySpecFormatting(sheet, spec, rows.size)
@@ -2124,7 +2161,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             row.createCell(4).setTextSafe(fd.key)
             row.createCell(5).setTextSafe(fd.name)
             row.createCell(6).setTextSafe(FieldValueSheetMapper.entityLabel(fd.entityType))
-            row.createCell(7).setFieldValue(fd, value)
+            row.createCell(7).setFieldValue(fd, value, ownerRowsOf(ColorOverrideSheet.Kind.CHARACTER, ch.id, fd.id))
             finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
         }
         applySpecFormatting(sheet, spec, rows.size)
@@ -2197,7 +2234,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             // **머리를 만든 계획을 그대로 돈다** — `fields`를 다시 돌면 열을 못 받은 필드에서
             // 셀이 하나 더 나가 그 행부터 모든 값이 밀린다(`characterSpec`과 한 소스다).
             for ((field, _) in columnPlan.columns) {
-                row.createCell(col++).setFieldValue(field, values[field.id] ?: "")
+                row.createCell(col++).setFieldValue(field, values[field.id] ?: "", ownerRowsOf(ColorOverrideSheet.Kind.CHARACTER, character.id, field.id))
             }
 
             // 이미지경로 — 편집이 반영된다(세계관·작품 시트와 같은 규약, B-222 WD-6)
@@ -2327,7 +2364,9 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             // 사건 커스텀 필드 값 (B-10)
             val fieldValues = eventFieldValuesByEvent[event.id]?.associateBy { it.fieldDefinitionId } ?: emptyMap()
             eventFieldColumns.forEachIndexed { fi, (fieldDef, _) ->
-                fieldValues[fieldDef.id]?.let { row.createCell(16 + fi).setFieldValue(fieldDef, it.value) }
+                fieldValues[fieldDef.id]?.let {
+                    row.createCell(16 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fieldDef.id))
+                }
             }
             finishDataRow(row, spec, banded = events.size < BANDING_ROW_LIMIT)
         }
@@ -2384,10 +2423,63 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             row.createCell(3).setTextSafe(universe?.code ?: "")
             row.createCell(4).setTextSafe(fd.key)
             row.createCell(5).setTextSafe(fd.name)
-            row.createCell(6).setFieldValue(fd, value)
+            row.createCell(6).setFieldValue(fd, value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fd.id))
             finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
         }
         applySpecFormatting(sheet, spec, rows.size)
+    }
+
+    /**
+     * '색 짝' 시트(설계 7장) — 행 = 짝 하나. 이번에 내보내는 대상 종류(캐릭터·작품·사건)의 짝만 싣는다.
+     * **빈 범주도 머리글만 있는 시트로 나간다**(B-88) — 엑셀에서 짝을 새로 적을 자리다.
+     * `세계관`·`세계관코드`는 **필드의 세계관**이다(주인의 지금 세계관이 아니다 — 7장 rev 7). `칸`은 늘 쓴다.
+     */
+    private suspend fun exportColorOverrides(workbook: Workbook, usedSheetNames: MutableSet<String>, options: ExportOptions) {
+        val universes = db.universeDao().getAllUniversesList()
+        val universesById = universes.associateBy { it.id }
+        val fieldsById = db.fieldDefinitionDao().getAllFieldsAllTypes().associateBy { it.id }
+        data class Line(val kind: ColorOverrideSheet.Kind, val code: String, val name: String, val fd: FieldDefinition,
+                        val row: com.novelcharacter.app.data.model.ColorOverrideRow, val order: Long)
+        val lines = ArrayList<Line>()
+        fun collect(kind: ColorOverrideSheet.Kind, owners: Map<Long, Triple<String, String, Long>>) {
+            for ((key, rows) in ownerColorRows) {
+                if (key.first != kind) continue
+                val owner = owners[key.second] ?: continue
+                val fd = fieldsById[key.third] ?: continue
+                rows.forEach { lines += Line(kind, owner.first, owner.second, fd, it, owner.third) }
+            }
+        }
+        if (options.characters) collect(ColorOverrideSheet.Kind.CHARACTER,
+            db.characterDao().getAllCharactersList().associate { it.id to Triple(it.code, it.name, it.displayOrder) })
+        if (options.novels) collect(ColorOverrideSheet.Kind.NOVEL,
+            db.novelDao().getAllNovelsList().associate { it.id to Triple(it.code, it.title, it.displayOrder) })
+        if (options.timeline) collect(ColorOverrideSheet.Kind.EVENT,
+            db.timelineDao().getAllEventsList().associate { it.id to Triple(it.code ?: "", it.description, it.displayOrder.toLong()) })
+        // 정렬을 (종류, 주인 순서, 주인 코드, 필드 순서, 필드키, 칸, 말)로 고정 — 무편집 왕복 멱등성의 근거
+        lines.sortWith(compareBy({ it.kind.ordinal }, { it.order }, { it.code }, { it.fd.displayOrder }, { it.fd.key },
+            { it.row.slot }, { it.row.wordKey }))
+
+        val spec = ColorOverrideSheet.spec(universes.map { it.name })
+        val sheetName = assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName)
+        val sheet = workbook.createSheet(sheetName)
+        writeHeaderRow(sheet, spec)
+        lines.forEachIndexed { index, line ->
+            val universe = line.fd.universeId?.let { universesById[it] }
+            val row = sheet.createRow(index + 1)
+            row.createCell(0).setTextSafe(line.kind.label)
+            row.createCell(1).setTextSafe(line.code)
+            row.createCell(2).setTextSafe(line.name)
+            row.createCell(3).setTextSafe(universe?.name ?: "")
+            row.createCell(4).setTextSafe(universe?.code ?: "")
+            row.createCell(5).setTextSafe(line.fd.key)
+            row.createCell(6).setTextSafe(line.row.slot)
+            row.createCell(7).setTextSafe(line.row.word)
+            val colorCell = row.createCell(8)
+            colorCell.setTextSafe(line.row.colorCode)
+            com.novelcharacter.app.util.color.ColorValue.exactRgb(line.row.colorCode)?.let { styles.pendingColors[colorCell] = it }
+            finishDataRow(row, spec, banded = lines.size < BANDING_ROW_LIMIT)
+        }
+        applySpecFormatting(sheet, spec, lines.size)
     }
 
     // ── 캐릭터 상태변화 ──
