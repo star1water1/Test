@@ -502,6 +502,82 @@ class FieldValueListFragment : Fragment() {
             sheet.dismiss()
             viewModel.setWordColor(fd, entry, null)
         }
+        bindOwnerColors(sb, sheet, fd, entry)
+    }
+
+    /**
+     * 이 말에 따로 색을 붙인 주인들(설계 6-3) — 한 줄로 수를 보이고, 누르면 주인·색 목록과 지우기를 연다.
+     * 없으면 줄을 보이지 않는다.
+     */
+    private fun bindOwnerColors(sb: SheetFieldValueDetailBinding, sheet: BottomSheetDialog, fd: FieldDefinition, entry: FieldValueEntry) {
+        val listLabel = when (fd.entityType) {
+            FieldDefinition.ENTITY_EVENT -> R.string.color_owner_list_event
+            FieldDefinition.ENTITY_NOVEL -> R.string.color_owner_list_novel
+            else -> R.string.color_owner_list_character
+        }
+        viewModel.loadOwnerColors(fd, entry.value) { items ->
+            if (items.isEmpty() || !sheet.isShowing || !isAdded) return@loadOwnerColors
+            val count = items.map { it.ownerId }.distinct().size
+            sb.colorRow.addView(com.google.android.material.button.MaterialButton(
+                requireContext(), null, com.google.android.material.R.attr.borderlessButtonStyle
+            ).apply {
+                text = getString(listLabel, count)
+                setOnClickListener {
+                    sheet.dismiss()
+                    showOwnerColorList(fd, entry, getString(listLabel, count), items)
+                }
+            })
+        }
+    }
+
+    private fun showOwnerColorList(
+        fd: FieldDefinition, entry: FieldValueEntry, title: String,
+        items: List<com.novelcharacter.app.data.repository.FieldValueLibraryRepository.OwnerColorItem>
+    ) {
+        val context = requireContext()
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val list = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(android.widget.TextView(context).apply {
+                setText(R.string.color_owner_list_hint)
+                textSize = 12f
+            })
+        }
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        for (item in items) {
+            list.addView(android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(android.widget.TextView(context).apply {
+                    val name = item.ownerName.ifBlank { "#" + item.ownerId }
+                    text = listOfNotNull(name, item.slot.takeIf { it.isNotEmpty() }, item.colorCode).joinToString(" · ")
+                    val size = (18 * density).toInt()
+                    val swatch = ColorSwatchDrawable.of(context, ColorValue.parse(item.colorCode))?.apply { setBounds(0, 0, size, size) }
+                    setCompoundDrawablesRelative(swatch, null, null, null)
+                    compoundDrawablePadding = (6 * density).toInt()
+                }, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+                addView(com.google.android.material.button.MaterialButton(
+                    context, null, com.google.android.material.R.attr.borderlessButtonStyle
+                ).apply {
+                    setText(R.string.color_owner_delete)
+                    setOnClickListener {
+                        isEnabled = false
+                        viewModel.deleteOwnerColor(fd, item) {
+                            dialog?.dismiss()
+                            val rest = items - item
+                            if (rest.isNotEmpty() && isAdded) showOwnerColorList(fd, entry, title, rest)
+                        }
+                    }
+                })
+            })
+        }
+        dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(entry.value + " · " + title)
+            .setView(com.novelcharacter.app.util.cappedScrollView(context).apply { addView(list) })
+            .setPositiveButton(R.string.close, null)
+            .show()
     }
 
     /** 색 고르기 창은 색 하나를 고르게 한다 — 필드가 여러 색·칸 방식이어도 짝은 한 색이다. */

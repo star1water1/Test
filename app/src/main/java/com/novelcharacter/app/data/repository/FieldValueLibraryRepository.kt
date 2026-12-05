@@ -152,6 +152,42 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         return CommonColorScope(universes.coerceAtLeast(1), kept, entry)
     }
 
+    /** 값 상세의 '캐릭터별 색' 한 줄 — 주인 이름과 그 주인이 이 말에 붙인 색(설계 6-3). */
+    data class OwnerColorItem(val ownerId: Long, val ownerName: String, val slot: String, val word: String, val colorCode: String)
+
+    /**
+     * 이 필드에서 [word]에 따로 색을 붙인 주인들 — 필드의 주인 종류(캐릭터·사건·작품)를 따라 표를 고른다.
+     * 짝은 필드마다 따로라 같은 기본 필드의 다른 필드는 보지 않는다.
+     */
+    suspend fun ownerColorsForWord(fd: FieldDefinition, word: String): List<OwnerColorItem> {
+        val key = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(word)
+        if (key.isEmpty()) return emptyList()
+        val rows: List<com.novelcharacter.app.data.model.ColorOverrideRow> = when (fd.entityType) {
+            FieldDefinition.ENTITY_EVENT -> db.eventColorOverrideDao().getByField(fd.id)
+            FieldDefinition.ENTITY_NOVEL -> db.novelColorOverrideDao().getByField(fd.id)
+            else -> db.characterColorOverrideDao().getByField(fd.id)
+        }.filter { it.wordKey == key }
+        if (rows.isEmpty()) return emptyList()
+        val ids = rows.map { it.ownerId }.distinct()
+        val names: Map<Long, String> = when (fd.entityType) {
+            FieldDefinition.ENTITY_EVENT -> SqlInChunks.flat(ids) { db.timelineDao().getEventsByIds(it) }.associate { it.id to it.description }
+            FieldDefinition.ENTITY_NOVEL -> SqlInChunks.flat(ids) { db.novelDao().getNovelsByIds(it) }.associate { it.id to it.title }
+            else -> SqlInChunks.flat(ids) { db.characterDao().getCharactersByIds(it) }.associate { it.id to it.name }
+        }
+        return rows.map { OwnerColorItem(it.ownerId, names[it.ownerId].orEmpty(), it.slot, it.word, it.colorCode) }
+            .sortedWith(compareBy({ it.ownerName }, { it.slot }))
+    }
+
+    /** 값 상세에서 주인 하나의 짝을 지운다 — 그 주인은 공통 기본색으로 돌아간다. */
+    suspend fun deleteOwnerColor(fd: FieldDefinition, item: OwnerColorItem) {
+        val key = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(item.word)
+        when (fd.entityType) {
+            FieldDefinition.ENTITY_EVENT -> db.eventColorOverrideDao().delete(item.ownerId, fd.id, item.slot, key)
+            FieldDefinition.ENTITY_NOVEL -> db.novelColorOverrideDao().delete(item.ownerId, fd.id, item.slot, key)
+            else -> db.characterColorOverrideDao().delete(item.ownerId, fd.id, item.slot, key)
+        }
+    }
+
     /** 필드 집합의 해석기 일괄 생성 (IN 청크) — 통계 스냅샷·엑셀 임포트용 */
     suspend fun resolversForFields(fieldDefIds: Collection<Long>): Map<Long, FieldValueResolver> {
         val entries = entriesForFields(fieldDefIds)

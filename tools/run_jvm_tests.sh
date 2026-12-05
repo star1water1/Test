@@ -669,6 +669,7 @@ $TEST/stats/StatsOverviewParityTest.kt
 $TEST/stats/NumericBinDrilldownTest.kt
 $TEST/stats/NumericDistributionFoldTest.kt
 $TEST/stats/DataHealthReorgTest.kt
+$TEST/stats/RestingColorOverrideTest.kt
 $TEST/util/FieldValueTypeMismatchTest.kt
 $TEST/util/color/ColorValueTest.kt
 $TEST/util/color/ColorWordMappingTest.kt

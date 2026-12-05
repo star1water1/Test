@@ -159,12 +159,32 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
      */
     fun setWordColor(fd: FieldDefinition, entry: FieldValueEntry, colorCode: String?) = viewModelScopeLaunch {
         val r = repo.setWordColor(fd, entry, colorCode)
-        val message = when {
+        val base = when {
             colorCode == null -> app.getString(R.string.color_word_cleared, entry.value)
             r.otherFields > 0 -> app.getString(R.string.color_word_set_linked, entry.value, colorCode, r.otherFields)
             else -> app.getString(R.string.color_word_set, entry.value, colorCode)
         }
+        // 따로 색을 붙인 주인은 공통 기본색을 바꿔도 그대로다 — 조용히 넘기지 않고 알린다(설계 6-3).
+        val kept = repo.ownerColorsForWord(fd, entry.value).map { it.ownerId }.distinct().size
+        val message = if (kept == 0) base else base + " " + app.getString(ownerKeptNotice(fd), kept)
         reportResult(_result, OpResult.success(OpResult.CAT_FIELD_LIBRARY, message))
+    }
+
+    private fun ownerKeptNotice(fd: FieldDefinition): Int = when (fd.entityType) {
+        FieldDefinition.ENTITY_EVENT -> R.string.color_owner_kept_event
+        FieldDefinition.ENTITY_NOVEL -> R.string.color_owner_kept_novel
+        else -> R.string.color_owner_kept_character
+    }
+
+    /** 값 상세의 '캐릭터별 색' 목록 — 주인 이름순. */
+    fun loadOwnerColors(fd: FieldDefinition, word: String, onLoaded: (List<FieldValueLibraryRepository.OwnerColorItem>) -> Unit) =
+        viewModelScopeLaunch { onLoaded(repo.ownerColorsForWord(fd, word)) }
+
+    fun deleteOwnerColor(fd: FieldDefinition, item: FieldValueLibraryRepository.OwnerColorItem, onDone: () -> Unit) = viewModelScopeLaunch {
+        repo.deleteOwnerColor(fd, item)
+        reportResult(_result, OpResult.success(OpResult.CAT_FIELD_LIBRARY,
+            app.getString(R.string.color_owner_deleted, item.ownerName.ifBlank { "#" + item.ownerId }, item.word)))
+        onDone()
     }
 
     fun renameValue(
