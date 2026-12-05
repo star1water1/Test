@@ -770,14 +770,16 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
 
     /**
      * 덮어쓰기가 주인·세계관을 지우기 **직전의** 색 짝 — 코드로 적어 둔다([snapshotColorOverrides]).
-     * 주인 표를 지우면 짝은 FK CASCADE로 함께 사라지는데, 가드는 지우기 전이라 행의 꼴만 본다([ColorOverrideSheet.ShapeOnly]).
-     * 그래서 필드키 오타 같은 행은 가드를 지나고, 실제 적용에서 막혀 그 짝의 기존 색이 사라졌다 — 주인을 지우지 않는
-     * 경로에서는 같은 파일이 기존 색을 남기므로 결과가 경로에 따라 갈렸다. 가져온 뒤 [restoreColorSnapshot]이 되살린다.
+     * 주인 표를 지우면 짝은 FK CASCADE로 함께 사라진다. 가져온 뒤 [restoreColorSnapshot]이 이 파일이 지우라고 하지 않은
+     * 짝을 되살리므로, 주인을 지우는 경로든 아니든 결과가 같다 — 그래서 '색 짝' 시트의 막음 행·없는 시트가 주인 통삭제를
+     * 막지 않는다. 원래 번호([ownerId]·[fieldId])도 적어 두어, 지워지지 않은 짝은 코드 없이도 '그대로 있음'으로 본다.
      */
     private var colorSnapshot: List<ColorSnap> = emptyList()
 
     private data class ColorSnap(
         val kind: ColorOverrideSheet.Kind,
+        val ownerId: Long,
+        val fieldId: Long,
         val ownerCode: String?,
         val universeCode: String?,
         val fieldKey: String,
@@ -1119,20 +1121,17 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     return false
                 }
                 // '색 짝'(캐릭터별 색 — 설계 color_owner_override 7-3·7-4) — 주인 표를 통째로 지우면 짝은 FK CASCADE로
-                // 함께 사라진다. 그래서 주인 삭제마다 짝을 연쇄 자식으로 올린다. 판정은 [ColorOverrideSheet.verdict] 하나이고,
-                // 지우기 전이라 이 파일의 주인·필드는 아직 없으므로 행의 꼴만 본다([ColorOverrideSheet.ShapeOnly]).
+                // 함께 사라진다. 지우기 전에 모두 적어 두었다가 가져온 뒤 되살리므로([restoreColorSnapshot]), '색 짝' 시트의
+                // 상태(없음·막음 행)는 주인 삭제를 막지 않는다. 막는 것은 되살릴 주인이 다시 생기지 않는 경우뿐이다 —
+                // 이번 가져오기에서 빠진 종류(notSelected)와 주인 시트가 이 파일에 없는 종류(keptOwner).
                 val colorKinds = colorKindsOf(effectiveOptions)
-                val colorGuard = colorOverrideVerdict(workbook, ColorOverrideSheet.ShapeOnly, colorKinds, forGuard = true)
                 val colorInFile = colorOwnerKindsInFile(workbook)
                 // 아래 어떤 통삭제보다 먼저 — 지워지면 코드로 다시 찾을 길이 없다.
                 colorSnapshot = snapshotColorOverrides()
                 fun colorChild(sql: String, vararg kinds: ColorOverrideSheet.Kind) = OverwriteGuard.CascadeChild(
                     label = ColorOverrideSheet.SHEET_NAME,
                     existing = countRows(sql),
-                    source = colorGuard.source,
-                    missingColumns = colorGuard.missingColumns,
-                    // 그 종류의 막음 행만 — 사건 행 하나의 오타가 캐릭터 덮어쓰기까지 막지 않게
-                    blockedRows = colorGuard.blockedFor(kinds.toSet()),
+                    source = RestoreSource.HAS_ROWS,
                     notSelected = kinds.any { it !in colorKinds },
                     // 주인 시트가 이 파일에 없는 종류 — 주인은 남는데 짝만 필드와 함께 사라지고, 이 파일은 그 짝을 싣지 않았다
                     keptOwner = kinds.any { it !in colorInFile }
@@ -8568,13 +8567,11 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
 
     /**
      * '색 짝' 시트를 읽어 판정한다 — 가져오기·미리보기·덮어쓰기 가드 **셋이 이 하나**를 지난다(설계 7-4).
-     * @param forGuard 가드 자리 — 진행 보고를 하지 않는다(시트를 두 번 읽는 셈이 진행 막대를 밀지 않게).
      */
     private suspend fun colorOverrideVerdict(
         workbook: Workbook,
         lookup: ColorOverrideSheet.Lookup,
         selected: Set<ColorOverrideSheet.Kind>,
-        forGuard: Boolean = false,
         forAnalysis: Boolean = false
     ): ColorOverrideSheet.Verdict {
         val spec = ColorOverrideSheet.spec()
@@ -8593,8 +8590,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val colorCol = at(ColorOverrideSheet.COL_COLOR)
         fun text(row: Row, col: Int) = if (col >= 0) getCellString(row, col) else ""
         fun code(row: Row, col: Int) = if (col >= 0) getCellCode(row, col, "", result = null) else ""
-        val indices: Iterable<Int> = if (forGuard) (headerRow.rowNum + 1)..sheet.lastRowNum else dataRows(sheet, headerRow)
-        val cells = indices.mapNotNull { i ->
+        val cells = dataRows(sheet, headerRow).mapNotNull { i ->
             val row = sheet.getRow(i) ?: return@mapNotNull null
             ColorOverrideSheet.Cells(
                 i, text(row, kindCol), code(row, ownerCol), text(row, uNameCol), code(row, uCodeCol),
@@ -8709,7 +8705,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             // 주인 시트가 없는 종류의 짝은 이 파일이 담지 않은 것이다 — 지울 근거가 아니다.
             val unwritten = existing.keys.filter { it !in written && it.kind in inFile }
             if (verdict.clean) {
-                wipeKinds = inFile
+                // 이번에 고른 종류만 — 고르지 않은 종류의 짝은 이 시트가 지우지 않았다
+                wipeKinds = inFile intersect selected
                 unwritten.forEach { delete(it) }
                 if (unwritten.isNotEmpty()) result.warnings.add("덮어쓰기: 파일에 없는 색 짝 ${unwritten.size}개를 지웠습니다")
             } else if (unwritten.isNotEmpty()) {
@@ -8751,7 +8748,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         fun add(kind: ColorOverrideSheet.Kind, rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>, codeOf: Map<Long, String?>) {
             for (r in rows) {
                 val fd = fields[r.fieldDefinitionId] ?: continue
-                out += ColorSnap(kind, codeOf[r.ownerId], fd.universeId?.let { universeCodes[it] }, fd.key, fd.entityType,
+                out += ColorSnap(kind, r.ownerId, r.fieldDefinitionId, codeOf[r.ownerId], fd.universeId?.let { universeCodes[it] }, fd.key, fd.entityType,
                     r.slot, r.wordKey, r.word, r.colorCode, r.updatedAt)
             }
         }
@@ -8786,6 +8783,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         var lost = 0
         for (s in snapshot) {
             if (s.kind in applied.wipeKinds) continue
+            // 지워지지 않은 짝 — 코드가 없는 주인(옛 사건)도 여기서 걸러져 '되살리지 못함'으로 세지 않는다
+            if (ColorOverrideSheet.Key(s.kind, s.ownerId, s.fieldId, s.slot, s.wordKey) in existing) continue
             val ownerId = s.ownerCode?.takeIf { it.isNotBlank() }?.let { code ->
                 when (s.kind) {
                     ColorOverrideSheet.Kind.CHARACTER -> characterByCode(code)?.id
