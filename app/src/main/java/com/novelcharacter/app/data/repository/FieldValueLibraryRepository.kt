@@ -1,5 +1,6 @@
 package com.novelcharacter.app.data.repository
 
+import com.novelcharacter.app.util.color.ColorOverrideMoves
 import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.room.withTransaction
@@ -784,7 +785,12 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
          * 두 값을 들고 있으면 수를 더하는 순간 같은 사람을 두 번 센다
          * ([affectedCharacterIds]가 `distinct()`를 쓰는 것과 같은 이유다).
          */
-        val unattributedHistoryCharacterIds: List<Long> = emptyList()
+        val unattributedHistoryCharacterIds: List<Long> = emptyList(),
+        /**
+         * 새 말 키에 이미 짝이 있어 **하나만 남긴** 주인의 색 수(설계 4-2). 진 짝은 캐릭터면 편집 직전 백업에 담긴다.
+         * [total]에 넣지 않는다 — 값 행이 아니다.
+         */
+        val colorOverridesCollapsed: Int = 0
     ) {
         val total: Int get() = characterValues + eventValues + stateChanges + novelValues
 
@@ -821,8 +827,14 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         conflictOf(others, newToken, excludeId = entry.id)?.let { (conflict, asAlias) ->
             return RenameResult.Conflict(conflict, asAlias)
         }
+        val trash = TrashRepository(db, com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP)
+        var backedUp = 0
         val report = db.withTransaction {
+            // 짝은 값을 다시 쓰기 **전에** 옮긴다 — 보이던 키·진 짝의 백업이 바뀌기 전 상태를 봐야 한다.
+            val colors = moveColorOverrides(fd, setOf(entry.value), newToken, trash)
+            backedUp = colors.snapshottedCharacters
             val propagation = rewriteTokens(fd, matchTokens = setOf(entry.value), replacement = newToken)
+                .copy(colorOverridesCollapsed = colors.collapsed, snapshottedCharacters = colors.snapshottedCharacters)
             val configChanged = rewriteConfigLiterals(fd, mapOf(entry.value to newToken))
             val newAliases = (entry.aliases() + if (keepOldAsAlias) listOf(entry.value) else emptyList())
                 .filter { it != newToken }
@@ -835,6 +847,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             )
             propagation.copy(configUpdated = configChanged)
         }
+        if (backedUp > 0) trash.pruneIfNeeded()
         return RenameResult.Renamed(report, entry.copy(value = newToken))
     }
 
@@ -859,8 +872,13 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             }
         }
         var mergedEntry = target
+        val trash = TrashRepository(db, com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP)
+        var backedUp = 0
         val report = db.withTransaction {
+            val colors = moveColorOverrides(fd, matchTokens, target.value, trash)
+            backedUp = colors.snapshottedCharacters
             val propagation = rewriteTokens(fd, matchTokens, replacement = target.value)
+                .copy(colorOverridesCollapsed = colors.collapsed, snapshottedCharacters = colors.snapshottedCharacters)
             val configChanged = rewriteConfigLiterals(fd, matchTokens.associateWith { target.value })
 
             val mergedAliases = buildList {
@@ -887,6 +905,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             mergedEntry = merged
             propagation.copy(configUpdated = configChanged)
         }
+        if (backedUp > 0) trash.pruneIfNeeded()
         return MergeOutcome(report, mergedEntry)
     }
 
@@ -1098,6 +1117,108 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     }
 
     // ===== 내부 =====
+
+    private class ColorMoveResult(val collapsed: Int, val snapshottedCharacters: Int)
+
+    /**
+     * 이름 바꾸기·병합에서 주인의 색(짝)을 새 말로 옮긴다 — 설계 4-2·4-3. 트랜잭션 안에서, 값 다시 쓰기 **전에** 부를 것.
+     *
+     * - 옮기는 짝 = 말 키가 [matchTokens]에 든 짝(쉬는 짝 포함). 같음은 [rewriteTokens]와 같다(trim, 대소문자 가림).
+     * - 다시 쓰기가 건드리지 않는 이력(가리지 못한 미분류 캐릭터의 이력)에 옛 말이 남는 캐릭터는 옮기지 않고 복사한다.
+     * - 겹치면 보이는 짝이 이기고, 둘 다 보이면 대상 말의 짝([ColorOverrideMoves]).
+     * - 진 짝이 있는 캐릭터는 바꾸기 전에 편집 직전 백업을 남긴다(값·이력 갈래 — 되돌리면 짝도 돌아온다).
+     *   작품·사건에는 편집 직전 백업 길이 없어 진 짝은 수만 알린다.
+     */
+    private suspend fun moveColorOverrides(
+        fd: FieldDefinition,
+        matchTokens: Set<String>,
+        replacement: String,
+        trash: TrashRepository
+    ): ColorMoveResult {
+        if (fd.fieldType != com.novelcharacter.app.data.model.FieldType.COLOR) return ColorMoveResult(0, 0)
+        val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
+        val words = matchTokens.mapTo(HashSet()) { com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(it) }
+        val charPairs = db.characterColorOverrideDao().getByField(fd.id).filter { it.wordKey in words }
+        val eventPairs = db.eventColorOverrideDao().getByField(fd.id).filter { it.wordKey in words }
+        val novelPairs = db.novelColorOverrideDao().getByField(fd.id).filter { it.wordKey in words }
+        if (charPairs.isEmpty() && eventPairs.isEmpty() && novelPairs.isEmpty()) return ColorMoveResult(0, 0)
+
+        // 옛 말이 남는 캐릭터 — 다시 쓰기가 손대지 않는 이력에 그 말이 든 캐릭터.
+        val remainsFor: Set<Long> = if (charPairs.isEmpty()) emptySet() else
+            scanStateChanges(fd).untouched
+                .filter { change ->
+                    com.novelcharacter.app.util.color.ColorValue.parseList(change.newValue, mode)
+                        .any { it.raw.trim() in matchTokens }
+                }
+                .mapTo(HashSet()) { it.characterId }
+
+        fun move(visible: Set<ColorOverrideMoves.Key>, remains: Boolean) = ColorOverrideMoves.Move(
+            matchWords = words, newWord = replacement, visibleBefore = visible,
+            oldWordRemains = remains, bothVisibleMoverWins = false
+        )
+
+        var collapsed = 0
+        var snapshotted = 0
+
+        if (charPairs.isNotEmpty()) {
+            val owners = charPairs.map { it.characterId }.distinct()
+            val dao = db.characterColorOverrideDao()
+            for (ownerId in owners) {
+                val visible = ColorOverrideMoves.visibleKeys(charValueDao.getValue(ownerId, fd.id)?.value, mode)
+                val plan = ColorOverrideMoves.plan(
+                    dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
+                    move(visible, ownerId in remainsFor)
+                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                if (plan.isEmpty) continue
+                if (plan.losers.isNotEmpty()) {
+                    db.characterDao().getCharacterById(ownerId)?.let { character ->
+                        trash.snapshotCharacter(
+                            character, parseImagePathList(character.imagePaths),
+                            kind = com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP,
+                            revertScope = RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE
+                        )
+                        snapshotted++
+                    }
+                    collapsed += plan.losers.size
+                }
+                for (r in plan.deletes) dao.delete(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+            }
+        }
+        if (eventPairs.isNotEmpty()) {
+            val dao = db.eventColorOverrideDao()
+            for (ownerId in eventPairs.map { it.eventId }.distinct()) {
+                val visible = ColorOverrideMoves.visibleKeys(
+                    eventValueDao.getValue(ownerId, fd.id)?.value, mode
+                )
+                val plan = ColorOverrideMoves.plan(
+                    dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
+                    move(visible, false)
+                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                if (plan.isEmpty) continue
+                collapsed += plan.losers.size
+                for (r in plan.deletes) dao.delete(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+            }
+        }
+        if (novelPairs.isNotEmpty()) {
+            val dao = db.novelColorOverrideDao()
+            for (ownerId in novelPairs.map { it.novelId }.distinct()) {
+                val visible = ColorOverrideMoves.visibleKeys(
+                    novelValueDao.getValue(ownerId, fd.id)?.value, mode
+                )
+                val plan = ColorOverrideMoves.plan(
+                    dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
+                    move(visible, false)
+                ) { r, slot, key, word -> r.copy(id = 0, slot = slot, wordKey = key, word = word, updatedAt = System.currentTimeMillis()) }
+                if (plan.isEmpty) continue
+                collapsed += plan.losers.size
+                for (r in plan.deletes) dao.delete(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+            }
+        }
+        return ColorMoveResult(collapsed, snapshotted)
+    }
 
     /** 토큰 치환 전파. [replacement]=null이면 토큰 제거(빈 행은 삭제). 트랜잭션 안에서 호출할 것. */
     private suspend fun rewriteTokens(
