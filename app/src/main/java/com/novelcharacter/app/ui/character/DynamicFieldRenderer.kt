@@ -206,7 +206,25 @@ class DynamicFieldRenderer(
                 }
                 if (row is com.google.android.material.chip.Chip) row.chipIcon = drawable
                 else row.setCompoundDrawablesRelative(drawable, null, null, null)
-                val shown = when (value) {
+                // 주인의 색은 사용자가 고른 색이라 '정확'으로 온다(설계 6-2) — 라벨·길게 누르기는 출처로 가른다.
+                val owned = resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER
+                val shown = if (owned && value is ColorValue.Exact) {
+                    row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, dictionary) }
+                    row.setOnLongClickListener {
+                        // 길게 누르면 출처와 기본색, 그리고 시점 보기에도 같은 색이 쓰인다는 것(결정 ①).
+                        val base = when (val shared = ColorValue.parse(token.raw, resolveName)) {
+                            is ColorValue.Exact -> ColorValue.format(shared.rgb)
+                            is ColorValue.Approximate -> ColorValue.format(shared.rgb)
+                            is ColorValue.Unreadable -> null
+                        }
+                        val head = if (base == null) context.getString(R.string.color_owner_help, ColorValue.format(value.rgb))
+                            else context.getString(R.string.color_owner_help_with_base, ColorValue.format(value.rgb), base)
+                        val message = head + "\n" + context.getString(R.string.color_owner_time_note)
+                        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                        true
+                    }
+                    token.raw + " · " + context.getString(R.string.color_owner_tag)
+                } else when (value) {
                     is ColorValue.Exact -> {
                         val code = ColorValue.format(value.rgb)
                         val name = labels[value.rgb]
@@ -222,23 +240,7 @@ class DynamicFieldRenderer(
                     }
                     is ColorValue.Approximate -> {
                         row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, dictionary) }
-                        // 주인의 색은 사용자가 고른 색이라 '대략'이 아니다(설계 6-2).
-                        val owned = resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER
-                        val tag = if (owned) context.getString(R.string.color_owner_tag) else context.getString(R.string.color_approximate)
-                        if (owned) row.setOnLongClickListener {
-                            // 길게 누르면 출처와 기본색, 그리고 시점 보기에도 같은 색이 쓰인다는 것(결정 ①).
-                            val base = when (val shared = ColorValue.parse(token.raw, resolveName)) {
-                                is ColorValue.Exact -> ColorValue.format(shared.rgb)
-                                is ColorValue.Approximate -> ColorValue.format(shared.rgb)
-                                is ColorValue.Unreadable -> null
-                            }
-                            val head = if (base == null) context.getString(R.string.color_owner_help, ColorValue.format(value.rgb))
-                                else context.getString(R.string.color_owner_help_with_base, ColorValue.format(value.rgb), base)
-                            val message = head + "\n" + context.getString(R.string.color_owner_time_note)
-                            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
-                            true
-                        }
-                        token.raw + " · " + tag
+                        token.raw + " · " + context.getString(R.string.color_approximate)
                     }
                     is ColorValue.Unreadable -> {
                         if (token.raw.isNotBlank()) row.setOnClickListener { showColorDetail(context, field.name, token.raw, value, null) }

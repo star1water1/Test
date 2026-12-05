@@ -35,6 +35,8 @@ class ColorAnalyticsTest {
         ))
         assertEquals(3, result.overall.families.values.sum())
         assertEquals(1, result.overall.families[ColorFamily.of(0x2E5A9C)])
+        // 사용자가 고른 색은 정확이다(설계 6-2) — 색 계열만이 아니라 산점도(와 명도·채도 분포)에도 든다.
+        assertEquals(listOf(0x2E5A9C), result.overall.points.map { it.rgb })
     }
 
     @Test

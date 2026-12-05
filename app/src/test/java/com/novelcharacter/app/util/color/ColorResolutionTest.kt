@@ -36,6 +36,12 @@ class ColorResolutionTest {
         assertEquals(ColorResolution.Source.OWNER, got.source)
     }
 
+    /** 사용자가 고른 색이라 정확이다(설계 6-2) — 값 글자는 말 그대로다(색 코드로 바뀌지 않는다). */
+    @Test fun 주인의_색은_정확이고_글자는_말_그대로다() {
+        val r = ColorResolution.of(Mode.SINGLE, listOf(pair("금발", "#F4E3A1")), named)
+        assertEquals(ColorValue.Exact("금발", pale), r.resolve(null, "금발"))
+    }
+
     @Test fun 짝이_없으면_말의_색과_사전으로_읽는다() {
         val r = ColorResolution.of(Mode.SINGLE, emptyList(), named)
         assertEquals(gold, rgb(r.resolve(null, "금발")))
@@ -86,7 +92,8 @@ class ColorResolutionTest {
     @Test fun 읽기_수는_짝을_읽을_수_있음으로_센다() {
         val r = ColorResolution.of(Mode.LIST, listOf(pair("아무말", "#F4E3A1")), named)
         val counts = r.count(listOf("아무말, #B8322A, 모르는말"))
-        assertEquals(ColorValue.Counts(exact = 1, approximate = 1, unreadable = 1), counts)
+        // 짝이 붙은 '아무말'은 정확으로 센다(설계 6-2) — 색 코드와 같은 갈래.
+        assertEquals(ColorValue.Counts(exact = 2, approximate = 0, unreadable = 1), counts)
     }
 
     @Test fun 주인과_필드로_묶는다() {
