@@ -63,5 +63,11 @@ data class CharacterSnapshot(
      * 함께 담는다 — 캐릭터를 지우면 FK CASCADE로 사라지기 때문이다. 필드 참조는 [refs]의 fieldDefs에
      * 값과 함께 싣는다. 옛 payload에는 이 키가 없다 — 읽는 쪽은 `.orEmpty()`(R-2).
      */
-    val colorOverrides: List<CharacterColorOverride>? = null
+    val colorOverrides: List<CharacterColorOverride>? = null,
+    /**
+     * 원본 되돌리기가 짝을 바꿀 **필드 범위**(옛 필드 id — 정체성은 refs.fieldDefs. 설계 4-4). 범위 안 필드의 지금 짝은
+     * 백업 상태로 교체되고(백업에 짝이 없으면 지운다 = "색 없음"), 범위 밖은 건드리지 않는다.
+     * null(옛 페이로드·삭제 백업) = 짝을 건드리지 않는다.
+     */
+    val overrideFieldScope: List<Long>? = null
 )

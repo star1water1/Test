@@ -299,7 +299,11 @@ class TrashRepository(
         character: Character,
         imagePaths: List<String>,
         kind: String = operationKind,
-        revertScope: List<String>? = null
+        revertScope: List<String>? = null,
+        /** 이번 편집이 짝을 새로 넣을 필드 — 원본 되돌리기 범위에 더한다(설계 4-4). */
+        extraOverrideFieldScope: Collection<Long> = emptyList(),
+        /** 되돌리기 직전 재백업: 범위를 그 되돌리기가 바꾸는 범위 그대로 적는다(4-4 rev 8.1). null이면 계산한다. */
+        overrideFieldScope: Collection<Long>? = null
     ) {
         val relationships = db.characterRelationshipDao().getRelationshipsForCharacterList(character.id)
         // 관계마다 단건 조회하지 않는다 — 형제인 [snapshotFaction]이 같은 자리를 이미 그렇게
@@ -315,6 +319,13 @@ class TrashRepository(
         val colorOverrides = db.characterColorOverrideDao().getByOwner(character.id)
         val factionMemberships = db.factionMembershipDao().getMembershipsByCharacterList(character.id)
         val eventIds = db.timelineDao().getEventIdsForCharacter(character.id)
+        // 짝 범위(4-4) — 값 갈래를 되돌리는 편집 백업에만 적는다. 처음 백업: 지금 값·짝이 있는 필드 ∪ 이번 편집이 넣을 필드.
+        val scope: List<Long>? = if (kind == TrashSnapshot.KIND_EDIT_BACKUP &&
+            revertScope?.contains(RestoreModes.SCOPE_FIELD_VALUES) == true
+        ) {
+            (overrideFieldScope?.toList() ?: (fieldValues.map { it.fieldDefinitionId } +
+                colorOverrides.map { it.fieldDefinitionId } + extraOverrideFieldScope)).distinct().sorted()
+        } else null
 
         val snapshot = CharacterSnapshot(
             character = character,
@@ -327,7 +338,8 @@ class TrashRepository(
             factionMemberships = factionMemberships,
             eventIds = eventIds,
             refs = buildRefs(
-                character, fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId },
+                character, fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId } +
+                    scope.orEmpty(),
                 relationships, relationshipChanges, factionMemberships, eventIds
             ),
             // 사용 표시가 풀리기 **전에** 읽어야 한다 — 삭제 경로는 스냅샷 뒤에
@@ -335,7 +347,8 @@ class TrashRepository(
             nameBankCodes = db.nameBankDao().getEntriesUsedByCharacter(character.id)
                 .map { it.code }.filter { it.isNotBlank() },
             revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP },
-            colorOverrides = colorOverrides
+            colorOverrides = colorOverrides,
+            overrideFieldScope = scope
         )
         insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
     }
@@ -1904,7 +1917,9 @@ class TrashRepository(
         /** [CharacterRestoreMode.REVERT]일 때 덮어쓸 살아 있는 캐릭터 — **code로만** 찾은 것이다. */
         val revertTargetId: Long? = null,
         /** 되돌리기가 교체할 갈래 ([RestoreModes]의 SCOPE_*). 되돌리기가 아니면 비어 있다. */
-        val revertScope: Set<String> = emptySet()
+        val revertScope: Set<String> = emptySet(),
+        /** 되돌리기가 짝을 바꿀 필드(해석된 지금 id — 설계 4-4). null = 짝을 건드리지 않는다. */
+        val overrideFieldScope: Set<Long>? = null
     ) {
         fun toPreview() = RestorePreview(
             entityType = TrashSnapshot.TYPE_CHARACTER,
@@ -1977,7 +1992,8 @@ class TrashRepository(
         val fieldRefs = refs?.fieldDefs.orEmpty()
         val fieldIndex = buildFieldDefIndex(
             oldIds = (data.fieldValues.orEmpty().map { it.fieldDefinitionId } +
-                data.colorOverrides.orEmpty().map { it.fieldDefinitionId }).distinct(),
+                data.colorOverrides.orEmpty().map { it.fieldDefinitionId } +
+                data.overrideFieldScope.orEmpty()).distinct(),
             refs = fieldRefs.values,
             session = session
         )
@@ -2171,6 +2187,16 @@ class TrashRepository(
         val revertScope = if (mode == CharacterRestoreMode.REVERT) {
             RestoreModes.revertScopeOf(data.revertScope)
         } else emptySet()
+        // 짝 범위(4-4) — 값과 같은 필드 해석. 풀리지 않는 범위 필드는 지금 없는 필드라 지울 짝도 없다(손실 아님).
+        // 집계(relinked)를 부풀리지 않게 tally를 거치지 않는다 — 범위는 데이터가 아니라 표시다.
+        val overrideFieldScope: Set<Long>? = if (RestoreModes.SCOPE_FIELD_VALUES in revertScope) {
+            data.overrideFieldScope?.mapNotNullTo(HashSet()) { oldId ->
+                SnapshotRefResolver.resolveFieldDef(
+                    oldId, fieldRefs[oldId.toString()],
+                    fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                ).id?.takeIf { it != RestoreTally.PENDING_ID }
+            }
+        } else null
 
         // 이름 은행 사용 링크 (B-3). **복제 복원에서는 세지 않는다** — 원본이 살아서 링크를
         // 쥐고 있는 것이 정상이고, 그것을 유실로 고지하면 규모에 비례하는 유령 유실이 된다(R-11 교훈).
@@ -2214,7 +2240,8 @@ class TrashRepository(
             duplicatesLivingCharacter = livingSame && mode != CharacterRestoreMode.REVERT,
             mode = mode,
             revertTargetId = livingByCode?.id?.takeIf { mode == CharacterRestoreMode.REVERT },
-            revertScope = revertScope
+            revertScope = revertScope,
+            overrideFieldScope = overrideFieldScope
         )
     }
 
@@ -2438,7 +2465,10 @@ class TrashRepository(
             living,
             parseImagePathStrings(living.imagePaths),
             kind = TrashSnapshot.KIND_EDIT_BACKUP,
-            revertScope = scope.toList()
+            revertScope = scope.toList(),
+            // 재백업의 짝 범위 = 이번 되돌리기가 바꾸는 범위 그대로(4-4 rev 8.1) — "색 없음"까지 왕복한다.
+            // 옛 페이로드(범위 없음)는 짝을 건드리지 않으므로 재백업도 빈 범위다.
+            overrideFieldScope = plan.overrideFieldScope?.toList() ?: emptyList()
         )
 
         if (RestoreModes.SCOPE_CHARACTER_ROW in scope) {
@@ -2471,6 +2501,16 @@ class TrashRepository(
                 living.id,
                 plan.fieldValues.map { it.copy(id = 0, characterId = living.id) }
             )
+            // 캐릭터의 색(4-4) — 백업이 적은 필드 범위 안에서만 백업 상태로 교체한다. 범위 안인데 백업에 짝이
+            // 없으면 지금 짝을 지운다("색 없음"). 범위 밖 필드의 짝은 건드리지 않는다.
+            plan.overrideFieldScope?.takeIf { it.isNotEmpty() }?.let { fields ->
+                val dao = db.characterColorOverrideDao()
+                for (fieldId in fields) dao.deleteByOwnerAndField(living.id, fieldId)
+                val restored = plan.colorOverrides
+                    .filter { it.fieldDefinitionId in fields }
+                    .map { it.copy(id = 0, characterId = living.id) }
+                if (restored.isNotEmpty()) dao.upsertAll(restored)
+            }
         }
 
         // 아래 둘은 **보충만** 한다. 편집 경로가 '지운' 것을 되돌리는 일이므로, 지금 있는 것을
