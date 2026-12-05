@@ -3,6 +3,7 @@ package com.novelcharacter.app.util.color
 import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.ColorOverrideKeys
 import com.novelcharacter.app.data.model.ColorOverrideRow
+import com.novelcharacter.app.util.stringOr
 
 /**
  * 편집 폼이 들고 있는 **저장 전 짝** — (필드, 칸, 말 키)마다 세 상태 중 하나
@@ -108,8 +109,8 @@ class OwnerColorEdits {
                 for (i in 0 until array.length()) {
                     val o = array.getJSONObject(i)
                     val fieldId = o.getLong("field")
-                    val slot = o.optString("slot")
-                    val word = o.optString("word").ifBlank { o.getString("key") }
+                    val slot = o.stringOr("slot")
+                    val word = o.stringOr("word").ifBlank { o.getString("key") }
                     if (o.isNull("color")) revert(fieldId, slot, word) else set(fieldId, slot, word, o.getString("color"))
                 }
             }.onFailure { clearAll() }
