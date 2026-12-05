@@ -371,6 +371,11 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                 val rewrites = library.planColorSlotRewrites(old, row, preview) ?: throw StaleColorPropagation()
                 row.id to rewrites
             }.toMap()
+            // 짝은 값을 다시 쓰기 **전에** 계획한다(설계 4-1) — 보이던 키가 바꾸기 전 값에서 나와야 한다.
+            val overrideSwaps = writes.updates.mapNotNull { row ->
+                val preview = previews[row.id] ?: return@mapNotNull null
+                library.planColorOverrideSlotSwap(oldById.getValue(row.id), preview.edits)?.let { row.id to it }
+            }.toMap()
             if (colorRewrites.isNotEmpty() && templateDao.getByCode(template.code) != template) {
                 throw StaleColorPropagation()
             }
@@ -381,11 +386,15 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                         field.id to changes.map { it.reversed() }
                     }
                 }.toMap()
-                trash.snapshotFieldDefinitions(universeId, backups, template.name, restore)
+                val swapRestore = backups.mapNotNull { field -> overrideSwaps[field.id]?.let { field.id to it.reversed() } }.toMap()
+                trash.snapshotFieldDefinitions(universeId, backups, template.name, restore, swapRestore)
             }
             for (row in writes.updates) {
                 colorRewrites[row.id]?.let { changes ->
                     if (!library.applyColorSlotRewrites(oldById.getValue(row.id), changes)) throw StaleColorPropagation()
+                }
+                overrideSwaps[row.id]?.let { swap ->
+                    if (!library.applyColorOverrideSwap(swap)) throw StaleColorPropagation()
                 }
                 fieldDao.update(row)
             }

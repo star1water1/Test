@@ -893,7 +893,8 @@ class TrashRepository(
         universeId: Long?,
         fields: List<FieldDefinition>,
         sourceName: String,
-        colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null
+        colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null,
+        colorOverrideSwaps: Map<Long, com.novelcharacter.app.data.model.ColorOverrideSwap>? = null
     ) {
         if (fields.isEmpty()) return
         // 전역 구역(무소속 — B-119 확장)의 백업은 세계관 code가 없다. 복원이 code로 세계관을
@@ -906,7 +907,8 @@ class TrashRepository(
             sourceName = sourceName,
             refs = EntityRefs(universeCode = uCode),
             globalScope = universeId == null,
-            colorSlotRewrites = colorSlotRewrites?.takeIf { it.isNotEmpty() }
+            colorSlotRewrites = colorSlotRewrites?.takeIf { it.isNotEmpty() },
+            colorOverrideSwaps = colorOverrideSwaps?.filterValues { !it.isEmpty }?.takeIf { it.isNotEmpty() }
         )
         insertSnapshot(
             TrashSnapshot.TYPE_FIELD_DEFINITION,
@@ -4172,13 +4174,20 @@ class TrashRepository(
         }
 
         val slotRewrites = data.colorSlotRewrites.orEmpty()
-        val slotValuesChanged = if (previewOnly || slotRewrites.isEmpty()) false else {
+        val overrideSwaps = data.colorOverrideSwaps.orEmpty()
+        val slotValuesChanged = if (previewOnly || (slotRewrites.isEmpty() && overrideSwaps.isEmpty())) false else {
             val library = FieldValueLibraryRepository(db)
             val livingByBackup = targets.associate { (living, backup) -> backup.id to living }
             slotRewrites.any { (id, rewrites) ->
                 val living = livingByBackup[id]
                 living == null || living.id != id || !library.canApplyColorSlotRewrites(living, rewrites)
-            }
+            } ||
+                // 짝도 값과 같은 자리에서 "후 상태 그대로인가"를 본다 — 그 뒤에 고친 짝을 조용히 덮지 않는다(4-1).
+                overrideSwaps.any { (id, swap) ->
+                    @Suppress("SENSELESS_COMPARISON")
+                    val living = livingByBackup[id]
+                    swap == null || living == null || living.id != id || !library.canApplyColorOverrideSwap(swap)
+                }
         }
         return FieldDefinitionPlan(
             data = data,
@@ -4220,14 +4229,19 @@ class TrashRepository(
             universeId,
             plan.targets.map { it.first },
             plan.data.sourceName.orEmpty(),
-            plan.data.colorSlotRewrites?.mapValues { (_, rewrites) -> rewrites.map { it.reversed() } }
+            plan.data.colorSlotRewrites?.mapValues { (_, rewrites) -> rewrites.map { it.reversed() } },
+            plan.data.colorOverrideSwaps?.mapValues { (_, swap) -> swap.reversed() }
         )
 
         val slotRewrites = plan.data.colorSlotRewrites.orEmpty()
+        val overrideSwaps = plan.data.colorOverrideSwaps.orEmpty()
         val library = FieldValueLibraryRepository(db)
         for ((living, backup) in plan.targets) {
             slotRewrites[backup.id]?.let { rewrites ->
                 check(library.applyColorSlotRewrites(living, rewrites)) { "Color slot values changed during restore" }
+            }
+            overrideSwaps[backup.id]?.let { swap ->
+                check(library.applyColorOverrideSwap(swap)) { "Color overrides changed during restore" }
             }
             // 되돌리는 것은 **정의뿐이다.** id·universeId·entityType·key는 살아 있는 행의 것을
             // 유지하고, `displayOrder`도 그렇다 — 덮어쓰기가 순서를 건드리지 않았으므로
