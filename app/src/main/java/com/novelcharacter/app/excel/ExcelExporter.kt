@@ -2445,6 +2445,9 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             for ((key, rows) in ownerColorRows) {
                 if (key.first != kind) continue
                 val owner = owners[key.second] ?: continue
+                // 코드 없는 주인(코드가 null인 옛 사건)의 짝은 싣지 않는다 — 가져오기가 주인을 확정할 수 없어
+                // 그 행은 늘 막음 행이 되고, 덮어쓰기 가드까지 막는다.
+                if (owner.first.isBlank()) continue
                 val fd = fieldsById[key.third] ?: continue
                 rows.forEach { lines += Line(kind, owner.first, owner.second, fd, it, owner.third) }
             }

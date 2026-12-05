@@ -113,6 +113,32 @@ class ColorOverrideSheetTest {
         assertTrue(OverwriteGuard.cascadeBlockers(listOf(child.copy(blockedRows = 0))).isEmpty())
     }
 
+    /** 같은 짝을 한 줄은 세계관코드로, 한 줄은 이름으로 적어도 — 찾고 보면 같은 짝이라 둘 다 막는다. */
+    @Test fun theSamePairByCodeAndByNameIsADuplicate() {
+        val v = verdict(row(1, uCode = "w", uName = ""), row(2, uCode = "", uName = "W", color = "#00ff00"))
+        assertEquals(listOf(1, 2), v.blocked.filter { it.reason == Reason.DUPLICATE }.map { it.row })
+        assertTrue(v.entries.isEmpty())
+        // 가드(꼴만)는 id를 모르므로 이 둘을 막지 않는다 — 서로 다른 주인을 0으로 묶어 막지 않게.
+        val guard = runBlocking {
+            ColorOverrideSheet.verdict(headers, sequenceOf(row(1, owner = "a"), row(2, owner = "b")), ColorOverrideSheet.ShapeOnly)
+        }
+        assertTrue(guard.clean)
+    }
+
+    /** 막음 행은 제 종류의 주인 삭제만 막는다 — 사건 행의 오타가 캐릭터 덮어쓰기를 막지 않는다. */
+    @Test fun aBlockedRowOnlyGuardsItsOwnKind() {
+        val v = runBlocking {
+            ColorOverrideSheet.verdict(
+                headers,
+                sequenceOf(row(1, kind = "사건", owner = "e1", color = "??"), row(2, kind = "고양이"), row(3, owner = "ann")),
+                ColorOverrideSheet.ShapeOnly
+            )
+        }
+        assertEquals(listOf(Kind.EVENT, null), v.blocked.map { it.kind })
+        assertEquals(1, v.blockedFor(setOf(Kind.CHARACTER)))  // 종류를 모르는 행만
+        assertEquals(2, v.blockedFor(setOf(Kind.EVENT)))
+    }
+
     @Test fun kindAcceptsStoredValues() {
         assertEquals(Kind.EVENT, Kind.of("event"))
         assertNull(Kind.of("x"))
