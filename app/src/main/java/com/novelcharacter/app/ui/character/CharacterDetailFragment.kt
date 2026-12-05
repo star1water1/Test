@@ -17,6 +17,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.asLiveData
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -314,6 +315,16 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 cachedCharacter = it
                 displayCharacter(it)
             }
+        }
+
+        // 캐릭터의 색 짝 — 글자 값은 그대로인 채 색만 바뀌어도 견본을 다시 그린다(설계 color_owner_override 5-1).
+        val overrideDao = (requireActivity().application as com.novelcharacter.app.NovelCharacterApp)
+            .database.characterColorOverrideDao()
+        overrideDao.observeByOwner(characterId).asLiveData().observe(viewLifecycleOwner) { rows ->
+            val grouped = rows.groupBy { it.fieldDefinitionId }
+            if (grouped == fieldRenderer.colorOverrides) return@observe
+            fieldRenderer.colorOverrides = grouped
+            cachedCharacter?.let { displayCharacter(it) }
         }
 
         viewModel.getTagsByCharacter(characterId).observe(viewLifecycleOwner) { tags ->

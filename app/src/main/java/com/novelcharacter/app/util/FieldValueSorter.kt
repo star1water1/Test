@@ -88,7 +88,20 @@ object FieldValueSorter {
      * `banana`보다 뒤에 섰고, 사용자는 자기 데이터에 `apple`이 있는데도 앞에 안 오는
      * 이유를 알 수 없었다. 한글만 든 값은 답이 바뀌지 않는다.
      */
-    fun textValue(field: FieldDefinition, rawValue: String, namedColor: (String) -> Int? = { null }): String? {
+    fun textValue(
+        field: FieldDefinition,
+        rawValue: String,
+        /** 이 주인의 색 짝 — 있으면 색 정렬이 주인의 색 → 말의 색 → 사전 순으로 읽는다(설계 color_owner_override 5장). */
+        colorOverrides: List<com.novelcharacter.app.data.model.ColorOverrideRow> = emptyList(),
+        namedColor: (String) -> Int? = { null }
+    ): String? {
+        if (field.fieldType == FieldType.COLOR && colorOverrides.isNotEmpty()) {
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+            val resolution = com.novelcharacter.app.util.color.ColorResolution.of(mode, colorOverrides, namedColor)
+            return com.novelcharacter.app.util.color.ColorValue.parseList(rawValue, mode).mapNotNull {
+                com.novelcharacter.app.util.color.ColorAnalytics.orderKey(resolution.resolve(it))
+            }.minOrNull()
+        }
         val tokens = FieldValueTokenizer.tokenize(field, rawValue)
         if (field.fieldType == FieldType.COLOR) {
             return tokens.mapNotNull { token ->

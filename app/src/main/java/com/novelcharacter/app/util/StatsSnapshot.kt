@@ -69,6 +69,13 @@ data class StatsSnapshot(
     // 값 데이터 라이브러리 — 별칭 접기·표시 라벨·카테고리의 단일 소스 (구 valueLabels/valueCategories 대체)
     val valueEntries: List<com.novelcharacter.app.data.model.FieldValueEntry> = emptyList(),
     /**
+     * 주인의 색 짝 (설계 color_owner_override 5장 `ColorAnalytics`) — 색 통계가 짝이 있는 주인의 값을
+     * 접힌 표에서 빼어 그 주인의 색으로 따로 센다. 짝 수만큼만 늘어난다(8장 비용 축).
+     */
+    val characterColorOverrides: List<com.novelcharacter.app.data.model.CharacterColorOverride> = emptyList(),
+    val eventColorOverrides: List<com.novelcharacter.app.data.model.EventColorOverride> = emptyList(),
+    val novelColorOverrides: List<com.novelcharacter.app.data.model.NovelColorOverride> = emptyList(),
+    /**
      * 대결 축 목록 (B-117) — 순위 화면이 *"무엇으로 줄 세울까"*의 선택지에 싣는다.
      *
      * **싣는 것은 축이지 판이 아니다.** 판은 한 축에서만 수만 행이 될 수 있어 스냅샷에 담으면

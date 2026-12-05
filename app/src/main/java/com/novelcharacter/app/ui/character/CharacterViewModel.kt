@@ -340,7 +340,7 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     private val fieldFilterMemo = EpochMemo<List<FieldFilter>, Set<Long>> { filters ->
         FieldFilterHelper.applyFieldFilters(
             app.database.characterFieldValueDao(), app.database.fieldDefinitionDao(),
-            app.database.fieldValueEntryDao(), filters
+            app.database.fieldValueEntryDao(), filters, app.database.characterColorOverrideDao()
         ) { withContext(Dispatchers.IO) { runCatching { app.colorPackRepository.dictionary }.getOrNull() } }
     }
     // 태그 필터 → 매칭 캐릭터 id 집합(OR). 타깃 쿼리 사용(전체 스캔 제거). (태그 집합, character_tags 에폭) 키.
@@ -440,15 +440,22 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         val catalog = runCatching { app.colorPackRepository.dictionary }.getOrNull()
         val names = app.fieldValueLibraryRepository.entriesForFields(fields.keys)
             .mapValues { (_, entries) -> com.novelcharacter.app.util.color.ColorNames.owned(entries) }
-        val entries = characterRepository.getValuesForCharacters(characters.map { it.id })
+        val ids = characters.map { it.id }
+        val entries = characterRepository.getValuesForCharacters(ids)
             .filter { it.fieldDefinitionId in fields }.groupBy { it.characterId }
+        // 캐릭터의 색 짝이 먼저다(설계 color_owner_override 5장) — 목록 전체를 한 번에 읽는다.
+        val owned = app.fieldValueLibraryRepository.characterColorOverrides(ids)
         entries.mapValues { (_, rows) ->
             rows.sortedBy { fields.getValue(it.fieldDefinitionId).displayOrder }.mapNotNull { row ->
                 val field = fields.getValue(row.fieldDefinitionId)
-                val token = com.novelcharacter.app.util.FieldValueTokenizer.tokenize(field, row.value).firstNotNullOfOrNull { raw ->
-                    com.novelcharacter.app.util.color.ColorValue.parse(raw) { label ->
-                        names[field.id]?.get(com.novelcharacter.app.util.color.ColorNames.key(label)) ?: catalog?.named(label)?.entry?.rgb
-                    }.takeUnless { it is com.novelcharacter.app.util.color.ColorValue.Unreadable }
+                val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+                val resolution = com.novelcharacter.app.util.color.ColorResolution.of(
+                    mode, owned[row.characterId to field.id].orEmpty()
+                ) { label ->
+                    names[field.id]?.get(com.novelcharacter.app.util.color.ColorNames.key(label)) ?: catalog?.named(label)?.entry?.rgb
+                }
+                val token = com.novelcharacter.app.util.color.ColorValue.parseList(row.value, mode).firstNotNullOfOrNull { t ->
+                    resolution.resolve(t).takeUnless { it is com.novelcharacter.app.util.color.ColorValue.Unreadable }
                 }
                 token?.let { ColorDot(field.name, it) }
             }.take(com.novelcharacter.app.data.model.CardDisplayConfig.MAX_ON_CARD)
@@ -610,11 +617,13 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val named = if (colorIds.isEmpty()) emptyMap() else app.fieldValueLibraryRepository.entriesForFields(colorIds)
                     .mapValues { (_, entries) -> com.novelcharacter.app.util.color.ColorNames.owned(entries) }
+                val owned = if (colorIds.isEmpty()) emptyMap()
+                    else app.fieldValueLibraryRepository.characterColorOverrides(missing.map { it.id })
                 for (c in missing) {
                     val fv = stored[c.id]
                     val ownerFd = fv?.let { cache.fieldDefs[it.fieldDefinitionId] }
                     cache.text[c.id] =
-                        if (fv != null && ownerFd != null) FieldValueSorter.textValue(ownerFd, fv.value) { name ->
+                        if (fv != null && ownerFd != null) FieldValueSorter.textValue(ownerFd, fv.value, owned[c.id to ownerFd.id].orEmpty()) { name ->
                             named[ownerFd.id]?.get(com.novelcharacter.app.util.color.ColorNames.key(name))
                                 ?: palette?.named(name)?.entry?.rgb
                         } else null

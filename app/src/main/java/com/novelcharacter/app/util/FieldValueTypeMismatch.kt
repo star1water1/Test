@@ -68,7 +68,16 @@ object FieldValueTypeMismatch {
      *
      * 빈 값은 언제나 `null`이다(위 KDoc).
      */
-    fun reasonFor(fieldDef: FieldDefinition, value: String, namedColor: (String) -> Int? = { null }): Reason? {
+    fun reasonFor(
+        fieldDef: FieldDefinition,
+        value: String,
+        /**
+         * 그 주인의 색 짝 (칸, 토큰 글자) → 색 — 짝이 붙은 토큰은 읽을 수 있는 것으로 센다
+         * (설계 color_owner_override 5장). 주인이 없는 자리는 넘기지 않는다.
+         */
+        ownerColor: (slot: String?, raw: String) -> Int? = { _, _ -> null },
+        namedColor: (String) -> Int? = { null }
+    ): Reason? {
         if (value.isBlank()) return null
         return when (fieldDef.fieldType) {
             // 같은 질문이라 위임한다 — 두 벌로 적으면 전파가 센 것을 건강도가 못 찾는다.
@@ -96,7 +105,7 @@ object FieldValueTypeMismatch {
                 val tokens = ColorValue.parseList(value, mode)
                 when {
                     ColorValue.hasUnquotedRgb(value, mode) -> Reason.UNQUOTED_COLOR_RGB
-                    tokens.isEmpty() || tokens.any { ColorValue.parse(it.raw, namedColor) is ColorValue.Unreadable } -> Reason.NOT_A_COLOR
+                    tokens.isEmpty() || tokens.any { ownerColor(it.slot, it.raw) == null && ColorValue.parse(it.raw, namedColor) is ColorValue.Unreadable } -> Reason.NOT_A_COLOR
                     else -> null
                 }
             }

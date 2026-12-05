@@ -38,7 +38,12 @@ object ColorAnalytics {
     data class Source(
         val mode: ColorFieldConfig.Mode,
         val values: Map<String, Int>,
-        val labels: Map<String, Int> = emptyMap()
+        val labels: Map<String, Int> = emptyMap(),
+        /**
+         * 짝이 있는 주인의 값 하나씩 — (값 글자, 그 주인의 [ColorResolution]). [values]에서는 빠져 있어야 한다
+         * (설계 color_owner_override 5장: 접힌 표에서 빼어 따로 센다).
+         */
+        val owned: List<Pair<String, ColorResolution>> = emptyList()
     )
 
     data class Point(val rgb: Int, val hue: Double, val lightness: Double, val count: Int)
@@ -94,6 +99,21 @@ object ColorAnalytics {
         val overall = Counter()
         val slots = LinkedHashMap<String, Counter>()
         val samples = HashMap<Int, Sample>()
+        fun add(token: ColorValue.Token, color: ColorValue, n: Int) {
+            val rgb = when (color) {
+                is ColorValue.Exact -> color.rgb
+                is ColorValue.Approximate -> color.rgb
+                is ColorValue.Unreadable -> null
+            }
+            val sample = rgb?.let {
+                samples.getOrPut(it) {
+                    val lch = ColorSpace.toLch(it)
+                    Sample(lch, ColorFamily.of(lch))
+                }
+            }
+            overall.add(color, n, sample)
+            token.slot?.let { slots.getOrPut(it) { Counter() }.add(color, n, sample) }
+        }
         for (source in sources) {
             val parsed = HashMap<String, ColorValue>()
             for ((raw, n) in source.values) {
@@ -104,20 +124,11 @@ object ColorAnalytics {
                             source.labels[ColorNames.key(label)] ?: dictionary?.named(label)?.entry?.rgb
                         }
                     }
-                    val rgb = when (color) {
-                        is ColorValue.Exact -> color.rgb
-                        is ColorValue.Approximate -> color.rgb
-                        is ColorValue.Unreadable -> null
-                    }
-                    val sample = rgb?.let {
-                        samples.getOrPut(it) {
-                            val color = ColorSpace.toLch(it)
-                            Sample(color, ColorFamily.of(color))
-                        }
-                    }
-                    overall.add(color, n, sample)
-                    token.slot?.let { slots.getOrPut(it) { Counter() }.add(color, n, sample) }
+                    add(token, color, n)
                 }
+            }
+            for ((raw, resolution) in source.owned) {
+                for (token in ColorValue.parseList(raw, source.mode)) add(token, resolution.resolve(token), 1)
             }
         }
         return Result(overall.result(), slots.mapValues { it.value.result() })

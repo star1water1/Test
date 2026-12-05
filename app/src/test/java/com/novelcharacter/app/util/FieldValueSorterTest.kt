@@ -99,4 +99,22 @@ class FieldValueSorterTest {
         assertEquals(3.5, FieldValueSorter.numericValue(fd("NUMBER"), "3.5", null)!!, 0.0001)
         assertNull(FieldValueSorter.numericValue(fd("NUMBER"), "숫자아님", null))
     }
+
+    // ===== 색 정렬은 캐릭터의 색을 먼저 본다 (설계 color_owner_override 5장) =====
+
+    @Test
+    fun textValue_colorUsesTheOwnersColorFirst() {
+        val color = fd("COLOR")
+        val pair = com.novelcharacter.app.data.model.CharacterColorOverride(
+            characterId = 1, fieldDefinitionId = 1, wordKey = "금발", word = "금발", colorCode = "#2E5A9C"
+        )
+        val named: (String) -> Int? = { if (it == "금발") 0xF4E3A1 else null }
+        val shared = FieldValueSorter.textValue(color, "금발", namedColor = named)
+        val owned = FieldValueSorter.textValue(color, "금발", listOf(pair), named)
+        assertEquals(
+            com.novelcharacter.app.util.color.ColorAnalytics.orderKey(com.novelcharacter.app.util.color.ColorValue.parse("#2E5A9C")),
+            owned
+        )
+        assert(shared != owned)
+    }
 }

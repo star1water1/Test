@@ -571,7 +571,8 @@ class DuelViewModel(application: Application) : AndroidViewModel(application) {
                 app.database.characterFieldValueDao(),
                 app.database.fieldDefinitionDao(),
                 app.database.fieldValueEntryDao(),
-                customFilters
+                customFilters,
+                app.database.characterColorOverrideDao()
             )
         }
         val systemKeys = resolved.mapNotNull { it.column?.key }

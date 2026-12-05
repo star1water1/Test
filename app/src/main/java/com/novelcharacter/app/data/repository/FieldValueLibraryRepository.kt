@@ -99,6 +99,21 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         SqlInChunks.flat(fieldDefIds.distinct()) { entryDao.getForFields(it) }
             .groupBy { it.fieldDefinitionId }
 
+    /**
+     * 캐릭터들의 색 짝을 (캐릭터, 필드)로 묶어 한 번에 읽는다 (IN 청크) — 목록 카드 점·통계·검색·정렬이
+     * 주인마다 [com.novelcharacter.app.util.color.ColorResolution]을 만들 때 쓴다(설계 color_owner_override 8장).
+     */
+    suspend fun characterColorOverrides(characterIds: Collection<Long>): Map<Pair<Long, Long>, List<com.novelcharacter.app.data.model.CharacterColorOverride>> =
+        com.novelcharacter.app.util.color.ColorResolution.group(
+            SqlInChunks.flat(characterIds.distinct()) { db.characterColorOverrideDao().getByOwners(it) }
+        )
+
+    /** 필드 하나의 캐릭터 색 짝 전부를 (캐릭터, 필드)로 묶는다 — 쉬는 짝 포함. */
+    suspend fun characterColorOverridesForFields(fieldIds: Collection<Long>): Map<Pair<Long, Long>, List<com.novelcharacter.app.data.model.CharacterColorOverride>> =
+        com.novelcharacter.app.util.color.ColorResolution.group(
+            SqlInChunks.flat(fieldIds.distinct()) { db.characterColorOverrideDao().getByFields(it) }
+        )
+
     /** 필드 집합의 해석기 일괄 생성 (IN 청크) — 통계 스냅샷·엑셀 임포트용 */
     suspend fun resolversForFields(fieldDefIds: Collection<Long>): Map<Long, FieldValueResolver> {
         val entries = entriesForFields(fieldDefIds)
