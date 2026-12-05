@@ -1123,18 +1123,23 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 // '색 짝'(캐릭터별 색 — 설계 color_owner_override 7-3·7-4) — 주인 표를 통째로 지우면 짝은 FK CASCADE로
                 // 함께 사라진다. 지우기 전에 모두 적어 두었다가 가져온 뒤 되살리므로([restoreColorSnapshot]), '색 짝' 시트의
                 // 상태(없음·막음 행)는 주인 삭제를 막지 않는다. 막는 것은 되살릴 주인이 다시 생기지 않는 경우뿐이다 —
-                // 이번 가져오기에서 빠진 종류(notSelected)와 주인 시트가 이 파일에 없는 종류(keptOwner).
+                // 이번 가져오기에서 빠진 종류(notSelected), 주인 시트가 이 파일에 없는 종류(keptOwner), 그리고 코드로 다시
+                // 찾을 수 없는 짝(withoutCode — 코드 없는 옛 사건·코드 없는 세계관의 필드: 지우면 되살릴 열쇠가 없다).
                 val colorKinds = colorKindsOf(effectiveOptions)
                 val colorInFile = colorOwnerKindsInFile(workbook)
                 // 아래 어떤 통삭제보다 먼저 — 지워지면 코드로 다시 찾을 길이 없다.
                 colorSnapshot = snapshotColorOverrides()
-                fun colorChild(sql: String, vararg kinds: ColorOverrideSheet.Kind) = OverwriteGuard.CascadeChild(
+                fun colorChild(sql: String, vararg kinds: ColorOverrideSheet.Kind, scoped: Boolean = false) = OverwriteGuard.CascadeChild(
                     label = ColorOverrideSheet.SHEET_NAME,
                     existing = countRows(sql),
                     source = RestoreSource.HAS_ROWS,
                     notSelected = kinds.any { it !in colorKinds },
                     // 주인 시트가 이 파일에 없는 종류 — 주인은 남는데 짝만 필드와 함께 사라지고, 이 파일은 그 짝을 싣지 않았다
-                    keptOwner = kinds.any { it !in colorInFile }
+                    keptOwner = kinds.any { it !in colorInFile },
+                    withoutCode = colorSnapshot.any { s ->
+                        s.kind in kinds && (!scoped || s.universeCode != null) &&
+                            (s.ownerCode.isNullOrBlank() || s.universeCode?.isBlank() == true)
+                    }
                 )
                 // 캐릭터는 세계관별 시트 + 미분류 시트로 나뉘므로 별도 판정
                 // 캐릭터 시트도 같은 규칙이다(B-88) — 헤더만 있는 시트는 복원 재료가 아니다.
@@ -1492,9 +1497,9 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                                 keptValues("사건 필드값", "event_field_values"),
                                 // 세계관 필드에 붙은 짝 — 필드가 CASCADE로 지워지면 함께 사라진다. 종류마다 따로 본다:
                                 // 이번 가져오기에서 빠진 종류의 짝은 이 파일로 되살아나지 않는다(notSelected).
-                                colorChild("SELECT COUNT(*) FROM character_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.CHARACTER),
-                                colorChild("SELECT COUNT(*) FROM novel_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.NOVEL),
-                                colorChild("SELECT COUNT(*) FROM event_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.EVENT)
+                                colorChild("SELECT COUNT(*) FROM character_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.CHARACTER, scoped = true),
+                                colorChild("SELECT COUNT(*) FROM novel_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.NOVEL, scoped = true),
+                                colorChild("SELECT COUNT(*) FROM event_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.EVENT, scoped = true)
                             )
                         )
                     } else emptyList()

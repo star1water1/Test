@@ -234,4 +234,19 @@ class ColorOverrideExcelTest {
         assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
         assertTrue(result.warnings.joinToString("\n"), result.warnings.none { "되살리지 못했습니다" in it })
     }
+
+    /**
+     * 연표 시트가 있어도 코드 없는 옛 사건의 짝은 되살릴 열쇠가 없다 — 사건 통삭제를 막아 그 색을 지킨다(Codex 검토).
+     * 내보내기가 코드 없는 주인의 짝을 싣지 않으므로, 손대지 않은 내보내기 파일로도 생기는 경우다.
+     */
+    @Test fun aCodeLessEventPairBlocksTheEventWipe() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = null))
+        db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
+            wordKey = "Ash", word = "Ash", colorCode = "#444444"))
+        val result = import(exported { _, _ -> }, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "코드 없는 임자" in it })
+    }
 }

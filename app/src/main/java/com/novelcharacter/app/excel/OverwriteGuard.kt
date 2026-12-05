@@ -79,14 +79,19 @@ object OverwriteGuard {
         val source: RestoreSource,
         val missingColumns: List<String> = emptyList(),
         val notSelected: Boolean = false,
-        val keptOwner: Boolean = false
+        val keptOwner: Boolean = false,
+        /**
+         * 코드로 다시 찾을 수 없는 값이 있다 — 부모를 지우면 이 파일로 되살릴 길이 없다. '색 짝'이 쓴다:
+         * 코드가 없는 옛 사건의 짝은 내보내지 않고, 보관해 두어도 다시 생긴 사건(새 코드)과 이을 수 없다.
+         */
+        val withoutCode: Boolean = false
     )
 
     /** 부모 통삭제를 **막는** 자식들 — 지금 데이터가 있는데 이 파일로 되살릴 수 없는 것. */
     fun cascadeBlockers(children: List<CascadeChild>): List<CascadeChild> =
         children.filter { c ->
             c.existing > 0 && (
-                c.notSelected || c.keptOwner ||
+                c.notSelected || c.keptOwner || c.withoutCode ||
                     c.source != RestoreSource.HAS_ROWS || c.missingColumns.isNotEmpty()
                 )
         }
@@ -100,6 +105,7 @@ object OverwriteGuard {
             val why = when {
                 b.notSelected -> "가져올 항목에서 빠짐"
                 b.keptOwner -> "임자를 남겨 둠"
+                b.withoutCode -> "코드 없는 임자의 값이 있음"
                 b.source == RestoreSource.MISSING -> "시트 없음"
                 b.source == RestoreSource.EMPTY -> "데이터 행 없음"
                 else -> b.missingColumns.joinToString("·") { "'$it'" } + " 열 없음"
