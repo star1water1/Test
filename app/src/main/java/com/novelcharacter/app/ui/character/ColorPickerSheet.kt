@@ -231,7 +231,9 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     /** 칸의 실제 색 — 주인의 색 → (창 안의) 공통 기본색 → 말의 색·사전. */
     private fun shown(i: Int): ColorValue {
         val raw = state.current(i)
-        val rgb = ownerRgb(i) ?: commonDrafts[i]?.takeIf { wordOf(i) != null }?.let(ColorValue::exactRgb)
+        // 주인의 색은 사용자가 고른 색이라 정확으로 보인다(설계 6-2) — 공통 기본색은 말의 색이라 종전대로 대략.
+        ownerRgb(i)?.let { return ColorValue.Exact(raw, it) }
+        val rgb = commonDrafts[i]?.takeIf { wordOf(i) != null }?.let(ColorValue::exactRgb)
         return if (rgb != null) ColorValue.Approximate(raw, rgb, ColorFamily.of(rgb)) else parse(raw)
     }
 
@@ -856,7 +858,8 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         info.addView(label(title).apply { showSwatch(color); maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
         if (details.isNotBlank()) info.addView(label(details, 12))
         footer.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        if (color is ColorValue.Exact && requireArguments().getBoolean("allowName", true)) {
+        // 주인의 색은 말에 붙은 색이지 이름 지을 색 코드가 아니다 — 정확으로 보여도 이름 짓기는 값이 색 코드일 때만.
+        if (color is ColorValue.Exact && !ownedHere && requireArguments().getBoolean("allowName", true)) {
             footer.addView(button("✎") { nameColor(color.rgb) }.apply { contentDescription = getString(R.string.color_name_action) })
         }
         val changed = (state.drafts.keys + initialDrafts.keys).filter { state.drafts[it] != initialDrafts[it] }

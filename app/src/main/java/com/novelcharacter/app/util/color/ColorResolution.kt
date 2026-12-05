@@ -41,7 +41,9 @@ class ColorResolution private constructor(
     fun resolveWithSource(slot: String?, raw: String): Resolved {
         val text = raw.trim()
         ColorValue.exactRgb(text)?.let { return Resolved(ColorValue.Exact(raw, it), Source.CODE) }
-        ownerRgb(slot, text)?.let { return Resolved(ColorValue.Approximate(raw, it, ColorFamily.of(it)), Source.OWNER) }
+        // 주인의 색은 사용자가 고른 색이라 **정확**이다(설계 6-2) — 출처는 [Source.OWNER]가 따로 든다.
+        // `raw`는 말 그대로 둔다: [ColorValue.Exact]의 raw가 색 코드라고 기대하는 자리는 출처를 먼저 본다.
+        ownerRgb(slot, text)?.let { return Resolved(ColorValue.Exact(raw, it), Source.OWNER) }
         return when (val parsed = ColorValue.parse(raw, namedColor)) {
             is ColorValue.Unreadable -> Resolved(parsed, Source.NONE)
             else -> Resolved(parsed, Source.NAMED)
@@ -61,7 +63,7 @@ class ColorResolution private constructor(
 
     /**
      * 값들의 읽기 수 — [ColorValue.count]와 같되 주인의 색을 먼저 본다.
-     * 주인의 색이 붙은 토큰은 '대략'으로 센다(말의 색과 같은 갈래).
+     * 주인의 색이 붙은 토큰은 '정확'으로 센다 — 사용자가 고른 색이다(설계 6-2).
      */
     fun count(values: Iterable<String>): ColorValue.Counts {
         var exact = 0

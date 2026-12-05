@@ -193,7 +193,7 @@ internal class ColorFieldInput(
         editor.layout.startIconContentDescription = context.getString(R.string.color_picker_full_spectrum)
         editor.layout.helperText = when {
             resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER ->
-                ownerHelp(raw, (value as ColorValue.Approximate).rgb)
+                ownerHelp(raw, (value as ColorValue.Exact).rgb)
             value is ColorValue.Exact -> nameOf(value).takeUnless { it == ColorValue.format(value.rgb) }
             value is ColorValue.Approximate -> context.getString(R.string.color_input_approximate_help, value.family.label)
             else -> if (raw.isBlank()) context.getString(R.string.color_input_empty_help)
@@ -239,7 +239,8 @@ internal class ColorFieldInput(
             val resolved = resolution.resolveWithSource(null, token.raw)
             val value = resolved.value
             val owned = resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER
-            val label = if (value is ColorValue.Exact) nameOf(value) else if (owned) token.raw + " ●" else token.raw
+            // 주인의 색도 '정확'이라 출처를 먼저 본다 — 값은 말 그대로 보인다(색 이름으로 바꿔 보이지 않는다).
+            val label = if (owned) token.raw + " ●" else if (value is ColorValue.Exact) nameOf(value) else token.raw
             chips.addView(colorChip(value, label).apply {
                 isCloseIconVisible = true
                 closeIconContentDescription = context.getString(R.string.color_remove_item, label)
