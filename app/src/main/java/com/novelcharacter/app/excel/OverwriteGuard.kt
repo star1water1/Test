@@ -81,17 +81,17 @@ object OverwriteGuard {
         val notSelected: Boolean = false,
         val keptOwner: Boolean = false,
         /**
-         * 시트는 읽히나 **되살릴 수 없는 행**(읽을 수 없는 색·필수 칸 빈 행·중복)의 수 — '색 짝'이 쓴다
-         * (설계 color_owner_override 7-3: 병합에서 '기존 유지'를 약속한 행을 덮어쓰기가 부모째 지우면 안 된다).
+         * 코드로 다시 찾을 수 없는 값이 있다 — 부모를 지우면 이 파일로 되살릴 길이 없다. '색 짝'이 쓴다:
+         * 코드가 없는 옛 사건의 짝은 내보내지 않고, 보관해 두어도 다시 생긴 사건(새 코드)과 이을 수 없다.
          */
-        val blockedRows: Int = 0
+        val withoutCode: Boolean = false
     )
 
     /** 부모 통삭제를 **막는** 자식들 — 지금 데이터가 있는데 이 파일로 되살릴 수 없는 것. */
     fun cascadeBlockers(children: List<CascadeChild>): List<CascadeChild> =
         children.filter { c ->
             c.existing > 0 && (
-                c.notSelected || c.keptOwner || c.blockedRows > 0 ||
+                c.notSelected || c.keptOwner || c.withoutCode ||
                     c.source != RestoreSource.HAS_ROWS || c.missingColumns.isNotEmpty()
                 )
         }
@@ -105,9 +105,9 @@ object OverwriteGuard {
             val why = when {
                 b.notSelected -> "가져올 항목에서 빠짐"
                 b.keptOwner -> "임자를 남겨 둠"
+                b.withoutCode -> "코드 없는 임자의 값이 있음"
                 b.source == RestoreSource.MISSING -> "시트 없음"
                 b.source == RestoreSource.EMPTY -> "데이터 행 없음"
-                b.missingColumns.isEmpty() && b.blockedRows > 0 -> "읽을 수 없는 행 ${b.blockedRows}개"
                 else -> b.missingColumns.joinToString("·") { "'$it'" } + " 열 없음"
             }
             "'${b.label}' ${b.existing}건($why)"

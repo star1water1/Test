@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * '색 짝' 시트 판정(설계 docs/color_owner_override_design_2026-12.md 7-4) — 미리보기·가져오기·덮어쓰기 가드가 함께 읽는 하나.
+ * '색 짝' 시트 판정(설계 docs/color_owner_override_design_2026-12.md 7-4) — 미리보기와 가져오기가 함께 읽는 하나.
  */
 class ColorOverrideSheetTest {
     private val headers = ColorOverrideSheet.spec().columns.map { it.header }
@@ -97,46 +97,17 @@ class ColorOverrideSheetTest {
         assertTrue(v.clean)
     }
 
-    /** 가드는 지우기 전이라 주인·필드를 아직 찾을 수 없다 — 행의 꼴만 보고 같은 답을 낸다. */
-    @Test fun theGuardSeesOnlyTheShapeOfRows() {
-        val ok = runBlocking { ColorOverrideSheet.verdict(headers, sequenceOf(row(1, owner = "new-in-file", key = "new")), ColorOverrideSheet.ShapeOnly) }
-        assertTrue(ok.clean)
-        val bad = runBlocking { ColorOverrideSheet.verdict(headers, sequenceOf(row(1, color = "??")), ColorOverrideSheet.ShapeOnly) }
-        assertFalse(bad.clean)
-        assertEquals(1, bad.blocked.size)
-    }
-
-    @Test fun aBlockedChildStopsTheOwnerWipe() {
-        val child = OverwriteGuard.CascadeChild("색 짝", existing = 3, source = RestoreSource.HAS_ROWS, blockedRows = 1)
-        assertEquals(listOf(child), OverwriteGuard.cascadeBlockers(listOf(child)))
-        assertTrue(OverwriteGuard.describeBlockers(listOf(child)).contains("읽을 수 없는 행 1개"))
-        assertTrue(OverwriteGuard.cascadeBlockers(listOf(child.copy(blockedRows = 0))).isEmpty())
-    }
-
     /** 같은 짝을 한 줄은 세계관코드로, 한 줄은 이름으로 적어도 — 찾고 보면 같은 짝이라 둘 다 막는다. */
     @Test fun theSamePairByCodeAndByNameIsADuplicate() {
         val v = verdict(row(1, uCode = "w", uName = ""), row(2, uCode = "", uName = "W", color = "#00ff00"))
         assertEquals(listOf(1, 2), v.blocked.filter { it.reason == Reason.DUPLICATE }.map { it.row })
         assertTrue(v.entries.isEmpty())
-        // 가드(꼴만)는 id를 모르므로 이 둘을 막지 않는다 — 서로 다른 주인을 0으로 묶어 막지 않게.
-        val guard = runBlocking {
-            ColorOverrideSheet.verdict(headers, sequenceOf(row(1, owner = "a"), row(2, owner = "b")), ColorOverrideSheet.ShapeOnly)
-        }
-        assertTrue(guard.clean)
     }
 
-    /** 막음 행은 제 종류의 주인 삭제만 막는다 — 사건 행의 오타가 캐릭터 덮어쓰기를 막지 않는다. */
-    @Test fun aBlockedRowOnlyGuardsItsOwnKind() {
-        val v = runBlocking {
-            ColorOverrideSheet.verdict(
-                headers,
-                sequenceOf(row(1, kind = "사건", owner = "e1", color = "??"), row(2, kind = "고양이"), row(3, owner = "ann")),
-                ColorOverrideSheet.ShapeOnly
-            )
-        }
+    /** 막음 행은 제 종류를 든다 — `대상` 칸을 읽지 못한 행만 종류가 없다. */
+    @Test fun aBlockedRowKeepsItsKind() {
+        val v = verdict(row(1, kind = "사건", owner = "e1", color = "??"), row(2, kind = "고양이"), row(3, owner = "ann"))
         assertEquals(listOf(Kind.EVENT, null), v.blocked.map { it.kind })
-        assertEquals(1, v.blockedFor(setOf(Kind.CHARACTER)))  // 종류를 모르는 행만
-        assertEquals(2, v.blockedFor(setOf(Kind.EVENT)))
     }
 
     @Test fun kindAcceptsStoredValues() {

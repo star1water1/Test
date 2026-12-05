@@ -114,13 +114,22 @@ class ColorOverrideExcelTest {
         assertEquals(mapOf("Gold" to "#FFD700"), pairs())
     }
 
-    @Test fun unreadableColorKeepsTheOldColorAndBlocksTheOverwriteWipe() = runBlocking {
-        val wb = exported { _, sheet ->
+    /**
+     * 읽을 수 없는 색 행은 그 짝의 기존 색을 남긴다. 그 행 때문에 캐릭터 통삭제를 막지는 않는다 — 통삭제가 지운 짝은
+     * 가져온 뒤 되살린다. 그래서 파일에서 뺀 캐릭터는 색 코드 오타 하나와 상관없이 지워진다.
+     */
+    @Test fun unreadableColorKeepsTheOldColorWithoutBlockingTheOverwriteWipe() = runBlocking {
+        db.characterDao().insert(Character(id = 102, name = "Cid", novelId = 10, code = "cid"))
+        val wb = exported { book, sheet ->
             sheet.getRow(sheet.rowOf("Harbor Skylight")).getCell(sheet.column(ColorOverrideSheet.COL_COLOR)).setCellValue("bluish")
+            val chars = book.getSheet("World")
+            val nameCol = chars.column("이름")
+            chars.removeRow(chars.getRow((1..chars.lastRowNum).first { chars.getRow(it)?.getCell(nameCol)?.stringCellValue == "Cid" }))
         }
         val result = import(wb, ImportStrategy.OVERWRITE)
         assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
-        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "읽을 수 없는 행 1개" in it })
+        assertEquals(listOf("ann", "bob"), db.characterDao().getAllCharactersList().map { it.code }.sorted())
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.none { "읽을 수 없는 행" in it && "유지" in it })
     }
 
     @Test fun cleanOverwriteRemovesPairsTheSheetDoesNotList() = runBlocking {
@@ -207,11 +216,52 @@ class ColorOverrideExcelTest {
             chars.removeRow(chars.getRow((1..chars.lastRowNum).first { chars.getRow(it)?.getCell(nameCol)?.stringCellValue == "Bob" }))
         }
         val result = import(wb, ImportStrategy.OVERWRITE)
-        if (db.characterDao().getAllCharactersList().none { it.code == "bob" }) {
-            assertEquals(mapOf("Harbor Skylight" to "#2E5A9C"), pairs())
-            assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "되살리지 못했습니다" in it })
-        } else {
-            assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
-        }
+        // 막음 행이 캐릭터 통삭제를 막지 않으므로 Bob은 늘 지워진다 — 그 색은 되살릴 자리가 없다.
+        assertTrue(db.characterDao().getAllCharactersList().none { it.code == "bob" })
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C"), pairs())
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "색 짝 1개는" in it && "되살리지 못했습니다" in it })
+    }
+
+    /** 코드가 없는 옛 사건의 짝은 지워지지 않았으면 '되살리지 못함'으로 세지 않는다 — 그대로 있다. */
+    @Test fun anUntouchedPairOfAnOwnerWithoutCodeIsNotReportedLost() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = null))
+        db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
+            wordKey = "Ash", word = "Ash", colorCode = "#444444"))
+        val wb = exported { book, _ -> book.removeSheetAt(book.getSheetIndex(timelineSpec(emptyList()).sheetName)) }
+        val result = import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.none { "되살리지 못했습니다" in it })
+    }
+
+    /**
+     * 연표 시트가 있어도 코드 없는 옛 사건의 짝은 되살릴 열쇠가 없다 — 사건 통삭제를 막아 그 색을 지킨다(Codex 검토).
+     * 내보내기가 코드 없는 주인의 짝을 싣지 않으므로, 손대지 않은 내보내기 파일로도 생기는 경우다.
+     */
+    @Test fun aCodeLessEventPairBlocksTheEventWipe() = runBlocking {
+        addCodeLessEventPair()
+        val result = import(exported { _, _ -> }, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "코드 없는 임자" in it })
+        // 깨끗한 시트의 '시트에 없는 짝 지우기'도 이 짝을 건드리지 않는다 — 시트에 실릴 수 없는 짝이다.
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.none { "파일에 없는 색 짝" in it && "지웠습니다" in it })
+    }
+
+    /** Codex가 든 모양 그대로 — '색 짝' 시트가 없는 파일이어도 같다. */
+    @Test fun aCodeLessEventPairSurvivesAFileWithoutTheColorSheet() = runBlocking {
+        addCodeLessEventPair()
+        val wb = exported { book, _ -> book.removeSheetAt(book.getSheetIndex(ColorOverrideSheet.SHEET_NAME)) }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+    }
+
+    private suspend fun addCodeLessEventPair() {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = null))
+        db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
+            wordKey = "Ash", word = "Ash", colorCode = "#444444"))
     }
 }
