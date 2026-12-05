@@ -14,6 +14,7 @@ import com.novelcharacter.app.data.model.FieldValueEntry
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.FieldValueLibraryRepository
+import com.novelcharacter.app.data.repository.TrashPayloadCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,7 +95,7 @@ class ColorOverrideRenameTest {
         assertEquals(1, result.report.colorOverridesCollapsed)
         assertEquals(1, editBackups())
         val backup = db.openHelper.readableDatabase.query("SELECT payload FROM trash_snapshots").use {
-            it.moveToFirst(); it.getString(0)
+            it.moveToFirst(); TrashPayloadCodec.decode(it.getString(0))
         }
         assertTrue("진 짝이 백업에 담긴다", backup.contains("#0000FF"))
     }
