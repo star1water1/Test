@@ -85,6 +85,17 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     private var nearbyJob: Job? = null
     private var searchJob: Job? = null
 
+    // ── 주인의 색(설계 color_owner_override 6-1) — 폼에서 열 때만 ──
+    private lateinit var scopeRow: LinearLayout
+    /** 저장된 짝 + 폼의 저장 전 편집: (칸, 말 키) → 색. */
+    private var ownerStored: Map<Pair<String, String>, Int> = emptyMap()
+    /** 창 안에서 '이 캐릭터만'으로 고른 색 — `""`이면 '기본 색으로 되돌리기'. */
+    private val ownerDrafts = LinkedHashMap<Int, String>()
+    /** 창 안에서 '공통 기본색'으로 고른 색 — 적용 때 범위를 보이고 바로 저장한다. */
+    private val commonDrafts = LinkedHashMap<Int, String>()
+    private var scopeOwner = true
+    private val ownerEnabled get() = requireArguments().containsKey("owner_rows")
+
     private val fieldId get() = requireArguments().getLong("field")
     private val config get() = state.config
     private var packs: Set<String>? = null
@@ -100,6 +111,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             ?.takeIf { it.apply().raw == args.getString("raw").orEmpty() }
             ?: ColorPickerState(args.getString("raw").orEmpty(), configuration)
         initialDrafts = state.drafts.toMap()
+        ownerStored = decodeOwnerRows(args.getString("owner_rows"))
         restore(savedInstanceState)
         val root = column().apply {
             setPadding(dp(16), dp(8), dp(16), dp(12))
@@ -121,6 +133,8 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         root.addView(headline)
         // 폼에서 열면 고른 색은 폼에만 들어간다. 값 목록에서 말에 색을 정할 때는 적용이 곧 저장이다.
         root.addView(label(getString(if (args.getBoolean("savesDirectly")) R.string.color_picker_saves_directly else R.string.color_picker_form_only), 12))
+        scopeRow = column()
+        root.addView(scopeRow)
         search = TextInputEditText(requireContext()).apply {
             hint = getString(R.string.color_picker_search_hint)
             isSingleLine = true
@@ -197,7 +211,72 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         personalNames[ColorNames.key(name)] ?: catalog?.named(name)?.entry?.rgb
     }
 
+    private fun slotKeyOf(i: Int): String =
+        com.novelcharacter.app.util.color.OwnerColorEdits.slotKey(config.mode, state.targets.getOrNull(i)?.slot)
+
+    /** 짝을 붙일 수 있는 칸이면 그 말 — 글자로 적은 말이고, 이 창에서 값 글자를 바꾸지 않았을 때. */
+    private fun wordOf(i: Int): String? {
+        if (!ownerEnabled || i !in state.targets.indices || i in state.drafts) return null
+        val raw = state.current(i).trim()
+        return raw.takeIf { it.isNotEmpty() && ColorValue.exactRgb(it) == null }
+    }
+
+    /** 이 칸에 지금 보일 주인의 색 — 창 안의 편집이 먼저다. */
+    private fun ownerRgb(i: Int): Int? {
+        val word = wordOf(i) ?: return null
+        ownerDrafts[i]?.let { return if (it.isEmpty()) null else ColorValue.exactRgb(it) }
+        return ownerStored[slotKeyOf(i) to com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(word)]
+    }
+
+    /** 칸의 실제 색 — 주인의 색 → (창 안의) 공통 기본색 → 말의 색·사전. */
+    private fun shown(i: Int): ColorValue {
+        val raw = state.current(i)
+        val rgb = ownerRgb(i) ?: commonDrafts[i]?.takeIf { wordOf(i) != null }?.let(ColorValue::exactRgb)
+        return if (rgb != null) ColorValue.Approximate(raw, rgb, ColorFamily.of(rgb)) else parse(raw)
+    }
+
+    private fun ownerChanges(): Int = ownerDrafts.size + commonDrafts.size
+
+    private fun drawScope() {
+        if (!::scopeRow.isInitialized) return
+        scopeRow.removeAllViews()
+        val word = wordOf(target)
+        if (word == null) { scopeRow.visibility = View.GONE; return }
+        scopeRow.visibility = View.VISIBLE
+        val choices = line()
+        choices.addView(button(getString(R.string.color_scope_owner_character), scopeOwner) { scopeOwner = true; drawScope(); drawFooter() })
+        choices.addView(button(getString(R.string.color_scope_common), !scopeOwner) { scopeOwner = false; drawScope(); drawFooter() })
+        val own = ownerRgb(target)
+        if (own != null) {
+            choices.addView(button(getString(R.string.color_owner_revert)) {
+                // 폼이 넘긴 짝(저장된 것·저장 전 편집)이 있으면 지움 표시, 이 창에서만 고른 색이면 그 선택을 버린다.
+                val word = wordOf(target).orEmpty()
+                val inherited = ownerStored[slotKeyOf(target) to com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(word)]
+                if (inherited != null) ownerDrafts[target] = "" else ownerDrafts.remove(target)
+                draw()
+            })
+        }
+        scopeRow.addView(horizontal(choices))
+        val base = parse(word)
+        val fromCommon = personalNames[ColorNames.key(word)] != null
+        val baseText = when (base) {
+            is ColorValue.Exact -> ColorValue.format(base.rgb)
+            is ColorValue.Approximate -> ColorValue.format(base.rgb)
+            is ColorValue.Unreadable -> null
+        }
+        val source = when {
+            own != null && baseText != null && fromCommon -> getString(R.string.color_source_owner_with_common, baseText)
+            own != null -> getString(R.string.color_source_owner)
+            fromCommon && baseText != null -> getString(R.string.color_source_common, baseText)
+            baseText != null -> getString(R.string.color_source_dictionary)
+            else -> getString(R.string.color_source_none)
+        }
+        scopeRow.addView(label(source, 12))
+        if (!scopeOwner && own != null) scopeRow.addView(label(getString(R.string.color_scope_common_owner_note), 12))
+    }
+
     private fun draw() {
+        drawScope()
         drawTargets()
         drawQuick()
         tabs.removeAllViews()
@@ -225,7 +304,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
                 range = null
                 chooseFamily()
                 draw()
-            }.apply { showSwatch(parse(state.current(i))) })
+            }.apply { showSwatch(shown(i)) })
         }
     }
 
@@ -234,7 +313,8 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         return state.targets.mapIndexedNotNull { i, slot ->
             val raw = state.current(i)
             if (i == target || raw.isBlank()) null
-            else (slot.slot ?: getString(R.string.color_numbered_value, i + 1)) to raw
+            // 참고색은 글자가 아니라 그 칸의 실제 색(주인의 색 포함)이다(설계 5장 ColorPickerSheet).
+            else (slot.slot ?: getString(R.string.color_numbered_value, i + 1)) to (ownerRgb(i)?.let(ColorValue::format) ?: raw)
         } + extra?.keySet().orEmpty().mapNotNull { key -> extra?.getString(key)?.let { key to it } }
     }
 
@@ -357,7 +437,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             body.addView(label(getString(R.string.color_variant_axes), 12))
             dictionary.familyHueRange(family, packs)?.let { hueRange ->
                 val center = ColorSpace.toLch(family.representative).h
-                val current = parse(state.current(target))
+                val current = shown(target)
                 val start = familyHue ?: when (current) {
                     is ColorValue.Exact -> current.rgb.takeIf { ColorFamily.of(it) == family }
                     is ColorValue.Approximate -> current.rgb.takeIf { current.family == family }
@@ -392,17 +472,17 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             body.addView(button(location) { zoom.removeAt(zoom.lastIndex); drawBody() })
         }
         body.addView(button(getString(R.string.color_zoom_nearby)) {
-            val rgb = rgbOf(parse(state.current(target))) ?: return@button
+            val rgb = rgbOf(shown(target)) ?: return@button
             if (zoom.size < 3) {
                 zoom.add(rgb)
                 drawBody()
             }
-        }.apply { isEnabled = rgbOf(parse(state.current(target))) != null && zoom.size < 3 })
+        }.apply { isEnabled = rgbOf(shown(target)) != null && zoom.size < 3 })
     }
 
     private fun renderVariantGrid(grid: LinearLayout, matches: List<ColorDictionary.Match?>, columns: Int, spatial: Boolean) {
         grid.removeAllViews()
-        val current = parse(state.current(target))
+        val current = shown(target)
         val rgb = rgbOf(current)
         val activeCell = when (current) {
             is ColorValue.Exact -> current.rgb.takeIf { ColorFamily.of(it) == family }
@@ -487,7 +567,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             body.addView(horizontal(line))
         }
         body.addView(snapControl())
-        val value = parse(state.current(target))
+        val value = shown(target)
         val wheel = ColorWheelView(requireContext()).apply {
             showColor(rgbOf(value), value is ColorValue.Approximate)
             reference = active
@@ -692,7 +772,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
 
     private fun chooseFamily() {
         familyHue = null
-        family = when (val color = parse(state.current(target))) {
+        family = when (val color = shown(target)) {
             is ColorValue.Exact -> ColorFamily.of(color.rgb)
             is ColorValue.Approximate -> color.family
             is ColorValue.Unreadable -> prefs.family(fieldId)
@@ -701,6 +781,16 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
 
     private fun pick(raw: String) {
         val color = parse(raw)
+        // 글자로 적은 말이면 값은 그대로 두고 색만 단다 — '이 캐릭터만'은 짝, '공통 기본색'은 말의 색(설계 6-1).
+        if (wordOf(target) != null) {
+            val rgb = rgbOf(color) ?: return
+            if (scopeOwner) ownerDrafts[target] = ColorValue.format(rgb) else commonDrafts[target] = ColorValue.format(rgb)
+            drawScope()
+            drawTargets()
+            drawQuick()
+            drawFooter()
+            return
+        }
         state.select(target, raw, color)
         if (color is ColorValue.Approximate) {
             family = color.family
@@ -732,10 +822,15 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     private fun drawFooter() {
         footer.removeAllViews()
         val raw = state.current(target)
-        val color = parse(raw)
+        val color = shown(target)
         var title = raw.ifBlank { getString(R.string.color_choose_hint) }
         var details = ""
-        when (color) {
+        val ownedHere = ownerRgb(target) != null
+        val commonHere = !ownedHere && wordOf(target) != null && target in commonDrafts
+        if (ownedHere || commonHere) {
+            title += " · " + getString(if (ownedHere) R.string.color_scope_owner_character else R.string.color_scope_common)
+            details = ColorValue.format(rgbOf(color) ?: 0)
+        } else when (color) {
             is ColorValue.Exact -> {
                 val code = ColorValue.format(color.rgb)
                 val name = state.drafts[target]?.name ?: entryName(color.rgb)
@@ -765,7 +860,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             footer.addView(button("✎") { nameColor(color.rgb) }.apply { contentDescription = getString(R.string.color_name_action) })
         }
         val changed = (state.drafts.keys + initialDrafts.keys).filter { state.drafts[it] != initialDrafts[it] }
-        val count = changed.size
+        val count = changed.size + ownerChanges()
         val slot = changed.singleOrNull()?.let { state.targets[it].slot }
         val caption = when {
             count > 1 -> getString(R.string.color_apply_count, count)
@@ -790,10 +885,60 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     }
 
     private fun applyDrafts() {
+        val common = commonDrafts.filterKeys { wordOf(it) != null }
+        if (common.isEmpty()) { finishApply(false); return }
+        val application = app
+        val id = fieldId
+        val ownerId = requireArguments().getLong("owner_id", -1L)
+        lifecycleScope.launch {
+            val field = withContext(Dispatchers.IO) { application.database.fieldDefinitionDao().getFieldById(id) } ?: return@launch
+            val scopes = withContext(Dispatchers.IO) {
+                common.mapValues { (i, _) ->
+                    application.fieldValueLibraryRepository.commonColorScope(field, wordOf(i).orEmpty(), ownerId.takeIf { it > 0 })
+                }
+            }
+            if (!isAdded) return@launch
+            val lines = common.map { (i, code) ->
+                val scope = scopes.getValue(i)
+                val word = wordOf(i).orEmpty()
+                when {
+                    scope.entry == null -> getString(R.string.color_common_not_in_library, word)
+                    else -> buildString {
+                        append(getString(R.string.color_common_scope, word, code, scope.universes))
+                        if (scope.keptOwners > 0) append(' ').append(getString(R.string.color_common_scope_kept, scope.keptOwners))
+                        if (ownerRgb(i) != null) append(' ').append(getString(R.string.color_common_scope_this_kept))
+                    }
+                }
+            }
+            MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.color_scope_common)
+                .setMessage(lines.joinToString("\n"))
+                .setPositiveButton(R.string.color_common_save_now) { _, _ ->
+                    lifecycleScope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            common.count { (i, code) ->
+                                val entry = scopes.getValue(i).entry ?: return@count false
+                                application.fieldValueLibraryRepository.setWordColor(field, entry, code)
+                                true
+                            }
+                        }
+                        if (isAdded) finishApply(saved > 0)
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null).show()
+        }
+    }
+
+    private fun finishApply(commonSaved: Boolean) {
         val result = state.apply()
-        prefs.record(state.drafts.values.mapNotNull { ColorValue.exactRgb(it.raw) })
+        prefs.record(state.drafts.values.mapNotNull { ColorValue.exactRgb(it.raw) } + ownerDrafts.values.mapNotNull(ColorValue::exactRgb))
+        val owned = ArrayList<String>()
+        for ((i, code) in ownerDrafts) {
+            val word = wordOf(i) ?: continue
+            owned.add(encodeOwnerLine(slotKeyOf(i), word, code.ifEmpty { null }))
+        }
         parentFragmentManager.setFragmentResult(resultKey(fieldId), bundleOf(
-            RESULT_VALUE to result.raw, RESULT_EDITOR to state.snapshot(), RESULT_NAMES to Bundle().apply { result.names.forEach(::putString) }
+            RESULT_VALUE to result.raw, RESULT_EDITOR to state.snapshot(), RESULT_NAMES to Bundle().apply { result.names.forEach(::putString) },
+            RESULT_OWNER to owned, RESULT_COMMON_SAVED to commonSaved
         ))
         dismiss()
     }
@@ -870,6 +1015,9 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         zoom.addAll(saved?.getIntArray("zoom")?.toList().orEmpty())
         familyHue = saved?.takeIf { it.containsKey("family_hue") }?.getDouble("family_hue")
         draws = saved?.getIntArray("draws")?.toList().orEmpty()
+        scopeOwner = saved?.getBoolean("scope_owner", true) ?: true
+        saved?.getBundle("owner_drafts")?.let { b -> b.keySet().forEach { k -> k.toIntOrNull()?.let { ownerDrafts[it] = b.getString(k).orEmpty() } } }
+        saved?.getBundle("common_drafts")?.let { b -> b.keySet().forEach { k -> k.toIntOrNull()?.let { commonDrafts[it] = b.getString(k).orEmpty() } } }
         val drafts = saved?.getBundle("drafts")
         if (drafts != null) state.drafts.clear()
         val intents = saved?.getBundle("intents")
@@ -892,6 +1040,9 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         outState.putIntArray("zoom", zoom.toIntArray())
         familyHue?.let { outState.putDouble("family_hue", it) }
         outState.putIntArray("draws", draws.toIntArray())
+        outState.putBoolean("scope_owner", scopeOwner)
+        outState.putBundle("owner_drafts", Bundle().apply { ownerDrafts.forEach { (i, c) -> putString(i.toString(), c) } })
+        outState.putBundle("common_drafts", Bundle().apply { commonDrafts.forEach { (i, c) -> putString(i.toString(), c) } })
         outState.putBundle("drafts", Bundle().apply {
             state.drafts.forEach { (i, draft) -> putBundle(i.toString(), bundleOf("raw" to draft.raw, "name" to draft.name)) }
         })
@@ -904,6 +1055,43 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
         const val RESULT_EDITOR = "editor_snapshot"
         const val RESULT_VALUE = "value"
         const val RESULT_NAMES = "color_names"
+        /** '이 캐릭터만'·'되돌림' — [encodeOwnerLine] 줄의 목록. */
+        const val RESULT_OWNER = "owner_colors"
+        /** 공통 기본색을 바로 저장했는가 — 폼이 말의 색을 다시 읽는다. */
+        const val RESULT_COMMON_SAVED = "common_saved"
+
+        /** 폼에서 열 때의 주인 — [rows]는 이 필드의 짝(저장된 것 + 저장 전 편집). */
+        data class Owner(val characterId: Long, val rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>)
+
+        private const val SEP = '\u001F'
+
+        fun encodeOwnerLine(slot: String, word: String, color: String?): String = slot + SEP + word + SEP + color.orEmpty()
+
+        /** (칸, 말, 색 — null이면 되돌림) */
+        fun decodeOwnerLine(line: String): Triple<String, String, String?>? {
+            val parts = line.split(SEP)
+            if (parts.size != 3 || parts[1].isBlank()) return null
+            return Triple(parts[0], parts[1], parts[2].ifEmpty { null })
+        }
+
+        private fun encodeOwnerRows(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>): String =
+            org.json.JSONArray().apply {
+                rows.forEach { put(org.json.JSONArray().put(it.slot).put(it.wordKey).put(it.colorCode)) }
+            }.toString()
+
+        private fun decodeOwnerRows(encoded: String?): Map<Pair<String, String>, Int> {
+            if (encoded.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val array = org.json.JSONArray(encoded)
+                buildMap {
+                    for (i in 0 until array.length()) {
+                        val row = array.getJSONArray(i)
+                        val rgb = ColorValue.exactRgb(row.getString(2)) ?: continue
+                        put(row.getString(0) to row.getString(1), rgb)
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
 
         fun resultKey(fieldId: Long): String = "color_picker_" + fieldId
 
@@ -911,7 +1099,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             manager: FragmentManager, field: FieldDefinition, raw: String,
             images: List<String> = emptyList(), related: Map<String, String> = emptyMap(),
             random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null, editorSnapshot: String? = null,
-            savesDirectly: Boolean = false
+            savesDirectly: Boolean = false, owner: Owner? = null
         ) {
             val key = resultKey(field.id)
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
@@ -920,7 +1108,13 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
                     "editor_snapshot" to editorSnapshot, "field" to field.id, "config" to field.config, "raw" to raw, "title" to field.name,
                     "images" to ArrayList(images), "random" to random, "allowName" to allowName, "savesDirectly" to savesDirectly,
                     "related" to Bundle().apply { related.forEach(::putString) }
-                ).apply { initialTarget?.let { putInt("initial_target", it) } }
+                ).apply {
+                    initialTarget?.let { putInt("initial_target", it) }
+                    if (owner != null) {
+                        putLong("owner_id", owner.characterId)
+                        putString("owner_rows", encodeOwnerRows(owner.rows))
+                    }
+                }
             }.show(manager, key)
         }
     }

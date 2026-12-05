@@ -114,6 +114,44 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             SqlInChunks.flat(fieldIds.distinct()) { db.characterColorOverrideDao().getByFields(it) }
         )
 
+    /**
+     * 편집 폼의 저장 전 짝을 적는다 — '새 색'은 넣기·바꾸기, '되돌림'은 지우기(설계 6-1-1).
+     * 폼 저장 트랜잭션 안에서 부른다. '그대로'인 키는 표에 없으므로 다른 화면에서 바꾼 짝이 남는다.
+     */
+    suspend fun saveCharacterOwnerColors(characterId: Long, edits: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit>) {
+        if (edits.isEmpty()) return
+        val dao = db.characterColorOverrideDao()
+        val now = System.currentTimeMillis()
+        for (edit in edits) {
+            val color = edit.color
+            if (color == null) dao.delete(characterId, edit.key.fieldId, edit.key.slot, edit.key.wordKey)
+            else dao.upsert(
+                com.novelcharacter.app.data.model.CharacterColorOverride(
+                    characterId = characterId, fieldDefinitionId = edit.key.fieldId, slot = edit.key.slot,
+                    wordKey = edit.key.wordKey, word = edit.word, colorCode = color, updatedAt = now
+                )
+            )
+        }
+    }
+
+    /**
+     * 공통 기본색을 정하기 전에 보이는 범위(설계 6-1) — 같은 기본 필드에서 나온 세계관 수와,
+     * 그 말에 따로 색을 붙여 **그대로 남는** 캐릭터 수(이 캐릭터 제외).
+     */
+    data class CommonColorScope(val universes: Int, val keptOwners: Int, val entry: FieldValueEntry?)
+
+    suspend fun commonColorScope(fd: FieldDefinition, word: String, exceptCharacterId: Long?): CommonColorScope {
+        val fields = fieldDao.getAllFieldsAllTypes()
+        val linked = ColorWordLinks.linkedFieldIds(fd, fields)
+        val universes = fields.filter { it.id in linked }.map { it.universeId }.distinct().size
+        val key = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(word)
+        val kept = SqlInChunks.flat(linked) { db.characterColorOverrideDao().getByFields(it) }
+            .filter { it.wordKey == key && it.characterId != exceptCharacterId }
+            .mapTo(HashSet()) { it.characterId }.size
+        val entry = entryDao.getByField(fd.id).firstOrNull { ColorWordLinks.sameWord(it, word) }
+        return CommonColorScope(universes.coerceAtLeast(1), kept, entry)
+    }
+
     /** 필드 집합의 해석기 일괄 생성 (IN 청크) — 통계 스냅샷·엑셀 임포트용 */
     suspend fun resolversForFields(fieldDefIds: Collection<Long>): Map<Long, FieldValueResolver> {
         val entries = entriesForFields(fieldDefIds)

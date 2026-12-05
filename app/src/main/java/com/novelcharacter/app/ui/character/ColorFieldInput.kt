@@ -44,6 +44,9 @@ internal class ColorFieldInput(
     private var colorLabels = emptyMap<Int, String>()
     private var draftNames = emptyMap<String, String>()
     private val catalogLabels = HashMap<Int, String>()
+    /** 이 캐릭터의 이 필드 짝(저장된 것 + 저장 전 편집) — 견본은 주인의 색을 먼저 본다(설계 6-1·6-2). */
+    private var ownerRows = emptyList<com.novelcharacter.app.data.model.ColorOverrideRow>()
+    private var resolution = com.novelcharacter.app.util.color.ColorResolution.withoutOwner(config.mode) { null }
 
     private var editState = ColorPickerState("", config)
 
@@ -103,7 +106,21 @@ internal class ColorFieldInput(
             }
         }
         catalogLabels.clear()
+        rebuildResolution()
         render()
+    }
+
+    fun setOwnerRows(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>) {
+        if (rows == ownerRows) return
+        ownerRows = rows
+        rebuildResolution()
+        render()
+    }
+
+    private fun rebuildResolution() {
+        resolution = com.novelcharacter.app.util.color.ColorResolution.of(config.mode, ownerRows) { name ->
+            ownedNames[ColorNames.key(name)] ?: catalog?.named(name)?.entry?.rgb
+        }
     }
 
     fun setDraftNames(names: Map<String, String>) {
@@ -141,7 +158,7 @@ internal class ColorFieldInput(
                 editState.type(index, value)
                 editState.apply().raw
             }
-            present(editors[index], value)
+            present(editors[index], value, slotOf(index))
             if (config.mode == Mode.SLOTS) renderUnassigned()
             onValue(true)
         }
@@ -155,7 +172,7 @@ internal class ColorFieldInput(
                 for ((index, editor) in editors.withIndex()) {
                     val value = if (config.mode == Mode.SINGLE) raw else state.current(index)
                     if (editor.input.text?.toString() != value) editor.input.setText(value)
-                    present(editor, value)
+                    present(editor, value, slotOf(index))
                 }
                 if (config.mode == Mode.SLOTS) renderUnassigned()
             }
@@ -164,17 +181,35 @@ internal class ColorFieldInput(
         }
     }
 
-    private fun present(editor: Editor, raw: String) {
-        val value = parse(raw)
+    /** 칸 방식의 칸 이름 — 다른 방식은 null(짝의 칸은 `""`). */
+    private fun slotOf(index: Int): String? =
+        if (config.mode == Mode.SLOTS) editState.targets.getOrNull(index)?.slot else null
+
+    private fun present(editor: Editor, raw: String, slot: String?) {
+        val resolved = resolution.resolveWithSource(slot, raw)
+        val value = resolved.value
         editor.layout.startIconDrawable = ColorSwatchDrawable.selectionIcon(context, value)
         editor.layout.setStartIconTintList(null)
         editor.layout.startIconContentDescription = context.getString(R.string.color_picker_full_spectrum)
-        editor.layout.helperText = when (value) {
-            is ColorValue.Exact -> nameOf(value).takeUnless { it == ColorValue.format(value.rgb) }
-            is ColorValue.Approximate -> context.getString(R.string.color_input_approximate_help, value.family.label)
-            is ColorValue.Unreadable -> if (raw.isBlank()) context.getString(R.string.color_input_empty_help)
+        editor.layout.helperText = when {
+            resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER ->
+                ownerHelp(raw, (value as ColorValue.Approximate).rgb)
+            value is ColorValue.Exact -> nameOf(value).takeUnless { it == ColorValue.format(value.rgb) }
+            value is ColorValue.Approximate -> context.getString(R.string.color_input_approximate_help, value.family.label)
+            else -> if (raw.isBlank()) context.getString(R.string.color_input_empty_help)
                 else context.getString(R.string.color_input_unreadable_help)
         }
+    }
+
+    /** '이 캐릭터만의 색 · 기본은 #EBD999' — 기본(공통 기본색·사전)이 없으면 앞 구절만(설계 6-2). */
+    private fun ownerHelp(raw: String, rgb: Int): String {
+        val base = when (val shared = parse(raw)) {
+            is ColorValue.Exact -> ColorValue.format(shared.rgb)
+            is ColorValue.Approximate -> ColorValue.format(shared.rgb)
+            is ColorValue.Unreadable -> null
+        }
+        return if (base == null) context.getString(R.string.color_owner_help, ColorValue.format(rgb))
+        else context.getString(R.string.color_owner_help_with_base, ColorValue.format(rgb), base)
     }
 
     private fun parse(raw: String) = ColorValue.parse(raw) { name ->
@@ -201,8 +236,10 @@ internal class ColorFieldInput(
     private fun renderList() {
         chips.removeAllViews()
         for ((index, token) in ColorValue.parseList(raw, Mode.LIST).withIndex()) {
-            val value = parse(token.raw)
-            val label = if (value is ColorValue.Exact) nameOf(value) else token.raw
+            val resolved = resolution.resolveWithSource(null, token.raw)
+            val value = resolved.value
+            val owned = resolved.source == com.novelcharacter.app.util.color.ColorResolution.Source.OWNER
+            val label = if (value is ColorValue.Exact) nameOf(value) else if (owned) token.raw + " ●" else token.raw
             chips.addView(colorChip(value, label).apply {
                 isCloseIconVisible = true
                 closeIconContentDescription = context.getString(R.string.color_remove_item, label)
@@ -250,7 +287,7 @@ internal class ColorFieldInput(
         for ((index, target) in orphaned) {
             val current = state.current(index)
             val label = target.slot?.let { it + " · " + current } ?: current
-            unassigned.addView(colorChip(parse(current), label).apply {
+            unassigned.addView(colorChip(resolution.resolve(target.slot, current), label).apply {
                 setOnClickListener {
                     val choices = state.availableSlotsFor(index)
                     if (choices.isEmpty()) openPicker(index)

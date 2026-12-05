@@ -480,6 +480,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         // 회전 복원의 첫 콜백이 짓는 전역 필드 폼을 보고 닫던 결함(S6 에뮬레이터).
         // 저장 게이트로는 모자란다: 신규 캐릭터는 게이트가 처음부터 열려 있다.
         formBuilder.colorImages = { imageStrip.paths.toList() }
+        // 캐릭터별 색(설계 color_owner_override 6-1) — 이 캐릭터의 짝을 관측하고 폼의 저장 전 짝을 든다.
+        formBuilder.bindOwner(characterId)
         formBuilder.formSettled = {
             novelSelectionSettled && _binding?.spinnerNovel?.selectedItemPosition == formBuildPosition
         }
@@ -625,6 +627,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
                 override fun snapshot() = formSnapshot()
                 override fun collectFieldValues(characterId: Long) = formBuilder.collectFieldValues(characterId)
                 override fun colorNamesForSave() = formBuilder.colorNamesForSave()
+                override fun ownerColorsForSave() = formBuilder.ownerColorsForSave()
                 override fun coveredFieldDefinitionIds() = formBuilder.coveredFieldDefinitionIds()
                 override fun validateRequiredFields() = formBuilder.validateRequiredFields()
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()

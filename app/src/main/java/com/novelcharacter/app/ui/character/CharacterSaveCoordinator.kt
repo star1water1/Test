@@ -89,6 +89,8 @@ class CharacterSaveCoordinator(
         fun snapshot(): FormSnapshot
         fun collectFieldValues(characterId: Long): List<CharacterFieldValue>
         fun colorNamesForSave(): Map<Long, Map<String, String>> = emptyMap()
+        /** 폼의 저장 전 짝(설계 color_owner_override 6-1-1). */
+        fun ownerColorsForSave(): List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList()
 
         /**
          * 폼이 실제로 렌더한 필드 정의 id 집합 — 저장 시 **폼의 권한 범위**가 된다 (N2).
@@ -475,6 +477,7 @@ class CharacterSaveCoordinator(
         // 뷰 수명을 떠나기 전에 폼의 토글 값을 얼린다(위 스냅샷과 같은 이유).
         val deathLinked = host.deathWhileAliveLinked()
         val colorNames = host.colorNamesForSave()
+        val ownerColors = host.ownerColorsForSave()
         val updating = isUpdate && targetCharacterId != -1L
         val fieldValues = resolvedFieldValues?.map { it.copy(characterId = if (updating) targetCharacterId else -1L) }
             ?: host.collectFieldValues(if (updating) targetCharacterId else -1L)
@@ -497,7 +500,7 @@ class CharacterSaveCoordinator(
         // Freeze every form input before leaving the view lifetime. File effects follow commit.
         viewModel.startFormSave {
             val saved = viewModel.persistForm(character, fieldValues, tagList, coveredIds, updating,
-                crossUniv, scopeMove.leavingUniverse, colorNames)
+                crossUniv, scopeMove.leavingUniverse, colorNames, ownerColors)
             val deleted = withContext(Dispatchers.IO) {
                 resyncAutoLink()
                 if (updating) cleanupRemovedImages(previousPaths, snapshot.imagePaths)

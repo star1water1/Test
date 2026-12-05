@@ -259,6 +259,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
 
                 override fun collectFieldValues(characterId: Long) = formBuilder.collectFieldValues(characterId)
                 override fun colorNamesForSave() = formBuilder.colorNamesForSave()
+                override fun ownerColorsForSave() = formBuilder.ownerColorsForSave()
                 override fun coveredFieldDefinitionIds() = formBuilder.coveredFieldDefinitionIds()
                 override fun validateRequiredFields() = formBuilder.validateRequiredFields()
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()
@@ -1197,6 +1198,8 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                     val novel = if (position > 0) novels[position - 1] else null
                     formBuilder.fieldDefinitions = characterViewModel.fieldsForNovel(novel)
                     if (_binding == null) return@launch
+                    // 캐릭터별 색(설계 color_owner_override 6-1) — 보이는 캐릭터의 짝을 관측한다.
+                    formBuilder.bindOwner(displayedCharacter?.id ?: -1L)
                     formBuilder.buildForm()
                     // AI 추천은 세계관 필드가 대상 — 편집 화면과 같은 노출 조건 (A-3)
                     binding.btnAiSuggest.visibility =
