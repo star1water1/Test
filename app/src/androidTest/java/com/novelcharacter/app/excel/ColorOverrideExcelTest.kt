@@ -9,7 +9,9 @@ import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.data.model.EventColorOverride
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
 import kotlinx.coroutines.runBlocking
 import org.apache.poi.ss.usermodel.Sheet
@@ -124,5 +126,24 @@ class ColorOverrideExcelTest {
         val wb = exported { _, sheet -> sheet.removeRow(sheet.getRow(sheet.rowOf("Gold"))) }
         import(wb, ImportStrategy.OVERWRITE)
         assertEquals(mapOf("Harbor Skylight" to "#2E5A9C"), pairs())
+    }
+
+    /**
+     * 캐릭터만 내보낸 파일(연표 시트 없음)로 덮어써도 사건의 짝은 남는다 — 그 파일은 사건 짝을 처음부터 싣지 않았다.
+     * 덮어쓰기는 캐릭터를 고르면 연표를 함께 고르지만, 연표 시트가 없으니 사건도 남고 그 색도 남아야 한다.
+     */
+    @Test fun overwriteFromAFileWithoutTheTimelineKeepsEventPairs() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = "storm"))
+        db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
+            wordKey = "Ash", word = "Ash", colorCode = "#444444"))
+        val wb = exported { book, sheet ->
+            book.removeSheetAt(book.getSheetIndex(timelineSpec(emptyList()).sheetName))
+            sheet.removeRow(sheet.getRow(sheet.rowOf("Ash")))
+        }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
     }
 }

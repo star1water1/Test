@@ -123,7 +123,11 @@ object ColorOverrideSheet {
         NO_FIELD_KEY, FIELD_NOT_FOUND, NO_WORD, WORD_IS_CODE, BAD_COLOR, DUPLICATE
     }
 
-    data class Blocked(val row: Int, val reason: Reason, val detail: String)
+    /**
+     * 막음 행. [kind]는 그 행의 대상 종류 — `대상` 칸을 읽지 못한 행만 null이다.
+     * 덮어쓰기 가드가 **그 종류의 주인 삭제만** 막게 쓴다(사건 행의 오타가 캐릭터 덮어쓰기를 막지 않게).
+     */
+    data class Blocked(val row: Int, val reason: Reason, val detail: String, val kind: Kind? = null)
 
     data class Verdict(
         val source: RestoreSource,
@@ -138,6 +142,9 @@ object ColorOverrideSheet {
 
         /** 덮어쓰기가 '시트에 없는 짝'을 지워도 되는가(7-4). */
         val clean: Boolean get() = source == RestoreSource.HAS_ROWS && missingColumns.isEmpty() && blocked.isEmpty()
+
+        /** [kinds] 종류의 주인 삭제를 막는 행 수 — 종류를 알 수 없는 행은 어느 종류든 막는다. */
+        fun blockedFor(kinds: Set<Kind>): Int = blocked.count { it.kind == null || it.kind in kinds }
 
         companion object {
             val MISSING = Verdict(RestoreSource.MISSING, emptyList(), emptyList(), emptyList())
@@ -170,6 +177,7 @@ object ColorOverrideSheet {
         val firstRowOf = HashMap<List<String>, Int>()
         val duplicated = HashSet<List<String>>()
         val textKeyOf = HashMap<Int, List<String>>()
+        val kindOf = HashMap<Int, Kind>()
 
         for (cells in written) {
             val kind = Kind.of(cells.kind)
@@ -177,19 +185,21 @@ object ColorOverrideSheet {
                 blocked += Blocked(cells.row, Reason.BAD_KIND, cells.kind); continue
             }
             if (kind !in selected) { notSelected++; continue }
+            kindOf[cells.row] = kind
+            fun block(reason: Reason, detail: String) { blocked += Blocked(cells.row, reason, detail, kind) }
             val ownerCode = cells.ownerCode.trim()
-            if (ownerCode.isEmpty()) { blocked += Blocked(cells.row, Reason.NO_OWNER_CODE, ""); continue }
+            if (ownerCode.isEmpty()) { block(Reason.NO_OWNER_CODE, ""); continue }
             val fieldKey = cells.fieldKey.trim()
-            if (fieldKey.isEmpty()) { blocked += Blocked(cells.row, Reason.NO_FIELD_KEY, ""); continue }
+            if (fieldKey.isEmpty()) { block(Reason.NO_FIELD_KEY, ""); continue }
             val word = cells.word.trim()
-            if (word.isEmpty()) { blocked += Blocked(cells.row, Reason.NO_WORD, ""); continue }
+            if (word.isEmpty()) { block(Reason.NO_WORD, ""); continue }
             val wordKey = ColorOverrideKeys.wordKey(word)
             // 짝은 글자로 적은 말에만 붙는다(설계 1장) — 색 코드인 말은 그 자체가 색이다.
-            if (ColorValue.exactRgb(wordKey) != null) { blocked += Blocked(cells.row, Reason.WORD_IS_CODE, word); continue }
+            if (ColorValue.exactRgb(wordKey) != null) { block(Reason.WORD_IS_CODE, word); continue }
             val colorText = cells.color.trim()
             val color = if (colorText.isEmpty()) null else {
                 val rgb = ColorValue.exactRgb(colorText)
-                if (rgb == null) { blocked += Blocked(cells.row, Reason.BAD_COLOR, colorText); continue }
+                if (rgb == null) { block(Reason.BAD_COLOR, colorText); continue }
                 ColorValue.format(rgb)
             }
             val slot = ColorOverrideKeys.slot(cells.slot)
@@ -202,29 +212,34 @@ object ColorOverrideSheet {
             val universeId: Long? = when {
                 FieldScopeCell.isGlobal(uName, uCode) -> null
                 uCode.isNotEmpty() -> lookup.universeByCode(uCode)
-                    ?: run { blocked += Blocked(cells.row, Reason.UNIVERSE_NOT_FOUND, uCode); null }
+                    ?: run { block(Reason.UNIVERSE_NOT_FOUND, uCode); null }
                     ?: continue
                 else -> {
                     val found = lookup.universesByName(uName)
                     when {
-                        found.isEmpty() -> { blocked += Blocked(cells.row, Reason.UNIVERSE_NOT_FOUND, uName); continue }
-                        found.size > 1 -> { blocked += Blocked(cells.row, Reason.UNIVERSE_AMBIGUOUS, uName); continue }
+                        found.isEmpty() -> { block(Reason.UNIVERSE_NOT_FOUND, uName); continue }
+                        found.size > 1 -> { block(Reason.UNIVERSE_AMBIGUOUS, uName); continue }
                         else -> found.single()
                     }
                 }
             }
             val ownerId = lookup.owner(kind, ownerCode)
-            if (ownerId == null) { blocked += Blocked(cells.row, Reason.OWNER_NOT_FOUND, ownerCode); continue }
+            if (ownerId == null) { block(Reason.OWNER_NOT_FOUND, ownerCode); continue }
             val fieldId = lookup.field(kind, universeId, fieldKey)
-            if (fieldId == null) { blocked += Blocked(cells.row, Reason.FIELD_NOT_FOUND, fieldKey); continue }
+            if (fieldId == null) { block(Reason.FIELD_NOT_FOUND, fieldKey); continue }
             entries += Entry(cells.row, kind, ownerId, fieldId, slot, wordKey, word, color)
         }
 
-        if (duplicated.isNotEmpty()) {
-            val dupRows = textKeyOf.filterValues { it in duplicated }.keys
+        val dupRows = textKeyOf.filterValues { it in duplicated }.keys.toMutableSet()
+        // 글자가 달라도 **찾고 보니 같은 짝**이면 역시 중복이다 — 한 줄은 세계관코드로, 한 줄은 이름으로 적은 경우.
+        // [ShapeOnly]는 id를 모르므로(모두 0) 이 검사를 하지 않는다 — 가드는 꼴만 본다는 약속 그대로다.
+        if (lookup !== ShapeOnly) {
+            entries.groupBy { it.key }.values.filter { it.size > 1 }.forEach { same -> same.mapTo(dupRows) { it.row } }
+        }
+        if (dupRows.isNotEmpty()) {
             entries.removeAll { it.row in dupRows }
             blocked.removeAll { it.row in dupRows }
-            dupRows.sorted().forEach { blocked += Blocked(it, Reason.DUPLICATE, "") }
+            dupRows.sorted().forEach { blocked += Blocked(it, Reason.DUPLICATE, "", kindOf[it]) }
         }
         blocked.sortBy { it.row }
         return Verdict(source, emptyList(), entries, blocked, notSelected)
