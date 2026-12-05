@@ -769,19 +769,19 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
     private val wipedByOverwrite = mutableSetOf<String>()
 
     /**
-     * 덮어쓰기가 주인·세계관을 지우기 **직전의** 색 짝 — 코드로 적어 둔다([snapshotColorOverrides]).
-     * 주인 표를 지우면 짝은 FK CASCADE로 함께 사라진다. 가져온 뒤 [restoreColorSnapshot]이 이 파일이 지우라고 하지 않은
-     * 짝을 되살리므로, 주인을 지우는 경로든 아니든 결과가 같다 — 그래서 '색 짝' 시트의 막음 행·없는 시트가 주인 통삭제를
-     * 막지 않는다. 원래 번호([ownerId]·[fieldId])도 적어 두어, 지워지지 않은 짝은 코드 없이도 '그대로 있음'으로 본다.
+     * 덮어쓰기가 무엇이든 지우기 **직전의** 색 짝 전부([snapshotColorOverrides]) — 덮어쓰기 색 짝 처리의 기준이다.
+     *
+     * 한 원칙: **결과는 '이 파일이 그 짝에 대해 말한 것'만 바꾼다.** 주인·필드·세계관의 통삭제는 짝을 FK CASCADE로
+     * 함께 지우지만 그것은 파일의 말이 아니므로, 가져온 뒤 [restoreColorSnapshot]이 되살린다. 그래서 통삭제가 일어나든
+     * 막히든 결과가 같고, '색 짝' 시트의 상태(없음·막음 행·빠진 열)는 통삭제를 막을 까닭이 없다.
+     * 통삭제를 막는 것은 **보관본으로 다시 찾을 수 없는 짝**뿐이다([ColorSnap.expressible]·universeCode 참고).
      */
     private var colorSnapshot: List<ColorSnap> = emptyList()
 
     /**
-     * 가져오기 **시작 때** 코드가 없던 주인([codelessColorOwners]). 지금 다시 재면 안 된다 — 연표 가져오기가 옛 사건에
-     * 코드를 붙여 주므로, 색 짝 시트를 처리할 때는 이미 코드가 있는 것처럼 보인다(그래도 그 짝은 시트에 실리지 못했다).
+     * 짝 하나의 보관본. 다시 찾는 길은 둘이다 — 주인·필드가 지워지지 않았으면 **원래 번호**([ownerId]·[fieldId] —
+     * AUTOINCREMENT라 한 가져오기 안에서 지워진 번호를 다른 행이 물려받지 않는다), 지워졌다 파일로 다시 생겼으면 **코드**.
      */
-    private var colorCodelessAtStart: Set<Pair<ColorOverrideSheet.Kind, Long>> = emptySet()
-
     private data class ColorSnap(
         val kind: ColorOverrideSheet.Kind,
         val ownerId: Long,
@@ -795,7 +795,13 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val word: String,
         val colorCode: String,
         val updatedAt: Long
-    )
+    ) {
+        /**
+         * 이 파일이 이 짝에 대해 말할 수 있었는가 — 내보내기는 코드 없는 주인의 짝을 싣지 못한다(ExcelExporter).
+         * **시작 때의 코드로** 잰다: 가져오기 도중 연표 병합이 옛 사건에 코드를 붙여 주어도 이 파일에는 그 짝이 없다.
+         */
+        val expressible: Boolean get() = !ownerCode.isNullOrBlank()
+    }
 
     /** 위 범주에서 새로 만들어진 행 수 — 무음이 아니라 범주당 한 줄로 요약해 고지한다. */
     private val createdAfterWipe = mutableMapOf<String, Int>()
@@ -1011,7 +1017,6 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         truncatedFieldCount = 0
         wipedByOverwrite.clear()
         colorSnapshot = emptyList()
-        colorCodelessAtStart = if (strategy == ImportStrategy.OVERWRITE) codelessColorOwners() else emptySet()
         createdAfterWipe.clear()
         createdNewMessages.clear()
         createdNewCounts.clear()
@@ -1127,27 +1132,20 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     )
                     return false
                 }
-                // '색 짝'(캐릭터별 색 — 설계 color_owner_override 7-3·7-4) — 주인 표를 통째로 지우면 짝은 FK CASCADE로
-                // 함께 사라진다. 지우기 전에 모두 적어 두었다가 가져온 뒤 되살리므로([restoreColorSnapshot]), '색 짝' 시트의
-                // 상태(없음·막음 행)는 주인 삭제를 막지 않는다. 막는 것은 되살릴 주인이 다시 생기지 않는 경우뿐이다 —
-                // 이번 가져오기에서 빠진 종류(notSelected), 주인 시트가 이 파일에 없는 종류(keptOwner), 그리고 코드로 다시
-                // 찾을 수 없는 짝(withoutCode — 코드 없는 옛 사건·코드 없는 세계관의 필드: 지우면 되살릴 열쇠가 없다).
-                val colorKinds = colorKindsOf(effectiveOptions)
-                val colorInFile = colorOwnerKindsInFile(workbook)
-                // 아래 어떤 통삭제보다 먼저 — 지워지면 코드로 다시 찾을 길이 없다.
+                // '색 짝'(캐릭터별 색 — 설계 color_owner_override 7-3·7-4) — 아래 어떤 통삭제보다 먼저 모두 적어 둔다
+                // ([colorSnapshot] — 원칙은 그 문서). 통삭제로 사라진 짝은 가져온 뒤 되살아나므로, 색 짝은 **보관본으로
+                // 다시 찾을 수 없을 때만** 통삭제를 막는다: 주인을 지우면 코드 없는 주인의 짝, 세계관을 지우면(그 필드가
+                // 다시 생긴다) 코드 없는 세계관의 필드에 붙은 짝. 주인 시트가 없거나 그 종류를 고르지 않은 것은 막을 까닭이
+                // 아니다 — 주인은 남고(원래 번호로 찾는다) 필드는 파일로 다시 생긴다(코드로 찾는다).
                 colorSnapshot = snapshotColorOverrides()
-                fun colorChild(sql: String, vararg kinds: ColorOverrideSheet.Kind, scoped: Boolean = false) = OverwriteGuard.CascadeChild(
+                fun colorChild(sql: String, unrecoverable: (ColorSnap) -> Boolean) = OverwriteGuard.CascadeChild(
                     label = ColorOverrideSheet.SHEET_NAME,
                     existing = countRows(sql),
                     source = RestoreSource.HAS_ROWS,
-                    notSelected = kinds.any { it !in colorKinds },
-                    // 주인 시트가 이 파일에 없는 종류 — 주인은 남는데 짝만 필드와 함께 사라지고, 이 파일은 그 짝을 싣지 않았다
-                    keptOwner = kinds.any { it !in colorInFile },
-                    withoutCode = colorSnapshot.any { s ->
-                        s.kind in kinds && (!scoped || s.universeCode != null) &&
-                            (s.ownerCode.isNullOrBlank() || s.universeCode?.isBlank() == true)
-                    }
+                    withoutCode = colorSnapshot.any(unrecoverable)
                 )
+                fun ownerColorChild(table: String, kind: ColorOverrideSheet.Kind) =
+                    colorChild("SELECT COUNT(*) FROM $table") { it.kind == kind && !it.expressible }
                 // 캐릭터는 세계관별 시트 + 미분류 시트로 나뉘므로 별도 판정
                 // 캐릭터 시트도 같은 규칙이다(B-88) — 헤더만 있는 시트는 복원 재료가 아니다.
                 // 내보내기가 캐릭터 0명인 세계관에도 시트를 만들게 됐으므로, 헤더 검사만 두면
@@ -1254,7 +1252,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                     }
                 }
                 if (shouldDelete(effectiveOptions.timeline, timelineSpec(emptyList()))) {
-                    val eventColorBlockers = OverwriteGuard.cascadeBlockers(listOf(colorChild("SELECT COUNT(*) FROM event_color_overrides", ColorOverrideSheet.Kind.EVENT)))
+                    val eventColorBlockers = OverwriteGuard.cascadeBlockers(listOf(ownerColorChild("event_color_overrides", ColorOverrideSheet.Kind.EVENT)))
                     if (eventColorBlockers.isEmpty()) {
                         db.timelineDao().deleteAllCrossRefs()
                         db.timelineDao().deleteAllEvents()
@@ -1335,7 +1333,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                                 child(quoteSpec().sheetName, "character_quotes", effectiveOptions.quotes, quoteSpec()),
                                 child(factionMembershipSpec().sheetName, "faction_memberships", effectiveOptions.factionMemberships, factionMembershipSpec()),
                                 child(timelineSpec(emptyList()).sheetName + " 참가자", "timeline_character_cross_ref", effectiveOptions.timeline, timelineSpec(emptyList())),
-                                colorChild("SELECT COUNT(*) FROM character_color_overrides", ColorOverrideSheet.Kind.CHARACTER)
+                                ownerColorChild("character_color_overrides", ColorOverrideSheet.Kind.CHARACTER)
                             )
                         )
                     } else emptyList()
@@ -1429,7 +1427,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                             if (novelValueSource == RestoreSource.HAS_ROWS) 0 else countNovelValuesOutsideNovelSheet(workbook),
                             novelValueSource
                         ),
-                        colorChild("SELECT COUNT(*) FROM novel_color_overrides", ColorOverrideSheet.Kind.NOVEL)
+                        ownerColorChild("novel_color_overrides", ColorOverrideSheet.Kind.NOVEL)
                     ))
                     if (novelBlockers.isEmpty()) {
                         db.novelDao().deleteAll(); wipedByOverwrite.add("novels")
@@ -1502,11 +1500,13 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                                 keptValues("캐릭터 필드값", "character_field_values"),
                                 keptValues("작품 필드값", "novel_field_values"),
                                 keptValues("사건 필드값", "event_field_values"),
-                                // 세계관 필드에 붙은 짝 — 필드가 CASCADE로 지워지면 함께 사라진다. 종류마다 따로 본다:
-                                // 이번 가져오기에서 빠진 종류의 짝은 이 파일로 되살아나지 않는다(notSelected).
-                                colorChild("SELECT COUNT(*) FROM character_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.CHARACTER, scoped = true),
-                                colorChild("SELECT COUNT(*) FROM novel_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.NOVEL, scoped = true),
-                                colorChild("SELECT COUNT(*) FROM event_color_overrides WHERE fieldDefinitionId IN ($scopedFields)", ColorOverrideSheet.Kind.EVENT, scoped = true)
+                                // 세계관 필드에 붙은 짝 — 필드가 CASCADE로 지워지면 함께 사라지고, 파일로 다시 생긴 필드에
+                                // 세계관 코드로 되붙는다. 그 코드가 빈 세계관의 필드만 다시 찾을 수 없다.
+                                colorChild(
+                                    "SELECT (SELECT COUNT(*) FROM character_color_overrides WHERE fieldDefinitionId IN ($scopedFields))" +
+                                        " + (SELECT COUNT(*) FROM novel_color_overrides WHERE fieldDefinitionId IN ($scopedFields))" +
+                                        " + (SELECT COUNT(*) FROM event_color_overrides WHERE fieldDefinitionId IN ($scopedFields))"
+                                ) { it.universeCode?.isBlank() == true }
                             )
                         )
                     } else emptyList()
@@ -8715,9 +8715,9 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             val written = verdict.entries.mapTo(HashSet()) { it.key }
             val inFile = colorOwnerKindsInFile(workbook)
             // 주인 시트가 없는 종류의 짝은 이 파일이 담지 않은 것이다 — 지울 근거가 아니다.
-            // 코드 없는 주인(옛 사건)의 짝도 그렇다 — 내보내기가 싣지 못하므로 시트에 없다고 지울 근거가 아니다.
-            val codeless = colorCodelessAtStart
-            val unwritten = existing.keys.filter { it !in written && it.kind in inFile && (it.kind to it.ownerId) !in codeless }
+            // 이 파일이 말할 수 없었던 짝([ColorSnap.expressible] — 코드 없는 주인)도 그렇다.
+            val unspeakable = colorSnapshot.filterNot { it.expressible }.mapTo(HashSet()) { it.kind to it.ownerId }
+            val unwritten = existing.keys.filter { it !in written && it.kind in inFile && (it.kind to it.ownerId) !in unspeakable }
             if (verdict.clean) {
                 // 이번에 고른 종류만 — 고르지 않은 종류의 짝은 이 시트가 지우지 않았다
                 wipeKinds = inFile intersect selected
@@ -8754,7 +8754,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         return ColorApplied(verdict.entries.mapTo(HashSet()) { it.key }, wipeKinds)
     }
 
-    /** 코드가 없는 주인 — (종류, id). 내보내기가 그 짝을 싣지 않는다(ExcelExporter). */
+    /**
+     * 코드가 없는 주인 — (종류, id). 내보내기가 그 짝을 싣지 않는다(ExcelExporter). 미리보기가 쓴다 —
+     * 가져오기는 같은 것을 시작 때의 보관본([ColorSnap.expressible])으로 잰다.
+     */
     private suspend fun codelessColorOwners(): Set<Pair<ColorOverrideSheet.Kind, Long>> = buildSet {
         db.characterDao().getAllCharactersList().filter { it.code.isBlank() }.forEach { add(ColorOverrideSheet.Kind.CHARACTER to it.id) }
         db.novelDao().getAllNovelsList().filter { it.code.isBlank() }.forEach { add(ColorOverrideSheet.Kind.NOVEL to it.id) }
@@ -8799,22 +8802,33 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         if (snapshot.isEmpty()) return
         val existing = existingColorOverrides(ColorOverrideSheet.Kind.entries.toSet())
         val universes = db.universeDao().getAllUniversesList().associate { it.code to it.id }
-        val fields = FieldDefinitionIndexes(db.fieldDefinitionDao().getAllFieldsAllTypes())
+        val allFields = db.fieldDefinitionDao().getAllFieldsAllTypes()
+        val liveFields = allFields.mapTo(HashSet()) { it.id }
+        val fields = FieldDefinitionIndexes(allFields)
+        val liveOwners = mapOf(
+            ColorOverrideSheet.Kind.CHARACTER to db.characterDao().getAllCharactersList().mapTo(HashSet()) { it.id },
+            ColorOverrideSheet.Kind.NOVEL to db.novelDao().getAllNovelsList().mapTo(HashSet()) { it.id },
+            ColorOverrideSheet.Kind.EVENT to db.timelineDao().getAllEventsList().mapTo(HashSet()) { it.id }
+        )
         var restored = 0
         var lost = 0
         for (s in snapshot) {
-            if (s.kind in applied.wipeKinds) continue
-            // 지워지지 않은 짝 — 코드가 없는 주인(옛 사건)도 여기서 걸러져 '되살리지 못함'으로 세지 않는다
+            // 지워지지 않은 짝 — 손댈 것이 없다
             if (ColorOverrideSheet.Key(s.kind, s.ownerId, s.fieldId, s.slot, s.wordKey) in existing) continue
-            val ownerId = s.ownerCode?.takeIf { it.isNotBlank() }?.let { code ->
+            // 시트가 그 종류의 짝을 다 말했다 — 거기 없는 짝은 지우라는 뜻이다(말할 수 있었던 짝만).
+            if (s.kind in applied.wipeKinds && s.expressible) continue
+            // 주인·필드가 남았으면 원래 번호로, 지워졌다 다시 생겼으면 코드로 찾는다.
+            val ownerId = if (s.ownerId in liveOwners.getValue(s.kind)) s.ownerId else s.ownerCode?.takeIf { it.isNotBlank() }?.let { code ->
                 when (s.kind) {
                     ColorOverrideSheet.Kind.CHARACTER -> characterByCode(code)?.id
                     ColorOverrideSheet.Kind.NOVEL -> novelByCode(code)?.id
                     ColorOverrideSheet.Kind.EVENT -> eventByCode(code)?.id
                 }
             }
-            val universeId = s.universeCode?.let { universes[it] ?: -1L }
-            val fieldId = if (universeId == -1L) null else fields.find(universeId, s.fieldKey, s.entityType)?.id
+            val fieldId = if (s.fieldId in liveFields) s.fieldId else {
+                val universeId = s.universeCode?.let { code -> if (code.isBlank()) -1L else universes[code] ?: -1L }
+                if (universeId == -1L) null else fields.find(universeId, s.fieldKey, s.entityType)?.id
+            }
             if (ownerId == null || fieldId == null) { lost++; continue }
             val key = ColorOverrideSheet.Key(s.kind, ownerId, fieldId, s.slot, s.wordKey)
             if (key in applied.processed || key in existing) continue
