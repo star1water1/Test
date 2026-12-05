@@ -11,6 +11,7 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.EventColorOverride
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.NovelColorOverride
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
 import kotlinx.coroutines.runBlocking
@@ -145,5 +146,72 @@ class ColorOverrideExcelTest {
         import(wb, ImportStrategy.OVERWRITE)
         assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
         assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+    }
+
+    // ── 덮어쓰기의 통삭제와 막음 행(Codex 검토) — 주인을 지우는 경로든 아니든 결과가 같아야 한다 ──
+
+    private fun Sheet.setCell(word: String, header: String, value: String) =
+        getRow(rowOf(word)).getCell(column(header)).setCellValue(value)
+
+    /** 필드키 오타 행은 막히고, 그 짝의 기존 색은 남는다 — 캐릭터 표가 통째로 지워져도. */
+    @Test fun overwriteWithATypoFieldKeyKeepsTheOriginalColor() = runBlocking {
+        val wb = exported { _, sheet -> sheet.setCell("Gold", ColorOverrideSheet.COL_FIELD_KEY, "hiar") }
+        val result = import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "hiar" in it })
+    }
+
+    /** 오류 행·바꾼 행·빈 칸으로 지운 행이 섞여도 — 각 행은 제 결과를, 오류 행의 짝은 기존 색을 갖는다. */
+    @Test fun mixedRowsKeepTheirOwnOutcomeUnderOverwrite() = runBlocking {
+        db.characterColorOverrideDao().upsert(CharacterColorOverride(characterId = 100, fieldDefinitionId = 30,
+            wordKey = "Silver", word = "Silver", colorCode = "#C0C0C0"))
+        val wb = exported { _, sheet ->
+            sheet.setCell("Harbor Skylight", ColorOverrideSheet.COL_COLOR, "#000000")
+            sheet.setCell("Gold", ColorOverrideSheet.COL_FIELD_KEY, "hiar")
+            sheet.setCell("Silver", ColorOverrideSheet.COL_COLOR, "")
+        }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(mapOf("Harbor Skylight" to "#000000", "Gold" to "#FFD700"), pairs())
+    }
+
+    /** 작품·사건의 짝도 같다 — 대상코드 오타 행은 막히고 기존 색이 남는다. */
+    @Test fun novelAndEventPairsSurviveTypoRowsUnderOverwrite() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 32, universeId = 1, key = "cover", name = "cover",
+            type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_NOVEL))
+        val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = "storm"))
+        db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
+            wordKey = "Ash", word = "Ash", colorCode = "#444444"))
+        db.novelColorOverrideDao().upsert(NovelColorOverride(novelId = 10, fieldDefinitionId = 32,
+            wordKey = "Sea", word = "Sea", colorCode = "#1E6091"))
+        val wb = exported { _, sheet ->
+            sheet.setCell("Ash", ColorOverrideSheet.COL_OWNER_CODE, "strom")
+            sheet.setCell("Sea", ColorOverrideSheet.COL_FIELD_KEY, "cvoer")
+        }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertEquals(listOf("Sea" to "#1E6091"), db.novelColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+    }
+
+    /**
+     * 되살릴 자리가 없으면(파일에서 캐릭터를 뺐다) 가져오기를 취소하지 않고 알린다 — 그 캐릭터 자체가 지워진 것이다.
+     * 캐릭터 표를 지우지 않는 경로라면 캐릭터와 짝이 함께 남는다 — 어느 쪽이든 '캐릭터 없는 짝'은 없다.
+     */
+    @Test fun aPairWhoseOwnerLeftTheFileIsReportedNotRestored() = runBlocking {
+        val wb = exported { book, sheet ->
+            sheet.setCell("Harbor Skylight", ColorOverrideSheet.COL_COLOR, "bluish")  // 시트를 깨끗하지 않게
+            val chars = book.getSheet("World")
+            val nameCol = chars.column("이름")
+            chars.removeRow(chars.getRow((1..chars.lastRowNum).first { chars.getRow(it)?.getCell(nameCol)?.stringCellValue == "Bob" }))
+        }
+        val result = import(wb, ImportStrategy.OVERWRITE)
+        if (db.characterDao().getAllCharactersList().none { it.code == "bob" }) {
+            assertEquals(mapOf("Harbor Skylight" to "#2E5A9C"), pairs())
+            assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "되살리지 못했습니다" in it })
+        } else {
+            assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+        }
     }
 }
