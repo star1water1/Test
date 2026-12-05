@@ -8708,7 +8708,9 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             val written = verdict.entries.mapTo(HashSet()) { it.key }
             val inFile = colorOwnerKindsInFile(workbook)
             // 주인 시트가 없는 종류의 짝은 이 파일이 담지 않은 것이다 — 지울 근거가 아니다.
-            val unwritten = existing.keys.filter { it !in written && it.kind in inFile }
+            // 코드 없는 주인(옛 사건)의 짝도 그렇다 — 내보내기가 싣지 못하므로 시트에 없다고 지울 근거가 아니다.
+            val codeless = codelessColorOwners()
+            val unwritten = existing.keys.filter { it !in written && it.kind in inFile && (it.kind to it.ownerId) !in codeless }
             if (verdict.clean) {
                 // 이번에 고른 종류만 — 고르지 않은 종류의 짝은 이 시트가 지우지 않았다
                 wipeKinds = inFile intersect selected
@@ -8743,6 +8745,13 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         if (written > 0) result.warnings.add("색 짝 ${written}개를 넣거나 바꿨습니다")
         reportProgress(onProgress, spec.sheetName, sheet.lastRowNum)
         return ColorApplied(verdict.entries.mapTo(HashSet()) { it.key }, wipeKinds)
+    }
+
+    /** 코드가 없는 주인 — (종류, id). 내보내기가 그 짝을 싣지 않는다(ExcelExporter). */
+    private suspend fun codelessColorOwners(): Set<Pair<ColorOverrideSheet.Kind, Long>> = buildSet {
+        db.characterDao().getAllCharactersList().filter { it.code.isBlank() }.forEach { add(ColorOverrideSheet.Kind.CHARACTER to it.id) }
+        db.novelDao().getAllNovelsList().filter { it.code.isBlank() }.forEach { add(ColorOverrideSheet.Kind.NOVEL to it.id) }
+        db.timelineDao().getAllEventsList().filter { it.code.isNullOrBlank() }.forEach { add(ColorOverrideSheet.Kind.EVENT to it.id) }
     }
 
     /** 지금 DB의 색 짝 전부를 코드로 — 주인·세계관이 지워졌다 다시 생겨도 같은 짝을 찾게. */
@@ -8853,7 +8862,10 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             updateCount = update,
             unchangedCount = unchanged + deleteNothing,
             // 파일 밖 종류의 짝은 '파일에만 없음'으로 세지 않는다 — 시트에서 다시 만난 것만 남긴다(onlyInDb 항등식).
-            existingTotal = existing.keys.count { it.kind in inFile } + matchedOutside,
+            // 코드 없는 주인의 짝도 뺀다 — 시트에 실릴 수 없고 덮어쓰기도 지우지 않는다.
+            existingTotal = codelessColorOwners().let { codeless ->
+                existing.keys.count { it.kind in inFile && (it.kind to it.ownerId) !in codeless }
+            } + matchedOutside,
             skippedCount = verdict.blocked.size,
             clearedCount = cleared,
             // 깨끗할 때만 덮어쓰기가 시트에 없는 짝을 지운다(7-4) — 아니면 '삭제합니다'는 거짓 고지다.

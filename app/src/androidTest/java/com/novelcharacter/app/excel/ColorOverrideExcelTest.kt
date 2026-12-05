@@ -240,13 +240,28 @@ class ColorOverrideExcelTest {
      * 내보내기가 코드 없는 주인의 짝을 싣지 않으므로, 손대지 않은 내보내기 파일로도 생기는 경우다.
      */
     @Test fun aCodeLessEventPairBlocksTheEventWipe() = runBlocking {
+        addCodeLessEventPair()
+        val result = import(exported { _, _ -> }, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "코드 없는 임자" in it })
+        // 깨끗한 시트의 '시트에 없는 짝 지우기'도 이 짝을 건드리지 않는다 — 시트에 실릴 수 없는 짝이다.
+        assertTrue(result.warnings.joinToString("\n"), result.warnings.none { "파일에 없는 색 짝" in it && "지웠습니다" in it })
+    }
+
+    /** Codex가 든 모양 그대로 — '색 짝' 시트가 없는 파일이어도 같다. */
+    @Test fun aCodeLessEventPairSurvivesAFileWithoutTheColorSheet() = runBlocking {
+        addCodeLessEventPair()
+        val wb = exported { book, _ -> book.removeSheetAt(book.getSheetIndex(ColorOverrideSheet.SHEET_NAME)) }
+        import(wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
+        assertEquals(mapOf("Harbor Skylight" to "#2E5A9C", "Gold" to "#FFD700"), pairs())
+    }
+
+    private suspend fun addCodeLessEventPair() {
         db.fieldDefinitionDao().insert(FieldDefinition(id = 31, universeId = 1, key = "mood", name = "mood",
             type = FieldType.COLOR.name, entityType = FieldDefinition.ENTITY_EVENT))
         val eventId = db.timelineDao().insert(TimelineEvent(year = 1, description = "Storm", universeId = 1, code = null))
         db.eventColorOverrideDao().upsert(EventColorOverride(eventId = eventId, fieldDefinitionId = 31,
             wordKey = "Ash", word = "Ash", colorCode = "#444444"))
-        val result = import(exported { _, _ -> }, ImportStrategy.OVERWRITE)
-        assertEquals(listOf("Ash" to "#444444"), db.eventColorOverrideDao().getAll().map { it.word to it.colorCode })
-        assertTrue(result.warnings.joinToString("\n"), result.warnings.any { "코드 없는 임자" in it })
     }
 }
