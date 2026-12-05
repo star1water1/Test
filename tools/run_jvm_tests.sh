@@ -116,6 +116,7 @@ $MAIN/excel/CharacterFieldHeaders.kt
 $MAIN/excel/EntityFieldColumnResolver.kt
 $MAIN/excel/ExcelHeaderAliases.kt
 $MAIN/excel/SheetSpec.kt
+$MAIN/excel/ColorOverrideSheet.kt
 $MAIN/excel/ExcelCellText.kt
 $MAIN/excel/ExcelCellValue.kt
 $MAIN/excel/TransferInterruption.kt
@@ -513,6 +514,7 @@ $TEST/excel/CharacterRefResolverTest.kt
 $TEST/excel/ImageBackupIntegrityTest.kt
 $TEST/excel/ExportPlanAndSpaceTest.kt
 $TEST/excel/OverwriteGuardTest.kt
+$TEST/excel/ColorOverrideSheetTest.kt
 $TEST/excel/StoredZipEntryTest.kt
 $TEST/excel/ExcelCellValueTest.kt
 $TEST/excel/TransferInterruptionTest.kt

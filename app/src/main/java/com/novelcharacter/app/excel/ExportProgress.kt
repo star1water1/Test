@@ -48,6 +48,8 @@ enum class ExportSheetStep {
     IMAGE_META,
     CHARACTERS,
     TIMELINE,
+    // 색 짝(캐릭터별 색 — 설계 color_owner_override 7장) — 주인 셋(작품·캐릭터·사건) 뒤다.
+    COLOR_OVERRIDES,
     STATE_CHANGES,
     // 명대사 (사용자 요청 2026.08.20) — 상태 변화와 같은 캐릭터 자식 표라 그 옆이다.
     QUOTES,
@@ -88,6 +90,7 @@ enum class ExportSheetStep {
             if (options.imageMeta) add(IMAGE_META)
             if (options.characters) add(CHARACTERS)
             if (options.timeline) add(TIMELINE)
+            if (options.characters || options.novels || options.timeline) add(COLOR_OVERRIDES)
             if (options.stateChanges) add(STATE_CHANGES)
             if (options.quotes) add(QUOTES)
             if (options.relationships) add(RELATIONSHIPS)

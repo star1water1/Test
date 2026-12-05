@@ -31,6 +31,7 @@ class SheetFreezeColsTest {
         characterFieldValueSpec(),
         novelFieldValueSpec(),
         eventFieldValueSpec(),
+        ColorOverrideSheet.spec(),
         characterSpec(emptyList(), emptyList()),
         allCharactersSpec(emptyList()),
         timelineSpec(emptyList()),
