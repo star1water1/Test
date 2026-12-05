@@ -738,9 +738,30 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 known[raw] = replace
                 return replace
             }
-            fun rewrite(raw: String, key: String, characterId: Long? = null, history: Boolean = false): String? {
+            // 주인의 색(설계 5장 — rev 4): 짝이 있는 토큰은 묶음을 빼도 읽기가 같으므로 말이 그대로 남는다.
+            // 코드로 바꾸면 코드가 최우선이라 사용자가 고른 짝이 영영 가려진다. 읽기 규칙은 ColorResolution과 같다
+            // (칸 방식이 아니면 칸 이름 붙은 짝은 쉬고, 읽을 수 없는 코드의 짝은 없는 것과 같다).
+            fun ownedKeys(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>): Set<Triple<Long, String, String>> =
+                rows.asSequence()
+                    .filter { mode == com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS || it.slot.isEmpty() }
+                    .filter { com.novelcharacter.app.util.color.ColorValue.exactRgb(it.colorCode) != null }
+                    .mapTo(HashSet()) { Triple(it.ownerId, it.slot, it.wordKey) }
+            val charOwned = ownedKeys(db.characterColorOverrideDao().getByField(field.id))
+            val novelOwned = ownedKeys(db.novelColorOverrideDao().getByField(field.id))
+            val eventOwned = ownedKeys(db.eventColorOverrideDao().getByField(field.id))
+            fun rewrite(
+                raw: String, key: String, characterId: Long? = null, history: Boolean = false,
+                owned: Set<Triple<Long, String, String>> = emptySet(), ownerId: Long? = null
+            ): String? {
                 val parts = com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)
                 val mapped = parts.map { part ->
+                    if (ownerId != null) {
+                        val slot = if (mode == com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS) {
+                            com.novelcharacter.app.data.model.ColorOverrideKeys.slot(part.slot)
+                        } else ""
+                        val word = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(part.raw)
+                        if (Triple(ownerId, slot, word) in owned) return@map part
+                    }
                     val rgb = replacement(part.raw) ?: return@map part
                     total++
                     characterId?.let(characterIds::add)
@@ -754,19 +775,23 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 return next
             }
             for (row in charValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "character " + row.id, row.characterId)
+                val next = rewrite(row.value, "character " + row.id, row.characterId, owned = charOwned, ownerId = row.characterId)
                 if (apply && next != null) charValueDao.update(row.copy(value = next))
             }
             for (row in novelValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "novel " + row.id)
+                val next = rewrite(row.value, "novel " + row.id, owned = novelOwned, ownerId = row.novelId)
                 if (apply && next != null) novelValueDao.update(row.copy(value = next))
             }
             for (row in eventValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "event " + row.id)
+                val next = rewrite(row.value, "event " + row.id, owned = eventOwned, ownerId = row.eventId)
                 if (apply && next != null) eventValueDao.update(row.copy(value = next))
             }
             for (row in scanStateChanges(field).changes) {
-                val next = rewrite(row.newValue, "history " + row.id, row.characterId, history = true)
+                // 이력은 캐릭터의 짝을 쓴다(11장 ①).
+                val next = rewrite(
+                    row.newValue, "history " + row.id, row.characterId, history = true,
+                    owned = charOwned, ownerId = row.characterId
+                )
                 if (apply && next != null) stateChangeDao.update(row.copy(newValue = next))
             }
         }

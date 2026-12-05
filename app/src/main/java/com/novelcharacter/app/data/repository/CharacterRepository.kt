@@ -642,7 +642,8 @@ class CharacterRepository(
             }
         }
         val orphanMemberships = db.factionMembershipDao().countMembershipsNotInUniverse(character.id, newUniverseId)
-        val willLose = removedValues > 0 || orphanMemberships > 0
+        val colors = planColorOverrideUniverseMove(character.id, newUniverseId, allDefsById, newDefByKey, globalPlan.transfers)
+        val willLose = removedValues > 0 || orphanMemberships > 0 || (colors?.lost ?: 0) > 0
         if (willLose) {
             // 원본은 살아 있다 — **편집 직전 백업**이다. 종류를 인스턴스에 맡기면 엑셀 임포트가
             // 넘겨준 삭제용 인스턴스 때문에 'delete'로 각인되어, 복원이 되돌리기가 아니라
@@ -651,10 +652,12 @@ class CharacterRepository(
                 character,
                 parseImagePaths(character.imagePaths).map { it.absolutePath },
                 kind = TrashSnapshot.KIND_EDIT_BACKUP,
-                revertScope = RestoreModes.SCOPE_UNIVERSE_MOVE
+                revertScope = RestoreModes.SCOPE_UNIVERSE_MOVE,
+                extraOverrideFieldScope = colors?.targetFieldIds.orEmpty()
             )
         }
         characterFieldValueDao.replaceAllByCharacter(character.id, finalValues)
+        colors?.let { applyColorOverrideUniverseMove(it) }
         if (orphanMemberships > 0) db.factionMembershipDao().deleteMembershipsNotInUniverse(character.id, newUniverseId)
         return UniverseMoveCounts(remapped, removedValues, orphanMemberships, if (willLose) 1 else 0, keptGlobal)
     }
@@ -688,6 +691,65 @@ class CharacterRepository(
         // 재매핑된 값이 새 세계관 필드의 라이브러리에 등재되도록 수확
         fieldLibrary.harvestForCharacter(character.id)
         return counts
+    }
+
+    private class ColorOverrideUniverseMove(
+        val originals: List<com.novelcharacter.app.data.model.CharacterColorOverride>,
+        val finals: List<com.novelcharacter.app.data.model.CharacterColorOverride>,
+        /** 새 세계관에 대응 필드가 없거나 겹쳐 사라지는 짝 수 — 있으면 편집 직전 백업을 남긴다 */
+        val lost: Int,
+        /** 짝이 새로 들어가는 필드 — 원본 되돌리기 범위에 넣어 되돌리면 지워지게 한다(4-4) */
+        val targetFieldIds: Set<Long>
+    )
+
+    /**
+     * 세계관 이동에서 캐릭터의 색(짝)의 처분 — **값과 같은 규칙**(설계 4장 표): 같은 key 필드가 있으면 그 필드로
+     * 옮기고, 없으면 제거한다(제거가 있으면 호출부가 값과 함께 스냅샷한다). 캐릭터 필드가 아닌 정의·보관되는
+     * 전역 값·이미 새 세계관 필드의 짝은 그대로 둔다. 쉬는 짝(값이 없는 필드의 짝)도 같은 규칙이다.
+     * 옮긴 짝이 그 자리의 기존 짝과 겹치면 옮긴 짝이 이긴다(값과 함께 움직여 보이는 짝이다).
+     * 움직일 것이 없으면 null.
+     */
+    private suspend fun planColorOverrideUniverseMove(
+        characterId: Long,
+        newUniverseId: Long,
+        allDefsById: Map<Long, FieldDefinition>,
+        newDefByKey: Map<String, FieldDefinition>,
+        globalTransfers: Map<Long, Long>
+    ): ColorOverrideUniverseMove? {
+        val rows = db.characterColorOverrideDao().getByOwner(characterId)
+        if (rows.isEmpty()) return null
+        val moved = ArrayList<com.novelcharacter.app.data.model.CharacterColorOverride>()
+        val kept = ArrayList<com.novelcharacter.app.data.model.CharacterColorOverride>()
+        var lost = 0
+        for (row in rows) {
+            val def = allDefsById[row.fieldDefinitionId]
+            val target: Long? = when {
+                def == null || def.entityType != FieldDefinition.ENTITY_CHARACTER -> row.fieldDefinitionId
+                def.universeId == null -> globalTransfers[def.id] ?: row.fieldDefinitionId
+                def.universeId == newUniverseId -> row.fieldDefinitionId
+                else -> newDefByKey[def.key]?.id
+            }
+            when (target) {
+                null -> lost++
+                row.fieldDefinitionId -> kept.add(row)
+                else -> moved.add(row.copy(id = 0, fieldDefinitionId = target))
+            }
+        }
+        if (moved.isEmpty() && lost == 0) return null
+        val finals = LinkedHashMap<Triple<Long, String, String>, com.novelcharacter.app.data.model.CharacterColorOverride>()
+        for (row in moved) {
+            if (finals.putIfAbsent(Triple(row.fieldDefinitionId, row.slot, row.wordKey), row) != null) lost++
+        }
+        for (row in kept) {
+            if (finals.putIfAbsent(Triple(row.fieldDefinitionId, row.slot, row.wordKey), row) != null) lost++
+        }
+        return ColorOverrideUniverseMove(rows, finals.values.toList(), lost, moved.mapTo(HashSet()) { it.fieldDefinitionId })
+    }
+
+    private suspend fun applyColorOverrideUniverseMove(move: ColorOverrideUniverseMove) {
+        val dao = db.characterColorOverrideDao()
+        for (r in move.originals) dao.delete(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)
+        if (move.finals.isNotEmpty()) dao.upsertAll(move.finals.map { it.copy(id = 0) })
     }
 
     /**
@@ -805,7 +867,8 @@ class CharacterRepository(
                 remapped++
             }
             val orphanMemberships = db.factionMembershipDao().countMembershipsNotInUniverse(character.id, newUniverseId)
-            val willLose = removed > 0 || orphanMemberships > 0
+            val colors = planColorOverrideUniverseMove(character.id, newUniverseId, allDefsById, newDefByKey, globalPlan.transfers)
+            val willLose = removed > 0 || orphanMemberships > 0 || (colors?.lost ?: 0) > 0
             if (willLose) {
                 val persisted = characterDao.getCharacterById(character.id) ?: character
                 // 편집 직전 백업 — 이 경로는 캐릭터 행까지 덮어쓰므로 되돌리기 범위에 포함한다.
@@ -813,11 +876,13 @@ class CharacterRepository(
                     persisted,
                     parseImagePaths(persisted.imagePaths).map { it.absolutePath },
                     kind = TrashSnapshot.KIND_EDIT_BACKUP,
-                    revertScope = RestoreModes.SCOPE_UNIVERSE_MOVE_WITH_ROW
+                    revertScope = RestoreModes.SCOPE_UNIVERSE_MOVE_WITH_ROW,
+                    extraOverrideFieldScope = colors?.targetFieldIds.orEmpty()
                 )
             }
             characterDao.update(character)
             characterFieldValueDao.replaceAllByCharacter(character.id, formNonBlank + gapFills.values)
+            colors?.let { applyColorOverrideUniverseMove(it) }
             if (orphanMemberships > 0) db.factionMembershipDao().deleteMembershipsNotInUniverse(character.id, newUniverseId)
             UniverseMoveCounts(remapped, removed, orphanMemberships, if (willLose) 1 else 0, keptGlobal)
         }.also {
