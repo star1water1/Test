@@ -198,4 +198,32 @@ class CharacterFormSaveTest {
         assertEquals(mapOf(20L to "after", 21L to "hidden value"),
             db.characterFieldValueDao().getValuesByCharacterList(id).associate { it.fieldDefinitionId to it.value })
     }
+
+    /** 설계 color_owner_override 6-1-1 — 폼 저장이 '새 색'은 넣고 '되돌림'은 지우고 '그대로'는 건드리지 않는다. */
+    @Test fun formSaveWritesOwnerColorEditsAndLeavesUntouchedPairs() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 30, universeId = 1, key = "hair", name = "Hair", type = FieldType.COLOR.name))
+        val id = db.characterDao().insert(Character(name = "Ann", novelId = 10, code = "ann"))
+        db.characterFieldValueDao().insert(CharacterFieldValue(characterId = id, fieldDefinitionId = 30, value = "gold, silver, copper"))
+        val dao = db.characterColorOverrideDao()
+        fun pair(word: String, color: String) = CharacterColorOverride(characterId = id, fieldDefinitionId = 30, wordKey = word, word = word, colorCode = color)
+        dao.upsert(pair("silver", "#C0C0C0"))
+        dao.upsert(pair("copper", "#B87333"))   // 폼이 손대지 않은 키 — 다른 화면에서 바꾼 짝이 남아야 한다
+        val edits = com.novelcharacter.app.util.color.OwnerColorEdits().apply {
+            set(30, "", "gold", "#F4E3A1")
+            revert(30, "", "silver")
+        }
+        saver.save(db.characterDao().getCharacterById(id)!!,
+            listOf(CharacterFieldValue(characterId = id, fieldDefinitionId = 30, value = "gold, silver, copper")),
+            emptyList(), setOf(30), true, null, false, ownerColors = edits.all())
+        assertEquals(mapOf("gold" to "#F4E3A1", "copper" to "#B87333"), dao.getByOwner(id).associate { it.wordKey to it.colorCode })
+    }
+
+    @Test fun newCharacterGetsItsOwnerColorsOnSave() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 30, universeId = 1, key = "hair", name = "Hair", type = FieldType.COLOR.name))
+        val edits = com.novelcharacter.app.util.color.OwnerColorEdits().apply { set(30, "", "gold", "#F4E3A1") }
+        val saved = saver.save(Character(name = "New", novelId = 10, code = "new"),
+            listOf(CharacterFieldValue(characterId = -1, fieldDefinitionId = 30, value = "gold")),
+            emptyList(), setOf(30), false, null, false, ownerColors = edits.all())
+        assertEquals("#F4E3A1", db.characterColorOverrideDao().get(saved.id, 30, "", "gold")?.colorCode)
+    }
 }

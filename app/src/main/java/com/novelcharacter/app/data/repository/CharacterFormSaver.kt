@@ -24,7 +24,9 @@ class CharacterFormSaver(
         updating: Boolean,
         crossUniverseId: Long?,
         leavingUniverse: Boolean,
-        colorNames: Map<Long, Map<String, String>> = emptyMap()
+        colorNames: Map<Long, Map<String, String>> = emptyMap(),
+        /** 폼의 저장 전 짝(설계 color_owner_override 6-1-1) — 값과 같은 트랜잭션에서 적는다. */
+        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList()
     ): Saved {
         val saved = db.withTransaction {
             // This synchronizer belongs to this transaction. A shared synchronizer can hold its
@@ -64,6 +66,9 @@ class CharacterFormSaver(
             if (colorNames.isNotEmpty()) {
                 FieldValueLibraryRepository(db).saveColorNames(id, colorNames.filterKeys { it in coveredIds })
             }
+            // 짝은 세계관 이동(짝 옮기기)이 끝난 뒤에 적는다 — 폼의 필드 id는 이미 새 세계관의 것이다.
+            val ownEdits = ownerColors.filter { it.key.fieldId in coveredIds }
+            if (ownEdits.isNotEmpty()) FieldValueLibraryRepository(db).saveCharacterOwnerColors(id, ownEdits)
             Saved(id, preserved, keptGlobal)
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

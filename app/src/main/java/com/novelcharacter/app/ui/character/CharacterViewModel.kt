@@ -191,8 +191,9 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     }
     suspend fun persistForm(character: Character, values: List<CharacterFieldValue>, tags: List<String>,
         coveredIds: Set<Long>, updating: Boolean, crossUniverseId: Long?, leavingUniverse: Boolean,
-        colorNames: Map<Long, Map<String, String>> = emptyMap()) =
-        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames)
+        colorNames: Map<Long, Map<String, String>> = emptyMap(),
+        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList()) =
+        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors)
 
     private val formWrite: com.novelcharacter.app.util.RetainedWrite<FormSaveReceipt> =
         com.novelcharacter.app.util.RetainedWrite(viewModelScope) { running ->

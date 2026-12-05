@@ -93,6 +93,61 @@ class DynamicFieldFormBuilder(
     private fun colorInput(field: FieldDefinition): String =
         (fieldInputMap[field.id] as? ColorFieldInput)?.raw.orEmpty()
 
+    /**
+     * 캐릭터의 색(짝)을 정할 수 있는 폼인가 — 캐릭터 편집·보충 탭이 켠다(설계 color_owner_override 6-1).
+     * [ownerCharacterId]는 공통 기본색 범위 문구에서 '이 캐릭터'를 빼는 데만 쓴다(새 캐릭터는 -1).
+     */
+    var ownerColorsEnabled: Boolean = false
+    var ownerCharacterId: Long = -1L
+
+    /** 저장 전 짝 — 세 상태(6-1-1). 저장된 짝은 [setStoredOwnerColors]가 관측 쿼리에서 넣는다. */
+    private var ownerColorEdits = com.novelcharacter.app.util.color.OwnerColorEdits()
+    private var storedOwnerColors: Map<Long, List<com.novelcharacter.app.data.model.ColorOverrideRow>> = emptyMap()
+
+    private var ownerObserveJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * 이 폼이 고치는 캐릭터를 정하고 그 짝을 관측한다(설계 5-1·6-1-1). 다른 캐릭터로 바뀌면 저장 전 편집을 버린다 —
+     * 앞 캐릭터의 저장 전 짝이 뒤 캐릭터에 저장되지 않게. 새 캐릭터(-1)는 관측할 짝이 없다.
+     */
+    private var ownerBoundId: Long? = null
+
+    fun bindOwner(characterId: Long) {
+        ownerColorsEnabled = true
+        if (characterId == ownerBoundId && (ownerObserveJob?.isActive == true || characterId <= 0)) return
+        // 처음 묶을 때는 버리지 않는다 — 회전·초안이 먼저 되살린 저장 전 짝이다.
+        if (ownerBoundId != null && ownerBoundId != characterId) ownerColorEdits.clearAll()
+        ownerBoundId = characterId
+        ownerCharacterId = characterId
+        ownerObserveJob?.cancel()
+        storedOwnerColors = emptyMap()
+        refreshOwnerColors()
+        val app = contextGetter()?.applicationContext as? com.novelcharacter.app.NovelCharacterApp ?: return
+        if (characterId <= 0) { ownerObserveJob = null; return }
+        ownerObserveJob = scopeGetter().launch {
+            app.database.characterColorOverrideDao().observeByOwner(characterId).collect { rows ->
+                if (isAlive()) setStoredOwnerColors(rows)
+            }
+        }
+    }
+
+    /** 저장된 짝이 바뀌었다(관측) — '그대로'인 키는 따라가고, 저장 전 편집이 있는 키는 폼이 이긴다. */
+    fun setStoredOwnerColors(rows: List<com.novelcharacter.app.data.model.ColorOverrideRow>) {
+        storedOwnerColors = rows.groupBy { it.fieldDefinitionId }
+        refreshOwnerColors()
+    }
+
+    fun ownerColorsForSave(): List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> =
+        if (ownerColorsEnabled) ownerColorEdits.all() else emptyList()
+
+    private fun ownerRowsOf(fieldId: Long): List<com.novelcharacter.app.data.model.ColorOverrideRow> =
+        ownerColorEdits.effective(fieldId, storedOwnerColors[fieldId].orEmpty())
+
+    private fun refreshOwnerColors() {
+        if (!ownerColorsEnabled) return
+        for ((id, widget) in fieldInputMap) (widget as? ColorFieldInput)?.setOwnerRows(ownerRowsOf(id))
+    }
+
     private fun clearPaletteUndo() {
         paletteUndo = emptyMap()
         paletteSnackbar?.dismiss()
@@ -207,6 +262,7 @@ class DynamicFieldFormBuilder(
         // 않는다(R-40 — 같은 꾸러미의 다른 표식과 같은 관행).
         deathWhileAliveLinked?.let { outState.putBoolean(STATE_DEATH_LINK_KEY, it) }
         colorNameDraft()?.let { outState.putString(STATE_COLOR_NAMES, it) }
+        ownerColorEdits.encode()?.let { outState.putString(STATE_OWNER_COLORS, it) }
         outState.putString(STATE_COLOR_EDITORS, colorEditorDraft())
         if (!paletteLockOverrides.isEmpty) outState.putBundle(STATE_PALETTE_LOCKS, Bundle(paletteLockOverrides))
         for (field in fieldDefinitions) {
@@ -235,6 +291,8 @@ class DynamicFieldFormBuilder(
         if (fieldValues.isNotEmpty()) fieldValues[STATE_FORMAT_KEY] = FORMAT_SPINNER_VALUE.toString()
         if (fieldValues.isNotEmpty()) colorNameDraft()?.let { fieldValues[STATE_COLOR_NAMES] = it }
         if (fieldValues.isNotEmpty()) fieldValues[STATE_COLOR_EDITORS] = colorEditorDraft()
+        // '되돌림'(지움 표시)까지 초안에 담는다 — 빼면 다시 열 때 저장된 짝이 되살아난다(6-1-1).
+        if (fieldValues.isNotEmpty()) ownerColorEdits.encode()?.let { fieldValues[STATE_OWNER_COLORS] = it }
         return fieldValues
     }
 
@@ -795,6 +853,7 @@ class DynamicFieldFormBuilder(
      * 값으로 덮던 길이다. 새 폼은 그것을 지은 쪽이 채운다(복원 또는 제 적재).
      */
     suspend fun loadFieldValues(characterId: Long) {
+        if (ownerColorsEnabled) bindOwner(characterId)
         val generation = formGeneration
         val values = viewModel.getValuesByCharacterList(characterId)
         if (generation != formGeneration) return
@@ -891,6 +950,9 @@ class DynamicFieldFormBuilder(
     /** 회전/드래프트로 보존된 입력값을 폼 위젯에 복원한다 */
     fun restoreFieldValues(saved: Bundle) {
         saved.getBundle(STATE_PALETTE_LOCKS)?.let(paletteLockOverrides::putAll)
+        if (saved.containsKey(STATE_OWNER_COLORS)) {
+            ownerColorEdits = com.novelcharacter.app.util.color.OwnerColorEdits.decode(saved.getString(STATE_OWNER_COLORS))
+        }
         saved.getString(STATE_COLOR_NAMES)?.let { encoded ->
             runCatching {
                 val draft = org.json.JSONObject(encoded)
@@ -922,6 +984,7 @@ class DynamicFieldFormBuilder(
                     widget.setValue(value, changedByUser = true)
                     widget.restoreEditorSnapshot(colorEditors?.stringOrNull(field.id.toString()))
                     widget.setDraftNames(pendingColorNames[field.id].orEmpty())
+                    if (ownerColorsEnabled) widget.setOwnerRows(ownerRowsOf(field.id))
                 }
                 is MaterialAutoCompleteTextView -> widget.setText(value, false)
                 is TextInputEditText -> widget.setText(value)
@@ -1295,16 +1358,29 @@ class DynamicFieldFormBuilder(
                         val related = LinkedHashMap<String, String>()
                         for (other in fieldDefinitions.filter { it.id != field.id && it.fieldType == FieldType.COLOR }) {
                             val mode = ColorFieldConfig.fromConfig(other.config).mode
+                            // 참고색은 그 칸의 실제 색이다 — 이 캐릭터의 색이 붙은 말이면 그 색 코드로 넘긴다(설계 5장).
+                            val owned = if (ownerColorsEnabled) com.novelcharacter.app.util.color.ColorResolution.of(mode, ownerRowsOf(other.id)) { null } else null
                             ColorValue.parseList(colorInput(other), mode).forEachIndexed { index, token ->
                                 val title = token.slot?.let { other.name + " · " + it }
                                     ?: if (mode == ColorFieldConfig.Mode.SINGLE) other.name else other.name + " " + (index + 1)
-                                related.putIfAbsent(title, token.raw)
+                                related.putIfAbsent(title, owned?.ownerRgb(token.slot, token.raw)?.let(ColorValue::format) ?: token.raw)
                             }
                         }
                         ColorPickerSheet.open(fragmentManager, field, colorInput(field), colorImages(), related,
-                            random, initialTarget = initialTarget, editorSnapshot = (fieldInputMap[field.id] as? ColorFieldInput)?.editorSnapshot())
+                            random, initialTarget = initialTarget, editorSnapshot = (fieldInputMap[field.id] as? ColorFieldInput)?.editorSnapshot(),
+                            owner = if (ownerColorsEnabled) ColorPickerSheet.Companion.Owner(ownerCharacterId, ownerRowsOf(field.id)) else null)
                     }
+                    var visibleBefore = com.novelcharacter.app.util.color.ColorOverrideMoves.visibleKeys("", config.mode)
                     val colorField = ColorFieldInput(context, RequiredFieldMark.label(field), config, { launchPicker(false, it) }) { changed ->
+                        // 짝이 붙은 말을 지우면 알리고 보관한다(결정 ④) — 짝은 쉬는 짝으로 남아 같은 말을 다시 적으면 다시 쓰인다.
+                        val visibleNow = com.novelcharacter.app.util.color.ColorOverrideMoves.visibleKeys(colorInput(field), config.mode)
+                        if (changed && ownerColorsEnabled) {
+                            val owned = ownerRowsOf(field.id).mapTo(HashSet()) { com.novelcharacter.app.util.color.ColorOverrideMoves.keyOf(it) }
+                            val gone = (visibleBefore - visibleNow).filter { it in owned }
+                            if (gone.isNotEmpty()) Snackbar.make(containerGetter(),
+                                getString(R.string.color_owner_word_removed, gone.joinToString(", ") { it.wordKey }), Snackbar.LENGTH_LONG).show()
+                        }
+                        visibleBefore = visibleNow
                         if (paletteUndo[field]?.let { it.restore(colorInput(field)) == null } == true) clearPaletteUndo()
                         colorPaletteHeaders[field.groupName]?.bind(::colorInput)
                         if (changed) onFieldChanged()
@@ -1329,6 +1405,20 @@ class DynamicFieldFormBuilder(
                                     input.setDraftNames(pendingColorNames[field.id].orEmpty())
                                     onFieldChanged()
                                 }
+                                // 창에서 '이 캐릭터만'으로 고른 색·'기본 색으로 되돌리기' — 폼의 저장 전 짝(6-1-1).
+                                val owned = result.getStringArrayList(ColorPickerSheet.RESULT_OWNER)
+                                if (input != null && !owned.isNullOrEmpty()) {
+                                    for (line in owned) {
+                                        val (slot, word, color) = ColorPickerSheet.decodeOwnerLine(line) ?: continue
+                                        if (color == null) ownerColorEdits.revert(field.id, slot, word)
+                                        else ownerColorEdits.set(field.id, slot, word, color)
+                                    }
+                                    input.setOwnerRows(ownerRowsOf(field.id))
+                                    if (paletteUndo.containsKey(field)) clearPaletteUndo()
+                                    onFieldChanged()
+                                }
+                                // 공통 기본색을 바로 저장했다 — 말의 색을 다시 읽는다.
+                                if (result.getBoolean(ColorPickerSheet.RESULT_COMMON_SAVED)) loadColorPresentation()
                             }
                         }
                     }
@@ -1481,6 +1571,7 @@ class DynamicFieldFormBuilder(
         // 동적 필드에 변경 추적 리스너 추가
         attachDynamicFieldChangeTracking()
         colorPaletteHeaders.values.forEach { it.bind(::colorInput) }
+        refreshOwnerColors()
         loadColorPresentation()
 
         // 회전으로 다시 세워진 실루엣 편집기가 있으면 여기서 되살아난다 (B-201).
@@ -1504,6 +1595,7 @@ class DynamicFieldFormBuilder(
                 val input = fieldInputMap[id] as? ColorFieldInput ?: continue
                 input.setPresentation(dictionary, entries[id].orEmpty())
                 input.setDraftNames(pendingColorNames[id].orEmpty())
+                if (ownerColorsEnabled) input.setOwnerRows(ownerRowsOf(id))
             }
         }
     }
@@ -1688,6 +1780,7 @@ class DynamicFieldFormBuilder(
         const val STATE_FORMAT_KEY = "__field_value_format"
         private const val STATE_COLOR_EDITORS = "__color_editors"
         private const val STATE_COLOR_NAMES = "__color_names"
+        private const val STATE_OWNER_COLORS = "__owner_colors"
         private const val STATE_PALETTE_LOCKS = "__palette_locks"
 
         /** 스피너를 **값**으로 적는 형식. 표식이 없거나 이보다 작으면 옛 판(위치)이다. */
