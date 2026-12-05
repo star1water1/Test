@@ -8,7 +8,11 @@ import com.novelcharacter.app.data.dao.TrashSnapshotImages
 import com.novelcharacter.app.data.dao.operationLookup
 import com.novelcharacter.app.data.dao.TrashSnapshotSummary
 import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.ColorOverrideRow
+import com.novelcharacter.app.data.model.EventColorOverride
+import com.novelcharacter.app.data.model.NovelColorOverride
 import com.novelcharacter.app.data.model.CharacterRelationship
 import com.novelcharacter.app.data.model.CharacterRelationshipChange
 import com.novelcharacter.app.data.model.CharacterSnapshot
@@ -307,6 +311,8 @@ class TrashRepository(
             db.characterRelationshipChangeDao().getChangesForRelationships(it)
         }
         val fieldValues = db.characterFieldValueDao().getValuesByCharacterList(character.id)
+        // 캐릭터의 색 — 값과 같은 생애다(캐릭터를 지우면 CASCADE). 쉬는 짝(값에 그 말이 없는 짝)도 담는다.
+        val colorOverrides = db.characterColorOverrideDao().getByOwner(character.id)
         val factionMemberships = db.factionMembershipDao().getMembershipsByCharacterList(character.id)
         val eventIds = db.timelineDao().getEventIdsForCharacter(character.id)
 
@@ -320,12 +326,16 @@ class TrashRepository(
             relationshipChanges = relationshipChanges,
             factionMemberships = factionMemberships,
             eventIds = eventIds,
-            refs = buildRefs(character, fieldValues, relationships, relationshipChanges, factionMemberships, eventIds),
+            refs = buildRefs(
+                character, fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId },
+                relationships, relationshipChanges, factionMemberships, eventIds
+            ),
             // 사용 표시가 풀리기 **전에** 읽어야 한다 — 삭제 경로는 스냅샷 뒤에
             // resetUsageByCharacter를 부르므로 이 시점에는 아직 링크가 살아 있다 (B-3).
             nameBankCodes = db.nameBankDao().getEntriesUsedByCharacter(character.id)
                 .map { it.code }.filter { it.isNotBlank() },
-            revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP }
+            revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP },
+            colorOverrides = colorOverrides
         )
         insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
     }
@@ -350,7 +360,14 @@ class TrashRepository(
         val charValues = ArrayList<CharacterFieldValue>()
         val eventValues = ArrayList<EventFieldValue>()
         val novelValues = ArrayList<NovelFieldValue>()
+        // 살아남는 주인의 색(v63) — 값과 같은 자리·같은 제외. 값 행이 없는 쉬는 짝도 담는다.
+        val charOverrides = ArrayList<CharacterColorOverride>()
+        val eventOverrides = ArrayList<EventColorOverride>()
+        val novelOverrides = ArrayList<NovelColorOverride>()
         SqlInChunks.each(fieldDefIds) { chunk ->
+            charOverrides.addAll(db.characterColorOverrideDao().getOrphansForUniverseFields(chunk, universe.id))
+            eventOverrides.addAll(db.eventColorOverrideDao().getOrphansForUniverseFields(chunk, universe.id))
+            novelOverrides.addAll(db.novelColorOverrideDao().getOrphansForUniverseFields(chunk, universe.id))
             // **큐레이션된 엔트리만 담는다.** 자동 수확(AUTO, 손대지 않은) 엔트리는 실제
             // 필드값에서 다시 만들어지므로(harvestUniverses) 담아 봐야 같은 것을 두 벌 갖는
             // 것이고, 수만 건이면 payload 한 행이 CursorWindow 한도(2MB)를 넘겨 **그 백업을
@@ -373,16 +390,17 @@ class TrashRepository(
 
         val characterCodes = HashMap<String, String>()
         collectCharacterCodes(
-            charValues.map { it.characterId } + listOfNotNull(universe.imageCharacterId),
+            charValues.map { it.characterId } + charOverrides.map { it.characterId } +
+                listOfNotNull(universe.imageCharacterId),
             characterCodes
         )
         val eventCodes = HashMap<String, String>()
-        for (id in eventValues.map { it.eventId }.distinct()) {
+        for (id in (eventValues.map { it.eventId } + eventOverrides.map { it.eventId }).distinct()) {
             eventCode(id)?.let { eventCodes[id.toString()] = it }
         }
         val novelCodes = HashMap<String, String>()
         universe.imageNovelId?.let { id -> novelCode(id)?.let { novelCodes[id.toString()] = it } }
-        for (id in novelValues.map { it.novelId }.distinct()) {
+        for (id in (novelValues.map { it.novelId } + novelOverrides.map { it.novelId }).distinct()) {
             novelCode(id)?.let { novelCodes[id.toString()] = it }
         }
 
@@ -413,6 +431,7 @@ class TrashRepository(
         }
         writeUniverseDataChunks(
             universe, entries, charValues, eventValues, novelValues,
+            OrphanOverrides(charOverrides, eventOverrides, novelOverrides),
             fieldDefRefs, characterCodes, eventCodes, novelCodes
         )
 
@@ -436,12 +455,18 @@ class TrashRepository(
         charValues: List<CharacterFieldValue>,
         eventValues: List<EventFieldValue>,
         novelValues: List<NovelFieldValue>,
+        overrides: OrphanOverrides,
         fieldDefRefs: Map<String, FieldDefRef>,
         characterCodes: Map<String, String>,
         eventCodes: Map<String, String>,
         novelCodes: Map<String, String>
     ) {
-        if (entries.isEmpty() && charValues.isEmpty() && eventValues.isEmpty() && novelValues.isEmpty()) return
+        if (entries.isEmpty() && charValues.isEmpty() && eventValues.isEmpty() && novelValues.isEmpty() &&
+            overrides.isEmpty()
+        ) return
+        val pendingCharOv = ArrayList<CharacterColorOverride>()
+        val pendingEventOv = ArrayList<EventColorOverride>()
+        val pendingNovelOv = ArrayList<NovelColorOverride>()
 
         val pendingEntries = ArrayList<FieldValueEntry>()
         val pendingChars = ArrayList<CharacterFieldValue>()
@@ -451,13 +476,20 @@ class TrashRepository(
 
         suspend fun flush() {
             if (pendingEntries.isEmpty() && pendingChars.isEmpty() &&
-                pendingEvents.isEmpty() && pendingNovels.isEmpty()
+                pendingEvents.isEmpty() && pendingNovels.isEmpty() &&
+                pendingCharOv.isEmpty() && pendingEventOv.isEmpty() && pendingNovelOv.isEmpty()
             ) return
             // 이 조각이 실제로 쓰는 참조만 담는다 — 조각마다 전체 맵을 복사하면 그 자체가 커진다.
             val usedDefIds = (pendingEntries.map { it.fieldDefinitionId } +
                 pendingChars.map { it.fieldDefinitionId } +
                 pendingEvents.map { it.fieldDefinitionId } +
-                pendingNovels.map { it.fieldDefinitionId }).distinct()
+                pendingNovels.map { it.fieldDefinitionId } +
+                pendingCharOv.map { it.fieldDefinitionId } +
+                pendingEventOv.map { it.fieldDefinitionId } +
+                pendingNovelOv.map { it.fieldDefinitionId }).distinct()
+            val charOwners = (pendingChars.map { it.characterId } + pendingCharOv.map { it.characterId }).distinct()
+            val eventOwners = (pendingEvents.map { it.eventId } + pendingEventOv.map { it.eventId }).distinct()
+            val novelOwners = (pendingNovels.map { it.novelId } + pendingNovelOv.map { it.novelId }).distinct()
             insertSnapshot(
                 TrashSnapshot.TYPE_UNIVERSE_DATA, universe.name,
                 UniverseDataSnapshot(
@@ -471,20 +503,24 @@ class TrashRepository(
                         fieldDefs = usedDefIds.mapNotNull { id ->
                             fieldDefRefs[id.toString()]?.let { id.toString() to it }
                         }.toMap(),
-                        characters = pendingChars.mapNotNull { v ->
-                            characterCodes[v.characterId.toString()]?.let { v.characterId.toString() to it }
+                        characters = charOwners.mapNotNull { id ->
+                            characterCodes[id.toString()]?.let { id.toString() to it }
                         }.toMap(),
-                        events = pendingEvents.mapNotNull { v ->
-                            eventCodes[v.eventId.toString()]?.let { v.eventId.toString() to it }
+                        events = eventOwners.mapNotNull { id ->
+                            eventCodes[id.toString()]?.let { id.toString() to it }
                         }.toMap(),
-                        novels = pendingNovels.mapNotNull { v ->
-                            novelCodes[v.novelId.toString()]?.let { v.novelId.toString() to it }
+                        novels = novelOwners.mapNotNull { id ->
+                            novelCodes[id.toString()]?.let { id.toString() to it }
                         }.toMap()
-                    )
+                    ),
+                    orphanCharacterColorOverrides = pendingCharOv.toList().takeIf { it.isNotEmpty() },
+                    orphanEventColorOverrides = pendingEventOv.toList().takeIf { it.isNotEmpty() },
+                    orphanNovelColorOverrides = pendingNovelOv.toList().takeIf { it.isNotEmpty() }
                 ),
                 emptyList()
             )
             pendingEntries.clear(); pendingChars.clear(); pendingEvents.clear(); pendingNovels.clear()
+            pendingCharOv.clear(); pendingEventOv.clear(); pendingNovelOv.clear()
             budget = 0
         }
 
@@ -504,7 +540,28 @@ class TrashRepository(
             pendingNovels.add(v); budget += gson.toJson(v).length
             if (budget >= PAYLOAD_BUDGET_CHARS) flush()
         }
+        for (v in overrides.characters) {
+            pendingCharOv.add(v); budget += gson.toJson(v).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
+        for (v in overrides.events) {
+            pendingEventOv.add(v); budget += gson.toJson(v).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
+        for (v in overrides.novels) {
+            pendingNovelOv.add(v); budget += gson.toJson(v).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
         flush()
+    }
+
+    /** 세계관 스냅샷이 담는, 살아남는 주인의 색(v63). */
+    private class OrphanOverrides(
+        val characters: List<CharacterColorOverride>,
+        val events: List<EventColorOverride>,
+        val novels: List<NovelColorOverride>
+    ) {
+        fun isEmpty() = characters.isEmpty() && events.isEmpty() && novels.isEmpty()
     }
 
     /**
@@ -521,6 +578,13 @@ class TrashRepository(
         for (id in linkedEventIds) eventCode(id)?.let { eventCodes[id.toString()] = it }
         val characterCodes = HashMap<String, String>()
         collectCharacterCodes(listOfNotNull(novel.imageCharacterId), characterCodes)
+        val fieldValues = db.novelFieldValueDao().getValuesByNovelList(novel.id)
+        val colorOverrides = db.novelColorOverrideDao().getByOwner(novel.id)
+        // 필드 참조 — 세계관과 함께 지워졌다 되살아난 필드는 새 id를 받으므로 자연키로 다시 찾는다.
+        val fieldDefs = HashMap<String, FieldDefRef>()
+        for (id in (fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId }).distinct()) {
+            fieldDefRef(id)?.let { fieldDefs[id.toString()] = it }
+        }
 
         val snapshot = NovelSnapshot(
             novel = novel,
@@ -528,10 +592,13 @@ class TrashRepository(
             refs = EntityRefs(
                 universeCode = novel.universeId?.let { universeCode(it) },
                 events = eventCodes,
-                characters = characterCodes
+                characters = characterCodes,
+                fieldDefs = fieldDefs
             ),
             // 작품 커스텀 필드값(확-3) — CASCADE로 사라지므로 여기서 담지 않으면 복원해도 빈다.
-            fieldValues = db.novelFieldValueDao().getValuesByNovelList(novel.id)
+            fieldValues = fieldValues,
+            // 작품의 색(v63) — 값과 같은 생애(작품 CASCADE).
+            colorOverrides = colorOverrides
         )
         insertSnapshot(
             TrashSnapshot.TYPE_NOVEL, novel.title, snapshot,
@@ -619,6 +686,8 @@ class TrashRepository(
      */
     suspend fun snapshotEvent(event: TimelineEvent, doomedCharacterIds: Set<Long> = emptySet()) {
         val fieldValues = db.eventFieldValueDao().getValuesByEventList(event.id)
+        // 사건의 색(v63) — 값과 같은 생애(사건 CASCADE).
+        val colorOverrides = db.eventColorOverrideDao().getByOwner(event.id)
         val characterIds = db.timelineDao().getCharacterIdsForEvent(event.id)
             .filter { it !in doomedCharacterIds }
         val novelIds = db.timelineDao().getNovelIdsForEvent(event.id)
@@ -676,7 +745,7 @@ class TrashRepository(
         val novelCodes = HashMap<String, String>()
         for (id in novelIds) novelCode(id)?.let { novelCodes[id.toString()] = it }
         val fieldDefs = HashMap<String, FieldDefRef>()
-        for (id in fieldValues.map { it.fieldDefinitionId }.distinct()) {
+        for (id in (fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId }).distinct()) {
             fieldDefRef(id)?.let { fieldDefs[id.toString()] = it }
         }
 
@@ -692,7 +761,8 @@ class TrashRepository(
                 characters = characterCodes,
                 novels = novelCodes,
                 fieldDefs = fieldDefs
-            )
+            ),
+            colorOverrides = colorOverrides
         )
         insertSnapshot(TrashSnapshot.TYPE_EVENT, event.description, snapshot, emptyList())
     }
@@ -885,6 +955,12 @@ class TrashRepository(
         } else emptyList()
         val entries = db.fieldValueEntryDao().getByField(field.id)
         val stateChanges = if (deletesStateChanges) deletedFieldStateChanges(field) else emptyList()
+        // 이 필드의 주인의 색(v63) — 쉬는 짝 포함 전부. 필드 CASCADE 전에 담는다.
+        val overrides = OrphanOverrides(
+            db.characterColorOverrideDao().getByField(field.id),
+            db.eventColorOverrideDao().getByField(field.id),
+            db.novelColorOverrideDao().getByField(field.id)
+        )
 
         insertSnapshot(
             TrashSnapshot.TYPE_FIELD_DEFINITION,
@@ -904,7 +980,7 @@ class TrashRepository(
             kind = TrashSnapshot.KIND_DELETE
         )
 
-        writeFieldDataChunks(field, uCode, charValues, eventValues, novelValues, entries, stateChanges)
+        writeFieldDataChunks(field, uCode, charValues, eventValues, novelValues, entries, stateChanges, overrides)
     }
 
     /**
@@ -937,22 +1013,30 @@ class TrashRepository(
         eventValues: List<EventFieldValue>,
         novelValues: List<NovelFieldValue>,
         entries: List<FieldValueEntry>,
-        stateChanges: List<CharacterStateChange>
+        stateChanges: List<CharacterStateChange>,
+        overrides: OrphanOverrides
     ) {
         if (charValues.isEmpty() && eventValues.isEmpty() && novelValues.isEmpty() &&
-            entries.isEmpty() && stateChanges.isEmpty()
+            entries.isEmpty() && stateChanges.isEmpty() && overrides.isEmpty()
         ) return
 
         val characterCodes = HashMap<String, String>()
-        collectCharacterCodes(charValues.map { it.characterId } + stateChanges.map { it.characterId }, characterCodes)
+        collectCharacterCodes(
+            charValues.map { it.characterId } + stateChanges.map { it.characterId } +
+                overrides.characters.map { it.characterId },
+            characterCodes
+        )
         val eventCodes = HashMap<String, String>()
-        for (id in eventValues.map { it.eventId }.distinct()) {
+        for (id in (eventValues.map { it.eventId } + overrides.events.map { it.eventId }).distinct()) {
             eventCode(id)?.let { eventCodes[id.toString()] = it }
         }
         val novelCodes = HashMap<String, String>()
-        for (id in novelValues.map { it.novelId }.distinct()) {
+        for (id in (novelValues.map { it.novelId } + overrides.novels.map { it.novelId }).distinct()) {
             novelCode(id)?.let { novelCodes[id.toString()] = it }
         }
+        val pendingCharOv = ArrayList<CharacterColorOverride>()
+        val pendingEventOv = ArrayList<EventColorOverride>()
+        val pendingNovelOv = ArrayList<NovelColorOverride>()
 
         val pendingChars = ArrayList<CharacterFieldValue>()
         val pendingEvents = ArrayList<EventFieldValue>()
@@ -963,7 +1047,8 @@ class TrashRepository(
 
         suspend fun flush() {
             if (pendingChars.isEmpty() && pendingEvents.isEmpty() && pendingNovels.isEmpty() &&
-                pendingEntries.isEmpty() && pendingChanges.isEmpty()
+                pendingEntries.isEmpty() && pendingChanges.isEmpty() &&
+                pendingCharOv.isEmpty() && pendingEventOv.isEmpty() && pendingNovelOv.isEmpty()
             ) return
             // 이 조각이 실제로 쓰는 참조만 담는다 — 조각마다 전체 맵을 복사하면 그 자체가 커진다.
             insertSnapshot(
@@ -982,23 +1067,30 @@ class TrashRepository(
                     stateChanges = pendingChanges.toList(),
                     refs = EntityRefs(
                         universeCode = universeCodeValue,
-                        characters = (pendingChars.map { it.characterId } + pendingChanges.map { it.characterId })
+                        characters = (pendingChars.map { it.characterId } + pendingChanges.map { it.characterId } +
+                            pendingCharOv.map { it.characterId })
                             .distinct()
                             .mapNotNull { id -> characterCodes[id.toString()]?.let { id.toString() to it } }
                             .toMap(),
-                        events = pendingEvents.mapNotNull { v ->
-                            eventCodes[v.eventId.toString()]?.let { v.eventId.toString() to it }
-                        }.toMap(),
-                        novels = pendingNovels.mapNotNull { v ->
-                            novelCodes[v.novelId.toString()]?.let { v.novelId.toString() to it }
-                        }.toMap()
-                    )
+                        events = (pendingEvents.map { it.eventId } + pendingEventOv.map { it.eventId })
+                            .distinct()
+                            .mapNotNull { id -> eventCodes[id.toString()]?.let { id.toString() to it } }
+                            .toMap(),
+                        novels = (pendingNovels.map { it.novelId } + pendingNovelOv.map { it.novelId })
+                            .distinct()
+                            .mapNotNull { id -> novelCodes[id.toString()]?.let { id.toString() to it } }
+                            .toMap()
+                    ),
+                    characterColorOverrides = pendingCharOv.toList().takeIf { it.isNotEmpty() },
+                    eventColorOverrides = pendingEventOv.toList().takeIf { it.isNotEmpty() },
+                    novelColorOverrides = pendingNovelOv.toList().takeIf { it.isNotEmpty() }
                 ),
                 emptyList(),
                 kind = TrashSnapshot.KIND_DELETE
             )
             pendingChars.clear(); pendingEvents.clear(); pendingNovels.clear()
             pendingEntries.clear(); pendingChanges.clear()
+            pendingCharOv.clear(); pendingEventOv.clear(); pendingNovelOv.clear()
             budget = 0
         }
 
@@ -1020,6 +1112,18 @@ class TrashRepository(
         }
         for (c in stateChanges) {
             pendingChanges.add(c); budget += gson.toJson(c).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
+        for (v in overrides.characters) {
+            pendingCharOv.add(v); budget += gson.toJson(v).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
+        for (v in overrides.events) {
+            pendingEventOv.add(v); budget += gson.toJson(v).length
+            if (budget >= PAYLOAD_BUDGET_CHARS) flush()
+        }
+        for (v in overrides.novels) {
+            pendingNovelOv.add(v); budget += gson.toJson(v).length
             if (budget >= PAYLOAD_BUDGET_CHARS) flush()
         }
         flush()
@@ -1050,7 +1154,8 @@ class TrashRepository(
     /** payload가 담은 모든 DB id에 대한 안정 식별자를 수집한다 (N1). */
     private suspend fun buildRefs(
         character: Character,
-        fieldValues: List<CharacterFieldValue>,
+        /** 값과 색이 가리키는 필드 id — 둘 다 같은 필드 참조 맵을 쓴다. */
+        fieldDefIds: List<Long>,
         relationships: List<CharacterRelationship>,
         relationshipChanges: List<CharacterRelationshipChange>,
         factionMemberships: List<FactionMembership>,
@@ -1059,7 +1164,7 @@ class TrashRepository(
         val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
 
         val fieldDefs = HashMap<String, FieldDefRef>()
-        for (id in fieldValues.map { it.fieldDefinitionId }.distinct()) {
+        for (id in fieldDefIds.distinct()) {
             fieldDefRef(id)?.let { fieldDefs[id.toString()] = it }
         }
 
@@ -1738,6 +1843,40 @@ class TrashRepository(
     }
 
     // ──────────────────────────────────────────────────────────────────────
+    // 복원 — 주인의 색 (v63, 설계 color_owner_override 4장)
+    // ──────────────────────────────────────────────────────────────────────
+
+    /**
+     * 짝의 필드 id를 [resolve]로 새 id에 옮긴다 — 값과 **같은** 해석을 호출부가 넘긴다.
+     *
+     * - 해석되지 않는 필드(null)의 짝은 버리고 센다 — 값의 `fieldValues` 유실과 같은 자리에서 고지된다.
+     * - 서로 다른 옛 필드가 같은 새 필드로 수렴해 (필드, 칸, 말 키)가 겹치면 **앞엣것만** 남긴다 — 유일 색인이
+     *   있어 그대로 넣으면 뒤엣것이 앞엣것을 덮는다(REPLACE). 겹친 수는 유실로 세지 않는다(값의
+     *   `mergedFieldValues`가 같은 사건을 이미 고지한다).
+     * - [RestoreTally.PENDING_ID](미리보기 전용 자리표시자)는 접지 않는다 — 서로 다른 필드가 전부 같은 0이다.
+     *
+     * 필드마다 한 번만 해석한다(같은 필드의 짝이 여럿이어도 relink 집계가 부풀지 않게).
+     */
+    private inline fun <R : ColorOverrideRow> remapOverrideFields(
+        rows: List<R>,
+        resolve: (Long) -> Long?
+    ): Pair<List<Pair<R, Long>>, Int> {
+        if (rows.isEmpty()) return emptyList<Pair<R, Long>>() to 0
+        val resolved = HashMap<Long, Long?>()
+        for (id in rows.map { it.fieldDefinitionId }.distinct()) resolved[id] = resolve(id)
+        val out = ArrayList<Pair<R, Long>>(rows.size)
+        val seen = HashSet<Triple<Long, String, String>>()
+        var lost = 0
+        for (row in rows) {
+            val newId = resolved[row.fieldDefinitionId]
+            if (newId == null) { lost++; continue }
+            if (newId != RestoreTally.PENDING_ID && !seen.add(Triple(newId, row.slot, row.wordKey))) continue
+            out.add(row to newId)
+        }
+        return out to lost
+    }
+
+    // ──────────────────────────────────────────────────────────────────────
     // 복원 — 캐릭터
     // ──────────────────────────────────────────────────────────────────────
 
@@ -1747,6 +1886,8 @@ class TrashRepository(
         val novelId: Long?,
         /** 해석된 fieldDefinitionId로 치환된 필드값 */
         val fieldValues: List<CharacterFieldValue>,
+        /** 값과 같은 필드 해석으로 치환된 캐릭터의 색(v63) */
+        val colorOverrides: List<CharacterColorOverride>,
         val relationships: List<PlannedRelationship>,
         val memberships: List<FactionMembership>,
         val eventIds: List<Long>,
@@ -1833,7 +1974,8 @@ class TrashRepository(
         // ── 필드 정의 (code가 없어 자연키로 해석) ──
         val fieldRefs = refs?.fieldDefs.orEmpty()
         val fieldIndex = buildFieldDefIndex(
-            oldIds = data.fieldValues.orEmpty().map { it.fieldDefinitionId }.distinct(),
+            oldIds = (data.fieldValues.orEmpty().map { it.fieldDefinitionId } +
+                data.colorOverrides.orEmpty().map { it.fieldDefinitionId }).distinct(),
             refs = fieldRefs.values,
             session = session
         )
@@ -1868,6 +2010,17 @@ class TrashRepository(
                 continue
             }
             resolvedFieldValues.add(v.copy(fieldDefinitionId = newId))
+        }
+
+        // ── 캐릭터의 색 (v63) — 값과 **같은** 필드 해석. 필드를 못 찾으면 값처럼 세어 고지한다. ──
+        val (resolvedOverrides, lostOverrides) = remapOverrideFields(data.colorOverrides.orEmpty()) { oldId ->
+            val fieldRef = fieldRefs[oldId.toString()]
+            tally.noteFieldDef(
+                SnapshotRefResolver.resolveFieldDef(
+                    oldId, fieldRef, fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                ),
+                fieldRef
+            ).id
         }
 
         // ── 관계 상대 캐릭터 ──
@@ -2035,6 +2188,7 @@ class TrashRepository(
             data = data,
             novelId = novelId,
             fieldValues = resolvedFieldValues,
+            colorOverrides = resolvedOverrides.map { (row, id) -> row.copy(fieldDefinitionId = id) },
             relationships = plannedRelationships,
             memberships = plannedMemberships,
             eventIds = plannedEvents.toList(),
@@ -2048,7 +2202,8 @@ class TrashRepository(
                 relationshipFactions = clearedRelationshipFactions,
                 changeEvents = clearedChangeEvents,
                 novelCleared = novelCleared,
-                nameBankLinks = lostNameBankLinks
+                nameBankLinks = lostNameBankLinks,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -2136,6 +2291,12 @@ class TrashRepository(
         db.characterFieldValueDao().insertAll(
             plan.fieldValues.map { it.copy(id = 0, characterId = targetId) }
         )
+        // 캐릭터의 색(v63) — 값과 같은 대상 id. 복제 복원이어도 사본에 함께 붙는다(설계 4장 '복제로 되살리기').
+        if (plan.colorOverrides.isNotEmpty()) {
+            db.characterColorOverrideDao().upsertAll(
+                plan.colorOverrides.map { it.copy(id = 0, characterId = targetId) }
+            )
+        }
 
         // 상태변화·태그 — 캐릭터 외 참조 없음
         // code 충돌 시 재발급 (캐릭터 code와 동일 규칙): 복원 전 엑셀 임포트로 같은 코드가
@@ -2521,6 +2682,10 @@ class TrashRepository(
         val characterValues: List<Triple<Long, Long, CharacterFieldValue>>,
         val eventValues: List<Triple<Long, Long, EventFieldValue>>,
         val novelValues: List<Triple<Long, Long, NovelFieldValue>>,
+        /** 주인·필드를 다시 찾은 색(v63) — 이미 새 주인 id·필드 id로 치환됐다 */
+        val characterOverrides: List<CharacterColorOverride>,
+        val eventOverrides: List<EventColorOverride>,
+        val novelOverrides: List<NovelColorOverride>,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         val legacyPayload: Boolean,
@@ -2557,9 +2722,14 @@ class TrashRepository(
         val charValues = data.orphanCharacterFieldValues.orEmpty()
         val eventValues = data.orphanEventFieldValues.orEmpty()
         val novelValues = data.orphanNovelFieldValues.orEmpty()
+        val charOv = data.orphanCharacterColorOverrides.orEmpty()
+        val eventOv = data.orphanEventColorOverrides.orEmpty()
+        val novelOv = data.orphanNovelColorOverrides.orEmpty()
         val fieldIndex = buildFieldDefIndex(
             oldIds = (entries.map { it.fieldDefinitionId } + charValues.map { it.fieldDefinitionId } +
-                eventValues.map { it.fieldDefinitionId } + novelValues.map { it.fieldDefinitionId }).distinct(),
+                eventValues.map { it.fieldDefinitionId } + novelValues.map { it.fieldDefinitionId } +
+                charOv.map { it.fieldDefinitionId } + eventOv.map { it.fieldDefinitionId } +
+                novelOv.map { it.fieldDefinitionId }).distinct(),
             refs = fieldRefs.values,
             session = session
         )
@@ -2582,10 +2752,15 @@ class TrashRepository(
         }
 
         val charIndex = characterIndex(
-            charValues.map { it.characterId }, refs?.characters?.values.orEmpty(), session
+            charValues.map { it.characterId } + charOv.map { it.characterId },
+            refs?.characters?.values.orEmpty(), session
         )
-        val evIndex = eventIndex(eventValues.map { it.eventId }, refs?.events?.values.orEmpty(), session)
-        val novIndex = novelIndex(novelValues.map { it.novelId }, refs?.novels?.values.orEmpty(), session)
+        val evIndex = eventIndex(
+            eventValues.map { it.eventId } + eventOv.map { it.eventId }, refs?.events?.values.orEmpty(), session
+        )
+        val novIndex = novelIndex(
+            novelValues.map { it.novelId } + novelOv.map { it.novelId }, refs?.novels?.values.orEmpty(), session
+        )
 
         var orphanLost = 0
         var merged = 0
@@ -2656,16 +2831,69 @@ class TrashRepository(
             plannedNovels.add(Triple(owner, defId, v))
         }
 
+        // ── 살아남은 주인의 색(v63) — 값과 같은 사다리로 주인·필드를 다시 찾는다. 못 찾으면 센다. ──
+        var lostOverrides = 0
+        fun resolveCharOwner(old: Long): Long? {
+            val code = refs?.characters?.get(old.toString())
+            return tally.note(
+                SnapshotRefResolver.resolveByCode(old, code, charIndex.codeById, charIndex.idByCode, charIndex.liveIds),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_CHARACTER, old, code)
+            ).id
+        }
+        fun resolveEventOwner(old: Long): Long? {
+            val code = refs?.events?.get(old.toString())
+            return tally.note(
+                SnapshotRefResolver.resolveByCode(old, code, evIndex.codeById, evIndex.idByCode, evIndex.liveIds),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_EVENT, old, code)
+            ).id
+        }
+        fun resolveNovelOwner(old: Long): Long? {
+            val code = refs?.novels?.get(old.toString())
+            return tally.note(
+                SnapshotRefResolver.resolveByCode(old, code, novIndex.codeById, novIndex.idByCode, novIndex.liveIds),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_NOVEL, old, code)
+            ).id
+        }
+        val seenOv = HashSet<List<Any>>()
+        val plannedCharOv = ArrayList<CharacterColorOverride>(charOv.size)
+        for (o in charOv) {
+            val owner = resolveCharOwner(o.characterId)
+            val defId = resolveDef(o.fieldDefinitionId)
+            if (owner == null || defId == null) { lostOverrides++; continue }
+            if (isResolved(owner, defId) && !seenOv.add(listOf("c", owner, defId, o.slot, o.wordKey))) continue
+            plannedCharOv.add(o.copy(characterId = owner, fieldDefinitionId = defId))
+        }
+        val plannedEventOv = ArrayList<EventColorOverride>(eventOv.size)
+        for (o in eventOv) {
+            val owner = resolveEventOwner(o.eventId)
+            val defId = resolveDef(o.fieldDefinitionId)
+            if (owner == null || defId == null) { lostOverrides++; continue }
+            if (isResolved(owner, defId) && !seenOv.add(listOf("e", owner, defId, o.slot, o.wordKey))) continue
+            plannedEventOv.add(o.copy(eventId = owner, fieldDefinitionId = defId))
+        }
+        val plannedNovelOv = ArrayList<NovelColorOverride>(novelOv.size)
+        for (o in novelOv) {
+            val owner = resolveNovelOwner(o.novelId)
+            val defId = resolveDef(o.fieldDefinitionId)
+            if (owner == null || defId == null) { lostOverrides++; continue }
+            if (isResolved(owner, defId) && !seenOv.add(listOf("n", owner, defId, o.slot, o.wordKey))) continue
+            plannedNovelOv.add(o.copy(novelId = owner, fieldDefinitionId = defId))
+        }
+
         return UniverseDataPlan(
             data = data,
             entries = plannedEntries,
             characterValues = plannedChars,
             eventValues = plannedEvents,
             novelValues = plannedNovels,
+            characterOverrides = plannedCharOv,
+            eventOverrides = plannedEventOv,
+            novelOverrides = plannedNovelOv,
             losses = RestoreLossCounts(
                 fieldValueEntries = lostEntries,
                 orphanFieldValues = orphanLost,
-                mergedFieldValues = merged
+                mergedFieldValues = merged,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -2729,6 +2957,25 @@ class TrashRepository(
         }
         if (novelRows.isNotEmpty()) db.novelFieldValueDao().insertAll(novelRows)
 
+        // 살아남은 주인의 색(v63). **지금 있는 짝은 덮지 않는다** — 그 사이 사용자가 다시 정한 색이다.
+        // 값이 이미 있으면 건너뛰는 위 규칙과 같고, 건너뛴 수는 유실로 더해 결과가 예고와 다르면 알린다.
+        var lostOverrides = plan.losses.colorOverrides
+        val ovDao = db.characterColorOverrideDao()
+        for (o in plan.characterOverrides) {
+            if (ovDao.get(o.characterId, o.fieldDefinitionId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            ovDao.upsert(o.copy(id = 0))
+        }
+        val evOvDao = db.eventColorOverrideDao()
+        for (o in plan.eventOverrides) {
+            if (evOvDao.get(o.eventId, o.fieldDefinitionId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            evOvDao.upsert(o.copy(id = 0))
+        }
+        val novOvDao = db.novelColorOverrideDao()
+        for (o in plan.novelOverrides) {
+            if (novOvDao.get(o.novelId, o.fieldDefinitionId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            novOvDao.upsert(o.copy(id = 0))
+        }
+
         return RestoreResult(
             entityType = TrashSnapshot.TYPE_UNIVERSE_DATA,
             restoredName = plan.data.universeCode.orEmpty(),
@@ -2736,7 +2983,8 @@ class TrashRepository(
                 // 계획 단계의 유실(필드 정의를 못 찾은 엔트리)에 **더한다.** 종전에는 덮어써서
                 // 그만큼이 결과에서 조용히 사라졌다 — orphanFieldValues 쪽과 같은 규칙이어야 한다.
                 fieldValueEntries = plan.losses.fieldValueEntries + skippedEntries,
-                orphanFieldValues = orphanLost
+                orphanFieldValues = orphanLost,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = plan.relinkedByCode
         )
@@ -2751,6 +2999,8 @@ class TrashRepository(
         val universeId: Long?,
         val eventIds: List<Long>,
         val imageCharacterCode: String?,
+        /** 작품의 색 — 필드 id를 해석된 새 id로 바꾼 짝 */
+        val colorOverrides: List<NovelColorOverride>,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -2811,16 +3061,36 @@ class TrashRepository(
                 .mapTo(HashSet()) { it.id }
             savedFieldValues.count { it.fieldDefinitionId !in liveDefIds }
         }
+        // 작품의 색(v63) — 필드를 참조(refs.fieldDefs)로 다시 찾는다. 세계관과 함께 되살아난 필드는
+        // 새 id를 받으므로 옛 id 생존만 보면 색이 빠진다. 참조가 없는 옛 payload는 옛 id 생존으로 판정된다.
+        val savedOverrides = data.colorOverrides.orEmpty()
+        val fieldRefs = refs?.fieldDefs.orEmpty()
+        val fieldIndex = if (savedOverrides.isEmpty()) null else buildFieldDefIndex(
+            oldIds = savedOverrides.map { it.fieldDefinitionId }.distinct(),
+            refs = fieldRefs.values,
+            session = session
+        )
+        val (plannedOverrides, lostNovelOverrides) = remapOverrideFields(savedOverrides) { oldId ->
+            val fieldRef = fieldRefs[oldId.toString()]
+            tally.noteFieldDef(
+                SnapshotRefResolver.resolveFieldDef(
+                    oldId, fieldRef, fieldIndex!!.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                ),
+                fieldRef
+            ).id
+        }
 
         return NovelPlan(
             data = data,
             universeId = universe.id,
             eventIds = plannedEvents.toList(),
             imageCharacterCode = data.novel.imageCharacterId?.let { refs?.characters?.get(it.toString()) },
+            colorOverrides = plannedOverrides.map { (row, newField) -> row.copy(fieldDefinitionId = newField) },
             losses = RestoreLossCounts(
                 events = lostEvents,
                 universeCleared = universe.cleared,
-                novelFieldValues = lostNovelFieldValues
+                novelFieldValues = lostNovelFieldValues,
+                colorOverrides = lostNovelOverrides
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -2868,6 +3138,10 @@ class TrashRepository(
                     restorable.map { it.copy(id = 0, novelId = newId) }
                 )
             }
+        }
+        val overrides = plan.colorOverrides
+        if (overrides.isNotEmpty()) {
+            db.novelColorOverrideDao().upsertAll(overrides.map { it.copy(id = 0, novelId = newId) })
         }
 
         val deferred = plan.imageCharacterCode?.let {
@@ -3150,6 +3424,8 @@ class TrashRepository(
         val data: EventSnapshot,
         val universeId: Long?,
         val fieldValues: List<EventFieldValue>,
+        /** 값과 같은 필드 해석으로 치환된 사건의 색(v63) */
+        val colorOverrides: List<EventColorOverride>,
         val characterIds: List<Long>,
         val novelIds: List<Long>,
         val changeCodes: List<String>,
@@ -3188,7 +3464,8 @@ class TrashRepository(
         val values = data.fieldValues.orEmpty()
         val fieldRefs = refs?.fieldDefs.orEmpty()
         val fieldIndex = buildFieldDefIndex(
-            oldIds = values.map { it.fieldDefinitionId }.distinct(),
+            oldIds = (values.map { it.fieldDefinitionId } +
+                data.colorOverrides.orEmpty().map { it.fieldDefinitionId }).distinct(),
             refs = fieldRefs.values,
             session = session
         )
@@ -3215,6 +3492,15 @@ class TrashRepository(
                 continue
             }
             plannedValues.add(v.copy(fieldDefinitionId = newId))
+        }
+        val (plannedOverrides, lostOverrides) = remapOverrideFields(data.colorOverrides.orEmpty()) { oldId ->
+            val fieldRef = fieldRefs[oldId.toString()]
+            tally.noteFieldDef(
+                SnapshotRefResolver.resolveFieldDef(
+                    oldId, fieldRef, fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                ),
+                fieldRef
+            ).id
         }
 
         val charIds = data.characterIds.orEmpty()
@@ -3286,6 +3572,7 @@ class TrashRepository(
             data = data,
             universeId = universe.id,
             fieldValues = plannedValues,
+            colorOverrides = plannedOverrides.map { (row, id) -> row.copy(fieldDefinitionId = id) },
             characterIds = plannedChars.toList(),
             novelIds = plannedNovels.toList(),
             changeCodes = data.relationshipChangeCodes.orEmpty(),
@@ -3296,7 +3583,8 @@ class TrashRepository(
                 characterLinks = lostChars,
                 novelLinks = lostNovels,
                 stateChanges = lostStateChanges,
-                universeCleared = universe.cleared
+                universeCleared = universe.cleared,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -3327,6 +3615,9 @@ class TrashRepository(
 
         if (plan.fieldValues.isNotEmpty()) {
             db.eventFieldValueDao().insertAll(plan.fieldValues.map { it.copy(id = 0, eventId = newId) })
+        }
+        if (plan.colorOverrides.isNotEmpty()) {
+            db.eventColorOverrideDao().upsertAll(plan.colorOverrides.map { it.copy(id = 0, eventId = newId) })
         }
         for (characterId in plan.characterIds) {
             db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(newId, characterId))
@@ -4073,6 +4364,10 @@ class TrashRepository(
         val novelValues: List<Pair<Long, NovelFieldValue>>,
         val entries: List<FieldValueEntry>,
         val stateChanges: List<Pair<Long, CharacterStateChange>>,
+        /** 주인을 다시 찾은 색(v63) — 주인 id는 치환됐고, 필드 id는 적용 때 [fieldDefinitionId]로 바꾼다 */
+        val characterOverrides: List<CharacterColorOverride> = emptyList(),
+        val eventOverrides: List<EventColorOverride> = emptyList(),
+        val novelOverrides: List<NovelColorOverride> = emptyList(),
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         val legacyPayload: Boolean,
@@ -4122,13 +4417,20 @@ class TrashRepository(
         val novelValues = data.novelValues.orEmpty()
         val entries = data.entries.orEmpty()
         val changes = data.stateChanges.orEmpty()
+        val charOv = data.characterColorOverrides.orEmpty()
+        val eventOv = data.eventColorOverrides.orEmpty()
+        val novelOv = data.novelColorOverrides.orEmpty()
 
         val charIndex = characterIndex(
-            charValues.map { it.characterId } + changes.map { it.characterId },
+            charValues.map { it.characterId } + changes.map { it.characterId } + charOv.map { it.characterId },
             refs?.characters?.values.orEmpty(), session
         )
-        val evIndex = eventIndex(eventValues.map { it.eventId }, refs?.events?.values.orEmpty(), session)
-        val novIndex = novelIndex(novelValues.map { it.novelId }, refs?.novels?.values.orEmpty(), session)
+        val evIndex = eventIndex(
+            eventValues.map { it.eventId } + eventOv.map { it.eventId }, refs?.events?.values.orEmpty(), session
+        )
+        val novIndex = novelIndex(
+            novelValues.map { it.novelId } + novelOv.map { it.novelId }, refs?.novels?.values.orEmpty(), session
+        )
 
         fun ownerOfCharacter(oldId: Long): Long? {
             val code = refs?.characters?.get(oldId.toString())
@@ -4180,6 +4482,35 @@ class TrashRepository(
             plannedChanges.add(owner to c)
         }
 
+        // 이 필드의 주인의 색(v63) — 주인을 값과 같은 사다리로 찾는다. 못 찾으면 센다.
+        var lostOverrides = 0
+        val plannedCharOv = ArrayList<CharacterColorOverride>(charOv.size)
+        for (o in charOv) {
+            val owner = ownerOfCharacter(o.characterId)
+            if (owner == null) { lostOverrides++; continue }
+            plannedCharOv.add(o.copy(characterId = owner))
+        }
+        val plannedEventOv = ArrayList<EventColorOverride>(eventOv.size)
+        for (o in eventOv) {
+            val code = refs?.events?.get(o.eventId.toString())
+            val owner = tally.note(
+                SnapshotRefResolver.resolveByCode(o.eventId, code, evIndex.codeById, evIndex.idByCode, evIndex.liveIds),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_EVENT, o.eventId, code)
+            ).id
+            if (owner == null) { lostOverrides++; continue }
+            plannedEventOv.add(o.copy(eventId = owner))
+        }
+        val plannedNovelOv = ArrayList<NovelColorOverride>(novelOv.size)
+        for (o in novelOv) {
+            val code = refs?.novels?.get(o.novelId.toString())
+            val owner = tally.note(
+                SnapshotRefResolver.resolveByCode(o.novelId, code, novIndex.codeById, novIndex.idByCode, novIndex.liveIds),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_NOVEL, o.novelId, code)
+            ).id
+            if (owner == null) { lostOverrides++; continue }
+            plannedNovelOv.add(o.copy(novelId = owner))
+        }
+
         return FieldDataPlan(
             data = data,
             fieldDefinitionId = defId,
@@ -4188,9 +4519,13 @@ class TrashRepository(
             novelValues = plannedNovels,
             entries = entries,
             stateChanges = plannedChanges,
+            characterOverrides = plannedCharOv,
+            eventOverrides = plannedEventOv,
+            novelOverrides = plannedNovelOv,
             losses = RestoreLossCounts(
                 orphanFieldValues = lostValues,
-                stateChanges = lostChanges
+                stateChanges = lostChanges,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -4279,12 +4614,31 @@ class TrashRepository(
             )
         }
 
+        // 주인의 색(v63) — **지금 있는 짝은 덮지 않는다**(위 값과 같은 규칙). 건너뛴 수는 유실로 더한다.
+        var lostOverrides = plan.losses.colorOverrides
+        for (o in plan.characterOverrides) {
+            val dao = db.characterColorOverrideDao()
+            if (dao.get(o.characterId, defId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            dao.upsert(o.copy(id = 0, fieldDefinitionId = defId))
+        }
+        for (o in plan.eventOverrides) {
+            val dao = db.eventColorOverrideDao()
+            if (dao.get(o.eventId, defId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            dao.upsert(o.copy(id = 0, fieldDefinitionId = defId))
+        }
+        for (o in plan.novelOverrides) {
+            val dao = db.novelColorOverrideDao()
+            if (dao.get(o.novelId, defId, o.slot, o.wordKey) != null) { lostOverrides++; continue }
+            dao.upsert(o.copy(id = 0, fieldDefinitionId = defId))
+        }
+
         return RestoreResult(
             entityType = TrashSnapshot.TYPE_FIELD_DATA,
             restoredName = plan.data.fieldName.orEmpty(),
             losses = plan.losses.copy(
                 mergedFieldValues = plan.losses.mergedFieldValues + merged,
-                fieldValueEntries = plan.losses.fieldValueEntries + skippedEntries
+                fieldValueEntries = plan.losses.fieldValueEntries + skippedEntries,
+                colorOverrides = lostOverrides
             ),
             relinkedByCode = plan.relinkedByCode
         )

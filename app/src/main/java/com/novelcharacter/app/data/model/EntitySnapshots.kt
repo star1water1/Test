@@ -95,7 +95,14 @@ data class UniverseDataSnapshot(
      * 세계관을 옮긴 작품이 옛 세계관 필드의 값을 보관 중인 경우가 이에 해당한다.
      */
     val orphanNovelFieldValues: List<NovelFieldValue>? = null,
-    val refs: EntityRefs? = null
+    val refs: EntityRefs? = null,
+    /**
+     * 살아남는 주인이 이 세계관 필드에 붙여 둔 색(v63) — 값 행이 없는 쉬는 짝도 담는다. 필드 정의
+     * CASCADE로 함께 사라지지만 어떤 주인 스냅샷에도 실리지 않기 때문이다. 옛 payload에는 없다(R-2).
+     */
+    val orphanCharacterColorOverrides: List<CharacterColorOverride>? = null,
+    val orphanEventColorOverrides: List<EventColorOverride>? = null,
+    val orphanNovelColorOverrides: List<NovelColorOverride>? = null
 )
 
 /**
@@ -119,7 +126,12 @@ data class NovelSnapshot(
      * 담지 않으면 작품 삭제가 FK CASCADE로 값을 지우고 복원은 되살리지 못한다 —
      * 되살릴 수 없는 삭제는 휴지통이 있다는 약속을 깨는 것이다.
      */
-    val fieldValues: List<NovelFieldValue>? = null
+    val fieldValues: List<NovelFieldValue>? = null,
+    /**
+     * 작품의 색(주인의 색, v63 — 설계 color_owner_override 4장). 값과 같은 생애라 값과 함께 담는다.
+     * 옛 payload에는 키가 없다 — 읽는 쪽은 `.orEmpty()`(R-2).
+     */
+    val colorOverrides: List<NovelColorOverride>? = null
 )
 
 /**
@@ -171,7 +183,9 @@ data class EventSnapshot(
      * 되돌리면 덮어쓰기가 되므로, 되돌리지 않았다는 사실을 복원 결과로 알린다.
      */
     val linkedStateChanges: List<CharacterStateChange>? = null,
-    val refs: EntityRefs? = null
+    val refs: EntityRefs? = null,
+    /** 사건의 색(주인의 색, v63). 필드 참조는 [refs]의 fieldDefs에 값과 함께 싣는다. 옛 payload에는 없다(R-2). */
+    val colorOverrides: List<EventColorOverride>? = null
 )
 
 /**
@@ -296,5 +310,12 @@ data class FieldDataSnapshot(
     val entries: List<FieldValueEntry>? = null,
     /** 이 필드 키를 가리키던 상태변화 이력 — 캐릭터가 살아 있어야 붙는다. */
     val stateChanges: List<CharacterStateChange>? = null,
-    val refs: EntityRefs? = null
+    val refs: EntityRefs? = null,
+    /**
+     * 이 필드에 붙어 있던 주인의 색(v63) — 쉬는 짝까지 전부. 필드 FK CASCADE로 함께 사라지므로
+     * 값과 같은 자리에서 담는다. 주인은 [refs]에 코드로 병기한다. 옛 payload에는 없다(R-2).
+     */
+    val characterColorOverrides: List<CharacterColorOverride>? = null,
+    val eventColorOverrides: List<EventColorOverride>? = null,
+    val novelColorOverrides: List<NovelColorOverride>? = null
 )

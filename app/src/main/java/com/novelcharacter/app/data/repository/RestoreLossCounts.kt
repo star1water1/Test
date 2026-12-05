@@ -91,7 +91,14 @@ data class RestoreLossCounts(
      * 되살리기)이고 이쪽은 "그 필드가 사라져 되돌릴 대상이 없음"이다 — 사유가 정반대라
      * 한 칸에 합치면 화면이 사실과 다른 문구를 말한다(R-13·R-17).
      */
-    val revertTargetsMissing: Int = 0
+    val revertTargetsMissing: Int = 0,
+    // ── 주인의 색 (v63 — 설계 color_owner_override 4장) ──
+    /**
+     * 되살리지 못한 캐릭터·작품·사건의 색 — 그 필드 정의나 주인을 찾을 수 없다.
+     * **[fieldValues]와 칸을 나눈다** — 값이 아니라 그 값에 붙인 색이라, 한 칸에 합치면 "필드값 N개"가
+     * 사실보다 크게 말한다.
+     */
+    val colorOverrides: Int = 0
 ) {
     /**
      * 항목별 규모의 단일 소스. 이름은 비교·집계에만 쓰이며 화면 문구는 UI가 만든다.
@@ -127,7 +134,8 @@ data class RestoreLossCounts(
             "duelVerdicts" to duelVerdicts,
             "duelMatches" to duelMatches,
             "duelBasisAxisCleared" to if (duelBasisAxisCleared) 1 else 0,
-            "revertTargetsMissing" to revertTargetsMissing
+            "revertTargetsMissing" to revertTargetsMissing,
+            "colorOverrides" to colorOverrides
         )
 
     val total: Int get() = counts.sumOf { it.second }
@@ -179,6 +187,7 @@ data class RestoreLossCounts(
         duelVerdicts = duelVerdicts + other.duelVerdicts,
         duelMatches = duelMatches + other.duelMatches,
         duelBasisAxisCleared = duelBasisAxisCleared || other.duelBasisAxisCleared,
-        revertTargetsMissing = revertTargetsMissing + other.revertTargetsMissing
+        revertTargetsMissing = revertTargetsMissing + other.revertTargetsMissing,
+        colorOverrides = colorOverrides + other.colorOverrides
     )
 }
