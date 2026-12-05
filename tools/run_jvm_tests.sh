@@ -421,6 +421,7 @@ $MAIN/util/color/ColorWordLinks.kt
 $MAIN/util/color/ColorModeSuggestion.kt
 $MAIN/util/color/ColorSlotEdits.kt
 $MAIN/util/color/ColorResolution.kt
+$MAIN/util/color/ColorOverrideMoves.kt
 $MAIN/util/color/ColorPackImporter.kt
 $MAIN/util/color/ColorPackFile.kt
 $MAIN/util/color/BundledColorPacks.kt
@@ -671,6 +672,7 @@ $TEST/util/FieldValueTypeMismatchTest.kt
 $TEST/util/color/ColorValueTest.kt
 $TEST/util/color/ColorWordMappingTest.kt
 $TEST/util/color/ColorResolutionTest.kt
+$TEST/util/color/ColorOverrideMovesTest.kt
 $TEST/util/color/ColorModeSuggestionTest.kt
 $TEST/util/color/ColorPackTest.kt
 $TEST/util/color/ColorRecommendationTest.kt

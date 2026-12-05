@@ -219,7 +219,10 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
     private fun detailOf(report: FieldValueLibraryRepository.PropagationReport): String? =
         listOfNotNull(
             if (report.configUpdated) app.getString(R.string.field_library_config_synced) else null,
-            app.unattributedHistoryNotice(report).takeIf { it.isNotEmpty() }
+            app.unattributedHistoryNotice(report).takeIf { it.isNotEmpty() },
+            if (report.colorOverridesCollapsed > 0) {
+                app.getString(R.string.color_override_collapsed, report.colorOverridesCollapsed)
+            } else null
         ).joinToString(" · ").takeIf { it.isNotEmpty() }
 
     /**
