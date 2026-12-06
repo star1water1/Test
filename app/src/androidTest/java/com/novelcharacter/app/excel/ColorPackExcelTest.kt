@@ -155,16 +155,88 @@ class ColorPackExcelTest {
         assertEquals(1, result.warnings.count { it.contains("둘 이상") && it.contains(ColorPackSheet.SHEET_NAME) })
     }
 
-    /** 사전 파일 하나가 깨져도 백업은 만들어진다 — '색 사전' 시트만 빠진다. */
+    /** 사전 파일 하나가 깨져도 백업은 만들어진다 — 깨진 사전만 빠지고, 뺀 수를 알린다. */
     @Test fun aBrokenPackFileDoesNotStopTheExport() = runBlocking {
-        device().mergePacks(listOf(mine))
+        val other = pack("다른 사전", "잿빛" to "#808080")
+        device().mergePacks(listOf(mine, other))
         File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
-        val wb = ColorPackRepository(context, null, folders.last()).let { fresh -> exported(fresh) }
-        wb.use {
-            assertNull(it.getSheet(ColorPackSheet.SHEET_NAME))
-            assertTrue(it.numberOfSheets > 1)
+        val exporter = ExcelExporter(context, db, ColorPackRepository(context, null, folders.last()))
+        XSSFWorkbook().use { wb ->
+            exporter.populateWorkbook(wb)
+            val sheet = wb.getSheet(ColorPackSheet.SHEET_NAME)
+            assertNotNull(sheet)
+            assertEquals(1, sheet.lastRowNum)
+            assertTrue(wb.numberOfSheets > 1)
         }
-        Unit
+        assertEquals(1, exporter.unreadableColorPacks)
+        assertNotNull(exporter.colorPackNotice())
+    }
+
+    /** 가져오기 — 깨진 사전 파일은 덮어쓰기가 파일의 것으로 되살리고, 병합은 건드리지 않고 알린다. */
+    @Test fun aBrokenPackFileIsRepairedByOverwriteOnly() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        fun broken(): ColorPackRepository {
+            device().mergePacks(listOf(pack("내 사전", "금빛" to "#FFD700"), pack("옛 사전", "잿빛" to "#808080")))
+            File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+            return ColorPackRepository(context, null, folders.last())
+        }
+        val merged = broken()
+        val m = import(merged, exported(a))
+        assertEquals(listOf("옛 사전"), merged.importedPacks().map { it.name })
+        assertEquals(1, m.warnings.count { it.contains("깨져 읽지 못해") })
+        val replaced = broken()
+        val r = import(replaced, exported(a), ImportStrategy.OVERWRITE)
+        assertEquals(a.colors(), replaced.colors())
+        assertEquals(1, r.warnings.count { it.contains("되살렸습니다") })
+        assertEquals(0, r.warnings.count { it.contains("깨져 읽지 못해") })
+    }
+
+    /** 덮어쓰기 — 분류가 빈 행이 있으면 그 행이 어느 사전의 것인지 모르므로, 파일의 사전도 더하기만 한다. */
+    @Test fun overwriteWithABlankCategoryRowOnlyAddsColors() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("내 사전", "금빛" to "#FFD700"))) }
+        val wb = exported(a) { book ->
+            val sheet = book.getSheet(ColorPackSheet.SHEET_NAME)
+            val category = sheet.getRow(0).first { it.stringCellValue == ColorPackImporter.CATEGORY }.columnIndex
+            sheet.getRow(2).getCell(category).setCellValue("")
+        }
+        val result = import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("금빛", "물빛"), b.importedPacks().single().entries.map { it.name })
+        assertEquals(1, result.warnings.count { it.contains("더했습니다") })
+        assertEquals(0, result.warnings.count { it.contains("파일의 것으로 바꿨습니다") })
+    }
+
+    /** 두 칸에 걸쳐 병합한 머리글 하나는 겹친 열이 아니다 — 시트를 읽는다. */
+    @Test fun aMergedHeaderCellIsNotADuplicate() = runBlocking {
+        val b = device()
+        val wb = exported(device().apply { mergePacks(listOf(mine)) }) { book ->
+            book.removeSheetAt(book.getSheetIndex(ColorPackSheet.SHEET_NAME))
+            val sheet = book.createSheet(ColorPackSheet.SHEET_NAME)
+            sheet.createRow(0).apply {
+                createCell(0).setCellValue(ColorPackImporter.CATEGORY)
+                createCell(2).setCellValue(ColorPackImporter.KOREAN)
+                createCell(3).setCellValue(ColorPackImporter.HEX)
+            }
+            sheet.addMergedRegion(org.apache.poi.ss.util.CellRangeAddress(0, 0, 0, 1))
+            sheet.createRow(1).apply {
+                createCell(0).setCellValue("내 사전")
+                createCell(2).setCellValue("물빛")
+                createCell(3).setCellValue("#123456")
+            }
+        }
+        val result = import(b, wb)
+        assertEquals(listOf("물빛"), b.importedPacks().single().entries.map { it.name })
+        assertEquals(0, result.warnings.count { it.contains("둘 이상") })
+    }
+
+    /** 사전 자리가 없는 가져오기(앱의 다른 DB)는 꺼 둔 사전 설정을 건너뜀으로 예고하고, 바꾸지 않은 까닭을 알린다. */
+    @Test fun disabledPacksAreSkippedWithoutAStore() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)); setDisabled(setOf(mine.id)) }
+        val wb = exported(a)
+        val settings = withFile(wb) { ExcelImportService(db, context).analyzeAll(it).categories.first { c -> c.key == "appSettings" } }
+        assertTrue(settings.skippedCount >= 1)
+        val result = withFile(wb) { ExcelImportService(db, context).importAll(it, strategy = ImportStrategy.MERGE) }
+        assertEquals(1, result.warnings.count { it.contains("앱의 데이터로 가져올 때만") })
     }
 
     /** 꺼 둔 사전은 '앱 설정' 행으로 옮겨지고, 넣어 준 사전 자리에 쓴다(앱의 사전이 아니라). */

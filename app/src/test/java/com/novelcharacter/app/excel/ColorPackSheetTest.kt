@@ -84,5 +84,9 @@ class ColorPackSheetTest {
         ))
         assertEquals(listOf(1, 2, 3), verdict.skippedRows)
         assertEquals(listOf("금빛"), verdict.packs.single().entries.map { it.name })
+        // 분류가 빈 행이 있다 — 어느 사전의 행인지 모르므로 지우지 않고, 파일의 사전 전부를 더하기만 한다.
+        assertTrue(verdict.unsureAll)
+        assertEquals(false, verdict.mayDelete)
+        assertEquals(setOf(ColorPackImporter.importedId("내 사전")), verdict.mergeIds)
     }
 }

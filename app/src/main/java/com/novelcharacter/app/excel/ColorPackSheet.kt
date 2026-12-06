@@ -14,7 +14,8 @@ import com.novelcharacter.app.util.color.ColorPackImporter
  * - 분류가 비었거나 HEX를 읽을 수 없거나 이름이 둘 다 빈 행 = 건너뛰는 행(고지).
  * - 필수 열(분류·한국어 이름·HEX)이 하나라도 없으면 시트를 읽지 않는다 — 사전을 건드리지 않는다.
  * - 필수 열이 둘 이상 적혀 있어도 읽지 않는다(어느 칸인지 모른다).
- * - 덮어쓰기: 행 일부를 읽지 못한 사전은 색을 더하기만 하고, 지우기는 [Verdict.mayDelete]일 때만 한다.
+ * - 덮어쓰기: 행 일부를 읽지 못한 사전은 색을 더하기만 하고([Verdict.mergeIds] — 분류가 빈 건너뛴 행이 있으면 전부),
+ *   지우기는 [Verdict.mayDelete]일 때만 한다.
  */
 object ColorPackSheet {
     const val SHEET_NAME = "색 사전"
@@ -63,6 +64,12 @@ object ColorPackSheet {
          * 통째로 없애지 않는다(`canRestore` = HAS_ROWS). 사전은 앱이 다시 지을 수 없는 사용자 파일이다.
          */
         val mayDelete: Boolean get() = readable && source == RestoreSource.HAS_ROWS && packs.isNotEmpty() && !unsureAll
+
+        /**
+         * 덮어쓰기에서도 **바꾸지 않고 더하기만** 할 사전 — 행 일부를 못 읽은 사전. 분류를 모르는 건너뛴 행이 있으면
+         * 그 행이 어느 사전의 색인지 모르므로 파일의 사전 전부를 더하기만 한다(어느 사전에서도 색을 잃지 않게).
+         */
+        val mergeIds: Set<String> get() = if (unsureAll) unsureIds + packs.map { it.id } else unsureIds
 
         companion object {
             val MISSING = Verdict(RestoreSource.MISSING, emptyList(), emptyList(), emptyList())

@@ -1799,6 +1799,8 @@
     <string name="color_owner_help">이 캐릭터만의 색 %1$s</string>
     <string name="color_owner_help_with_base">이 캐릭터만의 색 %1$s · 기본은 %2$s</string>
     <string name="export_color_fill_skipped">색칠을 생략한 셀 %1$d개는 값만 내보냈습니다</string>
+    <string name="export_color_packs_unreadable">색 사전 %1$d개는 앱에 있는 파일이 깨져 백업에 넣지 못했습니다</string>
+    <string name="export_color_packs_unreadable_all">색 사전 목록을 읽지 못해 색 사전을 백업에 넣지 못했습니다</string>
     <string name="color_settings_title">색상 설정</string>
     <string name="color_type_label">색상</string>
     <string name="color_type_help">견본으로 고르고, 정확한 색 코드로 저장합니다</string>
