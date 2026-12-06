@@ -468,14 +468,28 @@ object AppSettingsBindings {
         // 같은 이름의 사전이 둘이면(들인 사전이 기본 사전과 이름이 같을 때) 둘 다 끄고 켠다 — 시트에서는
         // 둘을 가를 길이 없고, 하나만 고르면 어느 쪽인지 사용자가 알 수 없다.
         Binding(AppSettingsKeys.COLOR_PACKS_OFF,
-            read = { ctx ->
-                colorPacksOf(ctx)?.let { packs ->
-                    val off = packs.disabledIds()
-                    joinCsv(packs.dictionary.packs.filter { it.id in off }.map { it.name }.distinct())
-                }
-            },
+            read = { ctx -> readColorPacksOff(colorPacksOf(ctx)) },
             write = { ctx, v -> writeColorPacksOff(colorPacksOf(ctx), v) })
     )
+
+    /**
+     * 설정 읽기 — 색 사전 자리를 넣어 줄 수 있다. 엑셀 내보내기·가져오기는 **자기가 쓰는 사전 자리**를 넣는다
+     * (시험이면 시험 폴더): 바인딩만 부르면 늘 앱의 사전을 읽고 써서, 시험이 앱의 켜고 끔을 바꾼다.
+     * [colorPacks]가 null이면 그 설정은 없는 것으로 본다(앱의 다른 DB로 가져올 때 — 사전 시트와 같은 규칙).
+     */
+    suspend fun readWith(binding: Binding, ctx: Context, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): String? =
+        if (binding.spec == AppSettingsKeys.COLOR_PACKS_OFF) readColorPacksOff(colorPacks) else binding.read(ctx)
+
+    /** 설정 쓰기 — [readWith]와 같은 까닭으로 색 사전 자리를 넣어 준다. */
+    suspend fun writeWith(binding: Binding, ctx: Context, value: String, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): Applied =
+        if (binding.spec == AppSettingsKeys.COLOR_PACKS_OFF) writeColorPacksOff(colorPacks, value) else binding.write(ctx, value)
+
+    /** 꺼 둔 색 사전 읽기 — 이름으로(같은 이름은 한 번). */
+    private fun readColorPacksOff(packs: com.novelcharacter.app.data.repository.ColorPackRepository?): String? {
+        packs ?: return null
+        val off = packs.disabledIds()
+        return joinCsv(packs.dictionary.packs.filter { it.id in off }.map { it.name }.distinct())
+    }
 
     /** 꺼 둔 색 사전 쓰기 — 이름을 사전에서 찾는다. 같은 이름이 여럿이면 모두 따른다. */
     private fun writeColorPacksOff(packs: com.novelcharacter.app.data.repository.ColorPackRepository?, v: String): Applied {

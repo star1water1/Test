@@ -29,7 +29,35 @@ class ColorPackSheetTest {
     fun aDuplicatedRequiredColumnStopsTheSheet() {
         val verdict = ColorPackSheet.verdict(header + (8 to ColorPackImporter.HEX), sequenceOf(row(1, "내 사전", "물빛", "#123456")))
         assertFalse(verdict.readable)
-        assertEquals(listOf(ColorPackImporter.HEX), verdict.missingColumns)
+        assertTrue(verdict.missingColumns.isEmpty())
+        assertEquals(listOf(ColorPackImporter.HEX), verdict.duplicateColumns)
+    }
+
+    /** 덮어쓰기가 지워도 되는가 — 읽은 행이 있고, 어느 사전의 행인지 모를 행이 없을 때만. */
+    @Test
+    fun overwriteMayDeleteOnlyWhenEveryRowIsAccountedFor() {
+        assertTrue(ColorPackSheet.verdict(header, sequenceOf(row(1, "내 사전", "물빛", "#123456"))).mayDelete)
+        // 머리글만 남은 시트 — 행을 다 지운 파일이 사전을 통째로 없애지 않는다.
+        val empty = ColorPackSheet.verdict(header, emptySequence())
+        assertTrue(empty.readable)
+        assertFalse(empty.mayDelete)
+        // 행은 있는데 하나도 못 읽음.
+        assertFalse(ColorPackSheet.verdict(header, sequenceOf(row(1, "내 사전", "물빛", "파랑"))).mayDelete)
+        // 분류가 빈 행 — 어느 사전의 행인지 모른다.
+        val blank = ColorPackSheet.verdict(header, sequenceOf(row(1, "내 사전", "물빛", "#123456"), row(2, "", "금빛", "#FFD700")))
+        assertTrue(blank.unsureAll)
+        assertFalse(blank.mayDelete)
+    }
+
+    /** 행 일부를 못 읽은 사전은 '확실하지 않은 사전'으로 표시된다 — 덮어쓰기가 그 사전의 색을 잃지 않게. */
+    @Test
+    fun aPackWithAnUnreadableRowIsMarkedUnsure() {
+        val verdict = ColorPackSheet.verdict(header, sequenceOf(
+            row(1, "내 사전", "물빛", "#123456"), row(2, "내 사전", "금빛", "파랑"), row(3, "다른 사전", "잿빛", "#808080")
+        ))
+        assertTrue(verdict.mayDelete)
+        assertEquals(setOf(ColorPackImporter.importedId("내 사전")), verdict.unsureIds)
+        assertEquals(verdict.packs[0].id, verdict.unsureIds.single())
     }
 
     /** 분류가 곧 사전이고, 식별자는 '사전 가져오기'와 같다 — 다른 기기에서 들여도 같은 사전이 된다. */

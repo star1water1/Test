@@ -55,7 +55,8 @@ object ColorPackImporter {
         }
     }
 
-    private fun importedId(name: String): String {
+    /** 들인 사전의 식별자 — 분류 이름에서 정해진다(같은 이름이면 어느 기기에서나 같은 사전). */
+    fun importedId(name: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(name.toByteArray(UTF_8))
         return "imported-" + digest.take(12).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
     }

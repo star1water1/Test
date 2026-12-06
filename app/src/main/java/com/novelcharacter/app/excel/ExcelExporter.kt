@@ -1879,7 +1879,14 @@ class ExcelExporter(
      * 않는다. 들인 사전이 없으면 시트를 만들지 않는다(가져오기는 시트가 없으면 사전을 건드리지 않는다).
      */
     private fun exportColorPacks(workbook: Workbook, usedSheetNames: MutableSet<String>) {
-        val packs = colorPackStore()?.importedPacks().orEmpty()
+        // **사전을 못 읽어도 백업 전체를 잃지 않는다**(앱 설정 읽기와 같은 규칙) — 깨진 사전 파일 하나가 내보내기를
+        // 통째로 죽이면 사용자는 데이터를 백업할 길이 없다. 시트를 빼면 가져오기는 사전을 건드리지 않으므로 안전하다.
+        val packs = try {
+            colorPackStore()?.importedPacks().orEmpty()
+        } catch (e: Exception) {
+            Log.w("ExcelExporter", "색 사전을 읽지 못해 '색 사전' 시트를 건너뜁니다", e)
+            return
+        }
         if (packs.isEmpty()) return
         val spec = ColorPackSheet.spec()
         val sheetName = assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName)
@@ -3418,7 +3425,7 @@ class ExcelExporter(
             //
             // 값이 없으면 행 자체를 만들지 않는다(빈 칸과 '값 없음'은 다른 사실이다).
             val value = try {
-                binding.read(appContext)
+                AppSettingsBindings.readWith(binding, appContext, colorPackStore())
             } catch (e: Exception) {
                 Log.w("ExcelExporter", "앱 설정 '${binding.spec.key}'을(를) 읽지 못해 건너뜁니다", e)
                 null
