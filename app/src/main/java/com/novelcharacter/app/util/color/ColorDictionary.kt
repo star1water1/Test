@@ -30,7 +30,12 @@ data class ColorPack(
  * 색을 그리는 모든 자리가 이름을 이 한 곳에 묻기 때문에, 묶음이 바뀌어도(업데이트·들이기·지우기) 이미 본 말의
  * 색은 어느 화면에서나 같이 유지된다. 이름 말고 색으로 찾는 일([nearest]·[search]·[variants] 등)은 기억과 무관하다.
  */
-class ColorDictionary(val packs: List<ColorPack>, private val memory: ColorNameMemoryBook? = null) {
+class ColorDictionary(
+    val packs: List<ColorPack>,
+    private val memory: ColorNameMemoryBook? = null,
+    /** 거짓이면 기억을 읽기만 하고 새로 기억하지 않는다 — 읽지 못한 사전이 빠진 동안(그 사이의 답은 임시다). */
+    private val learn: Boolean = true
+) {
     data class Match(val pack: ColorPack, val entry: ColorEntry)
 
     private val indexed = packs.flatMap { pack -> pack.entries.map { Match(pack, it) } }
@@ -74,7 +79,7 @@ class ColorDictionary(val packs: List<ColorPack>, private val memory: ColorNameM
             return live?.takeIf { it.entry.rgb == remembered.rgb }
                 ?: Match(REMEMBERED_PACK, ColorEntry(rgb = remembered.rgb, koreanName = remembered.word, source = remembered.source))
         }
-        if (live != null && remember) memory?.remember(name, live.entry.rgb, live.pack.name)
+        if (live != null && remember && learn) memory?.remember(name, live.entry.rgb, live.pack.name)
         return live
     }
 

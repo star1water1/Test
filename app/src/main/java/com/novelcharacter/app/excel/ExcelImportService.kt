@@ -8947,14 +8947,17 @@ class ExcelImportService(
         if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return null
         val read = store.readImportedPacks()
         val existing = read.packs.associateBy { it.id }
-        // 파일이 깨진 사전도 앱에 있는 사전이다 — 덮어쓰기가 파일의 것으로 되살리면 '갱신', 더하기만 할 사전이면 '그대로',
-        // 파일에 없으면 덮어쓰기가 지운다(onlyInDb). '새로 들임'으로 세면 결과와 어긋난다.
-        val broken = read.unreadableIds.toSet()
+        // 읽지 못하는 사전도 앱에 있는 사전이다 — '새로 들임'으로 세면 결과와 어긋난다. 파일에 없으면 덮어쓰기가 지운다(onlyInDb).
+        // 깨진 사전: 덮어쓰기가 파일의 것으로 되살리면 '갱신', 더하기만 할 사전이면 건드리지 않으므로 '그대로'.
+        // 파일이 없는 사전: 잃을 색이 없어 병합이든 덮어쓰기든 늘 파일의 것으로 채우므로 '갱신'.
+        val broken = read.brokenIds.toSet()
+        val missing = read.missingIds.toSet()
         val mergeIds = verdict.mergeIds
         var new = 0; var update = 0; var unchanged = 0
         for (pack in verdict.packs) {
             val before = existing[pack.id]
             when {
+                pack.id in missing -> update++
                 pack.id in broken -> if (pack.id in mergeIds) unchanged++ else update++
                 before == null -> new++
                 // 색의 집합으로 견준다(차례는 뜻이 없다). 미리보기는 전략을 모르므로 덮어쓰기 쪽으로 센다 — 병합에서는
@@ -8965,7 +8968,7 @@ class ExcelImportService(
         }
         // 덮어쓰기가 지우지 않을 들인 사전(행 일부를 못 읽은 사전)은 '그대로'로 센다 — 그래야 onlyInDb가 실제로 지울 수다.
         val inFile = verdict.packs.mapTo(HashSet()) { it.id }
-        unchanged += (existing.keys + broken).count { it !in inFile && it in verdict.unsureIds }
+        unchanged += (existing.keys + broken + missing).count { it !in inFile && it in verdict.unsureIds }
         return CategoryAnalysis(
             key = "colorPacks",
             label = ColorPackSheet.SHEET_NAME,
@@ -8973,7 +8976,7 @@ class ExcelImportService(
             newCount = new,
             updateCount = update,
             unchangedCount = unchanged,
-            existingTotal = existing.size + broken.size,
+            existingTotal = existing.size + broken.size + missing.size,
             skippedCount = verdict.skippedRows.size,
             deletedByOverwrite = verdict.mayDelete,
             sheetUnreadable = !verdict.readable
@@ -9004,20 +9007,23 @@ class ExcelImportService(
         // 되살리고(병합·더하기만 하는 사전은 못 읽은 색을 잃지 않게 건드리지 않는다), 남은 것은 알린다.
         val beforeRead = store.readImportedPacks()
         val before = beforeRead.packs.associateBy { it.id }
-        val brokenBefore = beforeRead.unreadableIds.toSet()
+        val brokenBefore = beforeRead.brokenIds.toSet()
+        val missingBefore = beforeRead.missingIds.toSet()
+        val unreadableBefore = brokenBefore + missingBefore
         val mergeIds = verdict.mergeIds
         if (overwrite) store.replacePacks(verdict.packs, mergeIds, deleteMissing = verdict.mayDelete)
         else store.mergePacks(verdict.packs, skipUnreadable = true)
         // 알림은 실제로 바뀐 것을 센다 — 병합에서 파일의 색이 이미 다 있으면 바뀐 것이 없다.
         val afterRead = store.readImportedPacks()
         val after = afterRead.packs.associateBy { it.id }
-        val added = after.keys.count { it !in before && it !in brokenBefore }
+        val added = after.keys.count { it !in before && it !in unreadableBefore }
         val changedIds = after.filter { (id, pack) -> before[id]?.let { it.entries.toSet() != pack.entries.toSet() } == true }.keys
         // 덮어쓰기여도 더하기만 한 사전(행 일부를 못 읽은 사전)은 '더했다'로 센다 — 옛 색이 남아 있으므로.
         val replaced = if (overwrite) changedIds.count { it !in mergeIds } else 0
         val extended = changedIds.size - replaced
         val repaired = brokenBefore.count { it in after }
-        val removed = before.keys.count { it !in after } + brokenBefore.count { it !in after && it !in afterRead.unreadableIds }
+        val filled = missingBefore.count { it in after }
+        val removed = before.keys.count { it !in after } + unreadableBefore.count { it !in after && it !in afterRead.unreadableIds }
         // 미리보기가 '갱신'으로 센 사전(파일과 색이 다름) 중 실제로는 그대로인 것 — 미리보기와 결과가 어긋나 보이지 않게 까닭을 밝힌다.
         val kept = verdict.packs.count { pack ->
             val was = before[pack.id] ?: return@count false
@@ -9027,14 +9033,19 @@ class ExcelImportService(
         if (replaced > 0) result.warnings.add("색 사전 ${replaced}개를 파일의 것으로 바꿨습니다")
         if (extended > 0) result.warnings.add("색 사전 ${extended}개에 파일의 색을 더했습니다")
         if (repaired > 0) result.warnings.add("파일이 깨져 읽지 못하던 색 사전 ${repaired}개를 파일의 것으로 되살렸습니다")
+        if (filled > 0) result.warnings.add("앱에 파일이 없던 색 사전 ${filled}개를 파일의 것으로 채웠습니다")
         if (kept > 0) result.warnings.add("색 사전 ${kept}개는 파일의 색이 이미 다 있어 그대로 두었습니다 — 병합(또는 일부 행을 못 읽은 사전)은 색을 더하기만 합니다")
         if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 색 사전 ${removed}개를 지웠습니다")
         // 덮어쓰기인데도 남은 깨진 사전 중 파일에 든 것은, 파일에 읽지 못한 행이 있어 더하기만 하느라 되살리지 않은 것이다 —
         // 같은 파일로 다시 덮어써도 결과가 같으므로 '덮어쓰기로 되살린다'고 안내하지 않는다.
         val inFileIds = verdict.packs.mapTo(HashSet()) { it.id }
-        val (heldByRows, stillBroken) = afterRead.unreadableIds.partition { overwrite && it in inFileIds }
+        val (heldByRows, stillBroken) = afterRead.brokenIds.partition { overwrite && it in inFileIds }
         if (stillBroken.isNotEmpty()) result.warnings.add(
             "색 사전 ${stillBroken.size}개는 앱에 있는 파일이 깨져 읽지 못해 그대로 두었습니다 — 그 사전이 든 백업을 덮어쓰기로 가져오거나, 색 사전 관리 화면에서 지울 수 있습니다"
+        )
+        // 파일이 없는 사전이 남았다면 가져올 파일에도 그 사전이 없는 것이다(있으면 채운다).
+        if (afterRead.missingIds.isNotEmpty()) result.warnings.add(
+            "색 사전 ${afterRead.missingIds.size}개는 앱에 파일이 없어 읽지 못했습니다 — 그 사전이 든 백업을 가져오거나, 색 사전 관리 화면에서 지울 수 있습니다"
         )
         if (heldByRows.isNotEmpty()) result.warnings.add(
             "색 사전 ${heldByRows.size}개는 앱에 있는 파일이 깨졌지만, 이 파일에 읽지 못한 행이 있어 되살리지 않았습니다 — 행을 고친 뒤 다시 덮어쓰기로 가져오면 되살립니다"

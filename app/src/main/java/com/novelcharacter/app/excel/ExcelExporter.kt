@@ -126,7 +126,7 @@ class ExcelExporter(
     private var truncatedCellCount = 0
 
     /**
-     * 백업에 넣지 못한 색 사전 — 내보내기 1회 단위. 0 = 없음, 양수 = 파일이 깨진 사전 수, -1 = 사전 목록부터 못 읽음.
+     * 백업에 넣지 못한 색 사전 — 내보내기 1회 단위. 0 = 없음, 양수 = 파일이 깨졌거나 없는 사전 수, -1 = 사전 목록부터 못 읽음.
      * 수동 내보내기는 토스트·이력으로, 자동 백업은 백업 상태·이력으로 알린다([colorPackNotice]).
      */
     var unreadableColorPacks = 0
