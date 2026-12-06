@@ -92,10 +92,34 @@ class ColorPackManageFragment : Fragment() {
 
     private suspend fun refresh() {
         val repository = app.colorPackRepository
-        val packs = withContext(Dispatchers.IO) { repository.statuses() }
+        val (packs, unreadable) = withContext(Dispatchers.IO) { repository.statuses() to repository.unreadableImportedIds() }
         val parent = packList ?: return
         parent.removeAllViews()
         for (pack in packs) addPack(parent, pack)
+        // 파일이 깨져 읽지 못하는 사전 — 이름도 색도 모르지만, 보여 주고 지울 수 있게 한다(남겨 두면 덮어쓰기 복원으로 되살릴 수 있다).
+        for (id in unreadable) addUnreadable(parent, id)
+    }
+
+    private fun addUnreadable(parent: LinearLayout, id: String) {
+        val context = parent.context
+        val area = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        area.addView(TextView(context).apply { setText(R.string.color_pack_unreadable_entry) })
+        area.addView(MaterialButton(context).apply {
+            setText(R.string.delete)
+            setOnClickListener {
+                MaterialAlertDialogBuilder(context).setTitle(R.string.color_pack_unreadable_entry)
+                    .setMessage(R.string.color_pack_unreadable_delete)
+                    .setPositiveButton(R.string.delete) { _, _ ->
+                        runWork {
+                            withContext(Dispatchers.IO) { app.colorPackRepository.deleteImported(id) }
+                            refresh()
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        })
+        parent.addView(area)
     }
 
     private fun addPack(parent: LinearLayout, status: PackStatus) {

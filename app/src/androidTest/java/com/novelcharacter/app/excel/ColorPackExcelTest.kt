@@ -302,4 +302,66 @@ class ColorPackExcelTest {
             assertEquals(a.colors(), c.colors())
         } finally { file.delete() }
     }
+    /** 깨진 사전 파일은 사전에서만 빠진다 — 색 기능·관리 화면·'꺼 둔 색 사전' 설정은 그대로 돈다. */
+    @Test fun aBrokenPackDoesNotStopTheDictionaryOrTheDisabledSetting() = runBlocking {
+        val other = pack("다른 사전", "잿빛" to "#808080")
+        device().apply { mergePacks(listOf(mine, other)); setDisabled(setOf(mine.id, other.id)) }
+        File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+        val a = ColorPackRepository(context, null, folders.last())
+        assertTrue(a.dictionary.packs.any { it.id == other.id })
+        assertEquals(listOf(mine.id), a.unreadableImportedIds())
+        assertEquals(listOf(other.id), a.statuses().filter { it.imported }.map { it.pack.id })
+        // 백업에 '꺼 둔 색 사전'이 실리고, 복원하면 그대로 꺼진다.
+        val b = device()
+        val result = import(b, exported(a))
+        assertEquals(setOf(other.id), b.disabledIds())
+        assertEquals(0, result.errors.size)
+        // 깨진 사전의 꺼 둠은 이름을 몰라 정할 수 없으므로 남는다.
+        a.setDisabled(emptySet())
+        a.replacePacks(listOf(mine, other), deleteMissing = false)
+        assertEquals(setOf(mine.id), a.disabledIds())
+        assertTrue(a.unreadableImportedIds().isEmpty())
+    }
+
+    /** 미리보기도 깨진 사전을 안다 — 덮어쓰기가 되살릴 사전은 '갱신', 파일에 없는 깨진 사전은 지울 수에 든다. */
+    @Test fun thePreviewCountsBrokenPacks() = runBlocking {
+        val other = pack("다른 사전", "잿빛" to "#808080")
+        val gone = pack("옛 사전", "흙빛" to "#8B4513")
+        val a = device().apply { mergePacks(listOf(mine, other)) }
+        device().mergePacks(listOf(mine, gone))
+        File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+        File(folders.last(), gone.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+        val b = ColorPackRepository(context, null, folders.last())
+        val p = preview(b, exported(a))!!
+        assertEquals(1, p.newCount)
+        assertEquals(1, p.updateCount)
+        assertEquals(2, p.existingTotal)
+    }
+
+    /** 목록에만 있고 파일이 없는 사전은 깨진 것이 아니다 — 잃을 색이 없으므로 병합도 파일의 것을 들인다. */
+    @Test fun aMissingPackFileIsFilledByMerge() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        device().mergePacks(listOf(mine))
+        File(folders.last(), mine.id + ".tsv.gz").delete()
+        val b = ColorPackRepository(context, null, folders.last())
+        val result = import(b, exported(a))
+        assertEquals(a.colors(), b.colors())
+        assertEquals(0, result.warnings.count { it.contains("깨져 읽지 못해") })
+    }
+
+    /** 덮어쓰기여도 파일에 읽지 못한 행이 있어 되살리지 못한 깨진 사전은 '덮어쓰기로 되살린다'고 안내하지 않는다. */
+    @Test fun aBrokenPackHeldByUnreadableRowsSaysWhy() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        device().mergePacks(listOf(mine))
+        File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+        val b = ColorPackRepository(context, null, folders.last())
+        val wb = exported(a) { book ->
+            val sheet = book.getSheet(ColorPackSheet.SHEET_NAME)
+            val category = sheet.getRow(0).first { it.stringCellValue == ColorPackImporter.CATEGORY }.columnIndex
+            sheet.getRow(2).getCell(category).setCellValue("")
+        }
+        val result = import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(1, result.warnings.count { it.contains("읽지 못한 행이 있어 되살리지 않았습니다") })
+        assertEquals(0, result.warnings.count { it.contains("덮어쓰기로 가져오거나") })
+    }
 }
