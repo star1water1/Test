@@ -8874,8 +8874,6 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         }
     }
 
-    /** '색 짝' 미리보기 — [importColorOverrides]와 같은 판정(7-4). 시트가 없으면 범주를 세우지 않는다. */
-    // 세는 자리 없음(행마다 세지 않고 [ColorOverrideSheet.verdict]가 낸 막음 행 전부를 inBackup·skippedCount에 싣는다 — 가져오기도 같은 목록으로 건너뛴다)
     /** '자동 색' 시트의 판정 — 미리보기([analyzeColorMemory])와 가져오기([importColorMemory])가 이것 하나를 읽는다. */
     private suspend fun colorMemoryVerdict(workbook: Workbook, forAnalysis: Boolean): ColorMemorySheet.Verdict {
         val spec = ColorMemorySheet.spec()
@@ -8898,6 +8896,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
      * '자동 색' 미리보기. 덮어쓰기는 시트를 읽을 수 있으면 파일에 없는 말을 지운다 — 막음 행이 가리키는 말은 남기므로
      * 그 말은 '지울 수'에서 뺀다(`onlyInDb = existingTotal - (update + unchanged)`가 실제 삭제 수가 되게).
      */
+    // 세는 자리 없음(행마다 세지 않고 [ColorMemorySheet.verdict]가 낸 정상·막음 행 전부를 inBackup·skippedCount에 싣는다 — 가져오기도 같은 목록으로 건너뛴다)
     private suspend fun analyzeColorMemory(workbook: Workbook): CategoryAnalysis? {
         val verdict = colorMemoryVerdict(workbook, forAnalysis = true)
         if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return null
@@ -8971,6 +8970,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         }
     }
 
+    /** '색 짝' 미리보기 — [importColorOverrides]와 같은 판정(7-4). 시트가 없으면 범주를 세우지 않는다. */
+    // 세는 자리 없음(행마다 세지 않고 [ColorOverrideSheet.verdict]가 낸 막음 행 전부를 inBackup·skippedCount에 싣는다 — 가져오기도 같은 목록으로 건너뛴다)
     private suspend fun analyzeColorOverrides(workbook: Workbook, selected: Set<ColorOverrideSheet.Kind>): CategoryAnalysis? {
         if (selected.isEmpty()) return null
         val verdict = colorOverrideVerdict(workbook, colorOverrideLookup(forAnalysis = true), selected, forAnalysis = true)
