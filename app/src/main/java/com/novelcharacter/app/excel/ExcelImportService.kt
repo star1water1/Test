@@ -8764,7 +8764,11 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         db.timelineDao().getAllEventsList().filter { it.code.isNullOrBlank() }.forEach { add(ColorOverrideSheet.Kind.EVENT to it.id) }
     }
 
-    /** 지금 DB의 색 짝 전부를 코드로 — 주인·세계관이 지워졌다 다시 생겨도 같은 짝을 찾게. */
+    /**
+     * 통삭제 전 지금 DB의 색 짝 전부 — 원래 번호와 코드를 함께 담는다. 되살리기는 주인·필드가 남았으면 원래 번호로,
+     * 지워졌다 다시 생겼으면 코드로 같은 짝을 찾는다. [ColorSnap.expressible]은 이 시점의 코드로 재므로, 가져오기
+     * 도중 주인이 코드를 얻어도 "파일이 이 짝을 적을 수 있었는가"는 바뀌지 않는다.
+     */
     private suspend fun snapshotColorOverrides(): List<ColorSnap> {
         val fields = db.fieldDefinitionDao().getAllFieldsAllTypes().associateBy { it.id }
         val universeCodes = db.universeDao().getAllUniversesList().associate { it.id to it.code }
@@ -8790,7 +8794,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
      * 덮어쓰기의 통삭제가 함께 지운 짝을 되살린다 — **이 파일이 지우라고 하지 않은 짝만**.
      *
      * - 시트가 깨끗하고 주인 시트가 파일에 있는 종류([ColorApplied.wipeKinds])는 '시트에 없는 짝 = 지우기'가 덮어쓰기의
-     *   뜻이므로 되살리지 않는다.
+     *   뜻이므로 되살리지 않는다 — 단 파일이 적을 수 있었던 짝([ColorSnap.expressible])만. 코드 없는 주인의 짝은
+     *   시트에 실릴 수 없었으므로 시트에 없다고 지우라는 뜻이 아니어서 되살린다.
      * - 정상 행이 다룬 짝([ColorApplied.processed] — 새 색·빈 칸 지우기)은 그 행이 이긴다. 지금 있는 짝도 덮지 않는다.
      * - 그 밖(막음 행의 짝·시트에 없는 짝·시트를 못 읽은 경우)은 주인을 지우지 않는 경로와 같게 **기존 색을 남긴다**.
      * - 붙을 주인이나 필드가 이 파일로 다시 생기지 않았으면 되살릴 자리가 없다 — 그 주인·필드를 파일에서 뺀 것이므로
