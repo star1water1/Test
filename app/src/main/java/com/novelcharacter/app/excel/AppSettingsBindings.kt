@@ -462,8 +462,39 @@ object AppSettingsBindings {
                     if (unknown > 0) Applied.Adjusted("알 수 없는 항목 ${unknown}개를 빼고 나머지를 적용했습니다")
                     else Applied.Yes
                 }
-            })
+            }),
+
+        // ── 색 사전 ──
+        // 같은 이름의 사전이 둘이면(들인 사전이 기본 사전과 이름이 같을 때) 둘 다 끄고 켠다 — 시트에서는
+        // 둘을 가를 길이 없고, 하나만 고르면 어느 쪽인지 사용자가 알 수 없다.
+        Binding(AppSettingsKeys.COLOR_PACKS_OFF,
+            read = { ctx ->
+                colorPacksOf(ctx)?.let { packs ->
+                    val off = packs.disabledIds()
+                    joinCsv(packs.dictionary.packs.filter { it.id in off }.map { it.name }.distinct())
+                }
+            },
+            write = { ctx, v -> writeColorPacksOff(colorPacksOf(ctx), v) })
     )
+
+    /** 꺼 둔 색 사전 쓰기 — 이름을 사전에서 찾는다. 같은 이름이 여럿이면 모두 따른다. */
+    private fun writeColorPacksOff(packs: com.novelcharacter.app.data.repository.ColorPackRepository?, v: String): Applied {
+        if (packs == null) return Applied.No("색 사전을 읽을 수 없어 그대로 두었습니다")
+        val names = splitCsv(v).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val all = packs.dictionary.packs
+        val found = names.associateWith { name -> all.filter { it.name == name } }
+        val known = found.values.flatten().mapTo(hashSetOf()) { it.id }
+        val unknown = found.filterValues { it.isEmpty() }.keys
+        if (names.isNotEmpty() && known.isEmpty()) {
+            return Applied.No("적힌 색 사전 ${names.size}개를 하나도 찾지 못해 그대로 두었습니다 — 색 사전 관리 화면의 이름을 적거나 빈 칸(전부 켬)으로 둡니다")
+        }
+        packs.setDisabled(known)
+        return if (unknown.isNotEmpty()) Applied.Adjusted("찾지 못한 색 사전 ${unknown.size}개(${unknown.joinToString(", ")})를 빼고 나머지를 적용했습니다")
+        else Applied.Yes
+    }
+
+    private fun colorPacksOf(ctx: Context) =
+        (ctx.applicationContext as? com.novelcharacter.app.NovelCharacterApp)?.colorPackRepository
 
     /**
      * 숫자 설정 열다섯도 모양이 같다 — **한 벌로 짓는다**([supplementFlag]와 같은 근거).

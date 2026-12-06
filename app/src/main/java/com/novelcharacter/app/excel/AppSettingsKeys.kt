@@ -182,6 +182,15 @@ object AppSettingsKeys {
                     "그 밖의 글자는 그 행을 건너뛰고 사유를 알려 드립니다."
         }
 
+        /** 앱 안의 이름을 쉼표로 여럿 잇는 자리 — 이름이 사용자 자료라 목록을 미리 적을 수 없을 때. */
+        data class Names(
+            val what: String,
+            override val defaultText: String = "",
+            override val extra: String = ""
+        ) : Domain {
+            override fun shape(): String = "$what 이름을 쉼표로 잇습니다."
+        }
+
         /** 자유로 쓰는 글. */
         data class FreeText(
             val maxChars: Int,
@@ -609,6 +618,19 @@ object AppSettingsKeys {
                 "켜고 나머지는 끕니다. 일부만 모르는 이름이면 나머지를 적용하고 알려 드리며, " +
                 "전부 모르는 이름이면 지금 값을 그대로 둡니다. 비우면 항목을 전부 끕니다."))
 
+    // ── 색 사전 ──
+    /**
+     * 꺼 둔 색 사전(설계 docs/color_pack_backup_2026-12.md 3장) — 사전의 켜고 끔은 사전 파일 옆 목록에
+     * 있어 엑셀 왕복에 실리지 않았다. 이름으로 싣는다(식별자는 사람이 읽을 수 없다). 들인 사전은
+     * '색 사전' 시트가 먼저 들이므로 그 이름도 여기서 찾는다.
+     */
+    val COLOR_PACKS_OFF = Spec("color_packs_off", Kind.TEXT,
+        note = "고르기에 쓰지 않을 색 사전(색 사전 관리에서 끈 것)입니다.",
+        domain = Domain.Names("색 사전",
+            defaultText = "빈 칸(전부 켬)",
+            extra = "색 사전 관리 화면에 보이는 이름 그대로 적습니다. 비우면 전부 켭니다. 일부만 모르는 " +
+                "이름이면 나머지를 적용하고 알려 드리며, 전부 모르는 이름이면 지금 값을 그대로 둡니다."))
+
     /**
      * 시트에 실리는 설정 전수 — **순서가 곧 시트의 행 순서**다.
      *
@@ -636,7 +658,8 @@ object AppSettingsKeys {
         SUPPLEMENT_CHECK_NOVEL, SUPPLEMENT_CHECK_TAGS, SUPPLEMENT_CHECK_CUSTOM_FIELDS,
         SUPPLEMENT_CHECK_RELATIONSHIPS, SUPPLEMENT_CHECK_EVENTS, SUPPLEMENT_CHECK_FACTIONS,
         SUPPLEMENT_FIELD_THRESHOLD, SUPPLEMENT_AUTO_SAVE_ON_EXIT,
-        ASSISTANT_CATEGORIES
+        ASSISTANT_CATEGORIES,
+        COLOR_PACKS_OFF
     // AI 메시지 양식 열넷은 맨 뒤다 — 한 행이 여러 줄 글이라 위쪽 설정들 사이에 끼우면
     // 짧은 행을 훑어보는 눈이 매번 그 덩어리를 넘어야 한다(이 사용자는 엑셀 우선 작업자다).
     ) + AI_PROMPT_TEMPLATES

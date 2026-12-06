@@ -1,0 +1,167 @@
+package com.novelcharacter.app.excel
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.novelcharacter.app.data.database.AppDatabase
+import com.novelcharacter.app.data.repository.ColorPackRepository
+import com.novelcharacter.app.util.color.ColorPack
+import com.novelcharacter.app.util.color.ColorPackImporter
+import kotlinx.coroutines.runBlocking
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** '색 사전' 시트의 엑셀 왕복 — 들인 사전을 한 파일로 옮긴다(설계 docs/color_pack_backup_2026-12.md). */
+@RunWith(AndroidJUnit4::class)
+class ColorPackExcelTest {
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var db: AppDatabase
+    private val folders = ArrayList<File>()
+
+    /** 앱의 사전을 건드리지 않도록 기기마다 따로 둔 사전 자리. */
+    private fun device(): ColorPackRepository {
+        val folder = File(context.cacheDir, "color-pack-test-" + System.nanoTime()).also { folders += it }
+        return ColorPackRepository(context, null, folder)
+    }
+
+    private fun pack(name: String, vararg colors: Pair<String, String>): ColorPack {
+        val table = ColorPackImporter.Table.fromHeader(mapOf(0 to ColorPackImporter.CATEGORY, 1 to ColorPackImporter.KOREAN, 2 to ColorPackImporter.HEX))!!
+        for ((word, hex) in colors) table.add(mapOf(0 to name, 1 to word, 2 to hex))
+        return table.packs().single()
+    }
+
+    private val mine = pack("내 사전", "물빛" to "#123456", "노을" to "#FF7F50")
+
+    @Before fun setup() {
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+    }
+
+    @After fun close() {
+        db.close()
+        folders.forEach { it.deleteRecursively() }
+    }
+
+    private suspend fun exported(from: ColorPackRepository, edit: (XSSFWorkbook) -> Unit = {}): XSSFWorkbook {
+        val wb = XSSFWorkbook()
+        ExcelExporter(context, db, from).populateWorkbook(wb)
+        edit(wb)
+        return wb
+    }
+
+    private suspend fun <T> withFile(wb: XSSFWorkbook, body: suspend (StreamingImportWorkbook) -> T): T {
+        val file = File.createTempFile("color-pack", ".xlsx", context.cacheDir)
+        try {
+            file.outputStream().use { wb.write(it) }
+            return StreamingImportWorkbook(file).use { body(it) }
+        } finally { file.delete() }
+    }
+
+    private suspend fun import(into: ColorPackRepository, wb: XSSFWorkbook, strategy: ImportStrategy = ImportStrategy.MERGE): ImportResult =
+        withFile(wb) { ExcelImportService(db, context, into).importAll(it, strategy = strategy) }
+
+    private suspend fun preview(into: ColorPackRepository, wb: XSSFWorkbook): CategoryAnalysis? =
+        withFile(wb) { ExcelImportService(db, context, into).analyzeAll(it).categories.firstOrNull { c -> c.key == "colorPacks" } }
+
+    private fun ColorPackRepository.colors(): Map<String, List<String>> =
+        importedPacks().associate { p -> p.name to p.entries.map { it.name + it.rgb } }
+
+    @Test fun exportWritesOnlyImportedPacks() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        exported(a).use { wb ->
+            val sheet = wb.getSheet(ColorPackSheet.SHEET_NAME)
+            assertNotNull(sheet)
+            assertEquals(2, sheet.lastRowNum)
+            val header = sheet.getRow(0).associate { it.stringCellValue to it.columnIndex }
+            assertEquals(setOf("내 사전"), (1..2).map { sheet.getRow(it).getCell(header.getValue(ColorPackImporter.CATEGORY)).stringCellValue }.toSet())
+            assertEquals(listOf("#123456", "#FF7F50"), (1..2).map { sheet.getRow(it).getCell(header.getValue(ColorPackImporter.HEX)).stringCellValue })
+        }
+        // 들인 사전이 없으면 시트도 없다 — 기본 사전은 싣지 않는다.
+        exported(device()).use { assertNull(it.getSheet(ColorPackSheet.SHEET_NAME)) }
+    }
+
+    /** 새 기기 — 한 파일을 들이면 같은 사전(같은 식별자)이 생긴다. */
+    @Test fun aNewDeviceGetsTheSamePacks() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device()
+        val analysis = preview(b, exported(a))!!
+        assertEquals(1, analysis.newCount)
+        val result = import(b, exported(a))
+        assertEquals(a.importedPacks().map { it.id }, b.importedPacks().map { it.id })
+        assertEquals(a.colors(), b.colors())
+        assertEquals(1, result.warnings.count { it.contains("새로 들였습니다") })
+    }
+
+    /** 병합 — 같은 사전이면 색을 더한다('사전 가져오기'와 같다). 이미 다 있으면 바뀐 것으로 알리지 않는다. */
+    @Test fun mergeAddsColorsToTheSamePack() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("내 사전", "금빛" to "#FFD700"))) }
+        import(b, exported(a))
+        assertEquals(listOf("금빛", "물빛", "노을"), b.importedPacks().single().entries.map { it.name })
+        val again = import(b, exported(a))
+        assertEquals(0, again.warnings.count { it.contains("색 사전") })
+    }
+
+    /** 덮어쓰기 — 들인 사전 전부가 파일의 것으로 바뀌고, 파일에 없는 사전과 그 켜고 끔은 지운다. 미리보기가 같은 수를 예고한다. */
+    @Test fun overwriteReplacesThePacks() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val old = pack("옛 사전", "잿빛" to "#808080")
+        val b = device().apply {
+            mergePacks(listOf(old, pack("내 사전", "금빛" to "#FFD700")))
+            setDisabled(setOf(old.id))
+        }
+        val analysis = preview(b, exported(a))!!
+        assertEquals(1, analysis.updateCount)
+        assertEquals(1, analysis.existingTotal - (analysis.updateCount + analysis.unchangedCount))
+        import(b, exported(a), ImportStrategy.OVERWRITE)
+        assertEquals(a.colors(), b.colors())
+        assertTrue(b.disabledIds().isEmpty())
+        // 기본 사전은 그대로다.
+        assertEquals(a.bundled.map { it.id }, b.dictionary.packs.map { it.id }.filter { id -> b.importedPacks().none { it.id == id } })
+    }
+
+    /** 시트를 지운 파일은 사전을 건드리지 않는다 — 덮어쓰기여도. */
+    @Test fun aFileWithoutTheSheetLeavesThePacksAlone() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("옛 사전", "잿빛" to "#808080"))) }
+        val wb = exported(a) { it.removeSheetAt(it.getSheetIndex(ColorPackSheet.SHEET_NAME)) }
+        assertNull(preview(b, wb))
+        import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("옛 사전"), b.importedPacks().map { it.name })
+    }
+
+    /** 필수 열이 없으면 시트를 읽지 않고 알린다 — 덮어쓰기여도 사전은 그대로다. */
+    @Test fun aMissingColumnStopsTheSheet() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("옛 사전", "잿빛" to "#808080"))) }
+        val wb = exported(a) { book ->
+            val header = book.getSheet(ColorPackSheet.SHEET_NAME).getRow(0)
+            header.removeCell(header.first { it.stringCellValue == ColorPackImporter.HEX })
+        }
+        val result = import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("옛 사전"), b.importedPacks().map { it.name })
+        assertEquals(1, result.warnings.count { it.contains("필수 열") && it.contains(ColorPackSheet.SHEET_NAME) })
+    }
+
+    /** 이 시트만 떼어도 '사전 가져오기'로 읽힌다 — 같은 꼴이다. */
+    @Test fun theSheetIsADictionaryWorkbook() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val file = File.createTempFile("color-pack-dict", ".xlsx", context.cacheDir)
+        try {
+            exported(a).use { wb ->
+                for (i in wb.numberOfSheets - 1 downTo 0) if (wb.getSheetName(i) != ColorPackSheet.SHEET_NAME) wb.removeSheetAt(i)
+                file.outputStream().use { wb.write(it) }
+            }
+            val c = device()
+            c.importWorkbook(file)
+            assertEquals(a.colors(), c.colors())
+        } finally { file.delete() }
+    }
+}
