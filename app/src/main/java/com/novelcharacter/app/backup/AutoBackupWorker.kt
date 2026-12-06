@@ -107,6 +107,7 @@ class AutoBackupWorker(
             val workbook = ExportWorkbooks.create(streaming = ExportWorkbooks.isStreamingSupported())
             val imageReport: com.novelcharacter.app.excel.ImageZipReport
             var truncatedCells = 0
+            var colorPackWarning: String? = null
             try {
                 // 공유·저장 내보내기와 동일한 단일 소스(ExcelExporter)를 재사용한다.
                 // 별도 export 로직을 두면 포맷이 드리프트(세력관계 시트·사건 코드·커스텀 필드·
@@ -116,7 +117,10 @@ class AutoBackupWorker(
                 // 마지막 방어선인 자동 백업만 무기록이면, 그 백업만 믿고 복원했을 때 잘린
                 // 데이터가 무음으로 확정된다.
                 imageReport = saveEncryptedBackup(workbook, settings.includeImages, progress) {
-                    truncatedCells = ExcelExporter(appContext).populateWorkbook(workbook, ExportOptions(), progress)
+                    val exporter = ExcelExporter(appContext)
+                    truncatedCells = exporter.populateWorkbook(workbook, ExportOptions(), progress)
+                    // 깨져서 백업에 넣지 못한 색 사전도 같은 길로 남긴다 — 이 백업만 믿고 복원하면 그 사전이 없다.
+                    colorPackWarning = exporter.colorPackNotice()
                 }
             } finally {
                 // 임시 파일까지 함께 놓는다 — 배경 경로라 남은 것을 아무도 알아채지 못한다.
@@ -152,7 +156,7 @@ class AutoBackupWorker(
             val truncationWarning = if (truncatedCells > 0) {
                 appContext.getString(com.novelcharacter.app.R.string.export_cells_truncated, truncatedCells)
             } else null
-            val backupWarning = listOfNotNull(imageWarning, unreadableWarning, truncationWarning)
+            val backupWarning = listOfNotNull(imageWarning, unreadableWarning, truncationWarning, colorPackWarning)
                 .joinToString("\n").ifBlank { null }
             statusStore.recordSuccess(backupWarning)
             Log.i(TAG, "Auto backup completed successfully")

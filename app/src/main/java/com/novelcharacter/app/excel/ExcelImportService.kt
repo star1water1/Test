@@ -8924,8 +8924,10 @@ class ExcelImportService(
         val headerRow = locateHeaderRow(sheet, spec.firstColumnHeader) ?: return ColorPackSheet.Verdict.MISSING
         // 머리글 칸의 **원문**을 넘긴다 — [resolveHeaderColumns](이름→열)로 접으면 같은 이름의 열이 하나로 사라져
         // 판정이 겹친 열을 볼 수 없다('사전 가져오기'는 겹친 필수 열을 읽지 않는다).
+        // 칸의 값은 [resolveHeaderColumns]처럼 셀에서 바로 읽는다 — [getCellString]은 병합 셀의 가려진 칸에도 왼쪽 위
+        // 값을 주어, 두 칸에 걸쳐 병합한 머리글 하나가 겹친 열로 보인다(그 함수의 잘림·병합 세기도 머리글에는 맞지 않다).
         val header = (0 until headerRow.lastCellNum.toInt().coerceAtLeast(0))
-            .associateWith { col -> getCellString(headerRow, col).trim() }
+            .associateWith { col -> headerRow.getCell(col)?.primitives()?.stringValue?.trim().orEmpty() }
             .filterValues { it.isNotEmpty() }
         val rows = dataRows(sheet, headerRow).mapNotNull { i ->
             val row = sheet.getRow(i) ?: return@mapNotNull null
@@ -8992,25 +8994,38 @@ class ExcelImportService(
             }
             return
         }
-        val before = store.importedPacks().associateBy { it.id }
-        if (overwrite) store.replacePacks(verdict.packs, verdict.unsureIds, deleteMissing = verdict.mayDelete)
-        else store.mergePacks(verdict.packs)
+        // 사전 파일은 하나씩 읽는다 — 깨진 파일 하나가 복원 전체를 막지 않게. 깨진 사전은 덮어쓰기가 파일의 것으로
+        // 되살리고(병합·더하기만 하는 사전은 못 읽은 색을 잃지 않게 건드리지 않는다), 남은 것은 알린다.
+        val beforeRead = store.readImportedPacks()
+        val before = beforeRead.packs.associateBy { it.id }
+        val brokenBefore = beforeRead.unreadableIds.toSet()
+        val mergeIds = verdict.mergeIds
+        if (overwrite) store.replacePacks(verdict.packs, mergeIds, deleteMissing = verdict.mayDelete)
+        else store.mergePacks(verdict.packs, skipUnreadable = true)
         // 알림은 실제로 바뀐 것을 센다 — 병합에서 파일의 색이 이미 다 있으면 바뀐 것이 없다.
-        val after = store.importedPacks().associateBy { it.id }
-        val added = after.keys.count { it !in before }
-        val changed = after.count { (id, pack) -> before[id]?.let { it.entries.toSet() != pack.entries.toSet() } == true }
-        val removed = before.keys.count { it !in after }
+        val afterRead = store.readImportedPacks()
+        val after = afterRead.packs.associateBy { it.id }
+        val added = after.keys.count { it !in before && it !in brokenBefore }
+        val changedIds = after.filter { (id, pack) -> before[id]?.let { it.entries.toSet() != pack.entries.toSet() } == true }.keys
+        // 덮어쓰기여도 더하기만 한 사전(행 일부를 못 읽은 사전)은 '더했다'로 센다 — 옛 색이 남아 있으므로.
+        val replaced = if (overwrite) changedIds.count { it !in mergeIds } else 0
+        val extended = changedIds.size - replaced
+        val repaired = brokenBefore.count { it in after }
+        val removed = before.keys.count { it !in after } + brokenBefore.count { it !in after && it !in afterRead.unreadableIds }
         // 미리보기가 '갱신'으로 센 사전(파일과 색이 다름) 중 실제로는 그대로인 것 — 미리보기와 결과가 어긋나 보이지 않게 까닭을 밝힌다.
         val kept = verdict.packs.count { pack ->
             val was = before[pack.id] ?: return@count false
             was.entries.toSet() != pack.entries.toSet() && after[pack.id]?.entries?.toSet() == was.entries.toSet()
         }
         if (added > 0) result.warnings.add("색 사전 ${added}개를 새로 들였습니다")
-        if (changed > 0) result.warnings.add(
-            if (overwrite) "색 사전 ${changed}개를 파일의 것으로 바꿨습니다" else "색 사전 ${changed}개에 파일의 색을 더했습니다"
-        )
+        if (replaced > 0) result.warnings.add("색 사전 ${replaced}개를 파일의 것으로 바꿨습니다")
+        if (extended > 0) result.warnings.add("색 사전 ${extended}개에 파일의 색을 더했습니다")
+        if (repaired > 0) result.warnings.add("파일이 깨져 읽지 못하던 색 사전 ${repaired}개를 파일의 것으로 되살렸습니다")
         if (kept > 0) result.warnings.add("색 사전 ${kept}개는 파일의 색이 이미 다 있어 그대로 두었습니다 — 병합(또는 일부 행을 못 읽은 사전)은 색을 더하기만 합니다")
         if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 색 사전 ${removed}개를 지웠습니다")
+        if (afterRead.unreadableIds.isNotEmpty()) result.warnings.add(
+            "색 사전 ${afterRead.unreadableIds.size}개는 앱에 있는 파일이 깨져 읽지 못해 그대로 두었습니다 — 그 사전이 든 백업을 덮어쓰기로 가져오면 되살릴 수 있습니다"
+        )
         if (overwrite && !verdict.mayDelete) {
             val spared = before.keys.count { id -> id in after && verdict.packs.none { it.id == id } }
             if (spared > 0) result.warnings.add(
@@ -11136,6 +11151,8 @@ class ExcelImportService(
             // 읽기가 터진 것도 `null`로 접는다 — *값이 없다*와 *못 읽었다*는 다르지만
             // **처분은 같다**(둘 다 견줄 근거가 없으니 파일 값이 들어간다고 봐야 한다).
             // 반대로 접으면 바뀔 설정을 '동일'이라 예고하게 되고, 그것이 유실 쪽 거짓이다.
+            // 이 가져오기가 다루지 않는 설정(앱의 다른 DB로 가져올 때의 색 사전 설정)은 건너뜀이다 — 가져오기도 바꾸지 않고 알린다.
+            if (binding != null && !AppSettingsBindings.appliesWith(binding, colorPackStore())) { skippedCount++; continue }
             val current = if (binding == null) null else runCatching { AppSettingsBindings.readWith(binding, ctx, colorPackStore()) }.getOrNull()
             when (AppSettingsDiff.effectOf(binding?.spec, getCellString(row, valueColIndex), current)) {
                 AppSettingsDiff.Effect.UPDATE -> updateCount++

@@ -480,9 +480,19 @@ object AppSettingsBindings {
     suspend fun readWith(binding: Binding, ctx: Context, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): String? =
         if (binding.spec == AppSettingsKeys.COLOR_PACKS_OFF) readColorPacksOff(colorPacks) else binding.read(ctx)
 
-    /** 설정 쓰기 — [readWith]와 같은 까닭으로 색 사전 자리를 넣어 준다. */
-    suspend fun writeWith(binding: Binding, ctx: Context, value: String, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): Applied =
-        if (binding.spec == AppSettingsKeys.COLOR_PACKS_OFF) writeColorPacksOff(colorPacks, value) else binding.write(ctx, value)
+    /**
+     * 설정 쓰기 — [readWith]와 같은 까닭으로 색 사전 자리를 넣어 준다. 자리가 null이면(앱의 다른 DB로 가져올 때)
+     * 색 사전 설정은 바꾸지 않는다 — 미리보기는 [appliesWith]로 그 행을 건너뜀으로 센다.
+     */
+    suspend fun writeWith(binding: Binding, ctx: Context, value: String, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): Applied = when {
+        binding.spec != AppSettingsKeys.COLOR_PACKS_OFF -> binding.write(ctx, value)
+        colorPacks == null -> Applied.No("색 사전은 앱의 데이터로 가져올 때만 바꾸므로 그대로 두었습니다")
+        else -> writeColorPacksOff(colorPacks, value)
+    }
+
+    /** 이 설정을 이 가져오기가 다루는가 — 색 사전 자리가 없으면 색 사전 설정은 다루지 않는다([writeWith]). */
+    fun appliesWith(binding: Binding, colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository?): Boolean =
+        binding.spec != AppSettingsKeys.COLOR_PACKS_OFF || colorPacks != null
 
     /** 꺼 둔 색 사전 읽기 — 이름으로(같은 이름은 한 번). */
     private fun readColorPacksOff(packs: com.novelcharacter.app.data.repository.ColorPackRepository?): String? {

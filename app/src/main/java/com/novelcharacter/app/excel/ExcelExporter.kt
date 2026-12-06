@@ -126,6 +126,20 @@ class ExcelExporter(
     private var truncatedCellCount = 0
 
     /**
+     * 백업에 넣지 못한 색 사전 — 내보내기 1회 단위. 0 = 없음, 양수 = 파일이 깨진 사전 수, -1 = 사전 목록부터 못 읽음.
+     * 수동 내보내기는 토스트·이력으로, 자동 백업은 백업 상태·이력으로 알린다([colorPackNotice]).
+     */
+    var unreadableColorPacks = 0
+        private set
+
+    /** [unreadableColorPacks]의 알림 문구 — 없으면 null. */
+    fun colorPackNotice(): String? = when {
+        unreadableColorPacks > 0 -> appContext.getString(R.string.export_color_packs_unreadable, unreadableColorPacks)
+        unreadableColorPacks < 0 -> appContext.getString(R.string.export_color_packs_unreadable_all)
+        else -> null
+    }
+
+    /**
      * 주인의 색 짝 — (대상 종류, 주인 id, 필드 id)로 묶는다. 필드값 셀의 색칠이 주인의 색을 먼저 본다(설계 7장 '셀 색칠').
      * 내보내기 첫머리에 한 번 읽는다(셀마다 묻지 않는다).
      */
@@ -218,6 +232,7 @@ class ExcelExporter(
         progress: ExportProgressSink? = null
     ): Int = db.withTransaction {
         truncatedCellCount = 0
+        unreadableColorPacks = 0
         styles = ExcelStyles(workbook)
         ownerColorRows = loadOwnerColorRows()
         val usedSheetNames = mutableSetOf<String>()
@@ -422,6 +437,7 @@ class ExcelExporter(
                             Toast.LENGTH_LONG
                         ).show()
                     }
+                    colorPackNotice()?.let { Toast.makeText(appContext, it, Toast.LENGTH_LONG).show() }
                     if (styles.skippedColorCells > 0) {
                         Toast.makeText(
                             appContext,
@@ -449,6 +465,7 @@ class ExcelExporter(
                     listOfNotNull(
                         if (truncatedCellCount > 0) appContext.getString(R.string.export_cells_truncated, truncatedCellCount) else null,
                         if (styles.skippedColorCells > 0) appContext.getString(R.string.export_color_fill_skipped, styles.skippedColorCells) else null,
+                        colorPackNotice(),
                         imageDetail
                     ).joinToString("\n").ifBlank { null }))
             } catch (e: ExportCancelledException) {
@@ -1880,13 +1897,17 @@ class ExcelExporter(
      */
     private fun exportColorPacks(workbook: Workbook, usedSheetNames: MutableSet<String>) {
         // **사전을 못 읽어도 백업 전체를 잃지 않는다**(앱 설정 읽기와 같은 규칙) — 깨진 사전 파일 하나가 내보내기를
-        // 통째로 죽이면 사용자는 데이터를 백업할 길이 없다. 시트를 빼면 가져오기는 사전을 건드리지 않으므로 안전하다.
-        val packs = try {
-            colorPackStore()?.importedPacks().orEmpty()
+        // 통째로 죽이면 사용자는 데이터를 백업할 길이 없다. 파일은 하나씩 읽어 깨진 것만 빼고, 뺀 것은 알린다
+        // ([unreadableColorPacks]). 목록부터 못 읽으면 시트를 빼는데, 시트가 없으면 가져오기는 사전을 건드리지 않는다.
+        val read = try {
+            colorPackStore()?.readImportedPacks() ?: return
         } catch (e: Exception) {
             Log.w("ExcelExporter", "색 사전을 읽지 못해 '색 사전' 시트를 건너뜁니다", e)
+            unreadableColorPacks = -1
             return
         }
+        unreadableColorPacks = read.unreadableIds.size
+        val packs = read.packs
         if (packs.isEmpty()) return
         val spec = ColorPackSheet.spec()
         val sheetName = assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName)

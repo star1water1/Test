@@ -152,19 +152,42 @@ class ColorPackRepository(
         return ImportSummary(source.packs.size, mergePacks(source.packs), source.invalidRows)
     }
 
-    /** 들인 사전들 — 들인 차례대로(엑셀 '색 사전' 시트가 싣는 것, 설계 color_pack_backup 2장). */
+    /** 들인 사전들 — 들인 차례대로(엑셀 '색 사전' 시트가 싣는 것, 설계 color_pack_backup 2장). 깨진 파일은 뺀다. */
+    fun importedPacks(): List<ColorPack> = readImportedPacks().packs
+
+    /** 들인 사전 읽기의 결과 — 읽은 사전과, 파일이 깨져 읽지 못한 사전의 식별자. */
+    data class ImportedRead(val packs: List<ColorPack>, val unreadableIds: List<String>)
+
+    /**
+     * 들인 사전을 **파일 하나씩** 읽는다 — 깨진 파일 하나가 나머지까지 막지 않게(엑셀 백업·복원이 쓴다).
+     * 읽지 못한 사전은 [ImportedRead.unreadableIds]로 돌려줘, 부르는 쪽이 사용자에게 알린다.
+     */
     @Synchronized
-    fun importedPacks(): List<ColorPack> {
-        val imported = readIndex().imported
-        val byId = dictionary.packs.associateBy { it.id }
-        return imported.mapNotNull { byId[it] }
+    fun readImportedPacks(): ImportedRead {
+        val ids = readIndex().imported
+        val packs = ArrayList<ColorPack>()
+        val unreadable = ArrayList<String>()
+        for (id in ids) {
+            val pack = readImportedOrNull(id)
+            if (pack != null) packs.add(pack) else unreadable.add(id)
+        }
+        return ImportedRead(packs, unreadable)
     }
+
+    /** 들인 사전 파일 하나 — 읽지 못하면(깨진 파일) null. */
+    private fun readImportedOrNull(id: String): ColorPack? =
+        runCatching { importedFile(id).openRead().use(ColorPackFile::read).single() }
+            .onFailure { android.util.Log.w("ColorPackRepository", "Could not read imported color pack $id", it) }
+            .getOrNull()
 
     /**
      * 사전들을 **합친다** — 같은 사전이 있으면 색을 더하고(겹치는 색은 하나로), 없으면 새로 들인다.
      * '사전 가져오기'와 엑셀 가져오기(병합)가 같이 쓴다. 더한 색의 수를 돌려준다.
+     *
+     * 같은 사전의 파일이 깨져 읽히지 않으면 — [skipUnreadable]이 거짓이면 던지고(종전과 같다), 참이면 그 사전은
+     * 건드리지 않고 넘긴다(못 읽은 색을 병합이 덮어 잃지 않게). 엑셀 가져오기는 넘기고 따로 알린다.
      */
-    fun mergePacks(packs: List<ColorPack>): Int = synchronized(this) {
+    fun mergePacks(packs: List<ColorPack>, skipUnreadable: Boolean = false): Int = synchronized(this) {
         val current = readIndex()
         val ids = current.imported.toMutableList()
         var rows = 0
@@ -172,7 +195,9 @@ class ColorPackRepository(
         cachedDictionary = null
         for (entry in packs) {
             val target = importedFile(entry.id)
-            val existing = if (entry.id in ids) target.openRead().use(ColorPackFile::read).single() else null
+            val existing = if (entry.id !in ids) null
+                else if (skipUnreadable) readImportedOrNull(entry.id) ?: continue
+                else target.openRead().use(ColorPackFile::read).single()
             val merged = if (existing == null) entry else combine(existing, entry)
             if (merged != existing) atomicWrite(target) { ColorPackFile.write(it, listOf(merged)) }
             rows += merged.entries.size - (existing?.entries?.size ?: 0)
@@ -199,7 +224,9 @@ class ColorPackRepository(
         cachedDictionary = null
         for (pack in packs) {
             val target = importedFile(pack.id)
-            val existing = if (pack.id in current.imported) target.openRead().use(ColorPackFile::read).single() else null
+            val existing = if (pack.id in current.imported) readImportedOrNull(pack.id) else null
+            // 깨진 파일 — 바꿀 사전이면 파일의 것으로 되살리고, 더하기만 할 사전이면 건드리지 않는다(못 읽은 색을 잃지 않게).
+            if (existing == null && pack.id in current.imported && pack.id in mergeIds) continue
             val next = if (existing != null && pack.id in mergeIds) combine(existing, pack) else pack
             if (existing != next) atomicWrite(target) { ColorPackFile.write(it, listOf(next)) }
         }
