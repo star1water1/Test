@@ -8,7 +8,21 @@ import org.junit.Test
 /** '자동 색' 시트 판정 — 미리보기와 가져오기가 함께 읽는 규칙(설계 docs/color_name_memory_design_2026-12.md 5장). */
 class ColorMemorySheetTest {
     private val headers = listOf("말", "색", "출처", "기억일")
-    private fun cells(row: Int, word: String, color: String, source: String = "") = ColorMemorySheet.Cells(row, word, color, source)
+    private fun cells(row: Int, word: String, color: String, source: String = "", exported: String? = null) =
+        ColorMemorySheet.Cells(row, word, color, source, exported)
+
+    /** '색'이 '내보낸 색'과 다르면(고쳤거나 새로 적은 행) 출처가 '직접 정함'이 된다. 열이 없으면 판단하지 않는다. */
+    @Test
+    fun aRowEditedInExcelBecomesUserSet() {
+        val user = com.novelcharacter.app.util.color.ColorNameMemoryBook.USER_SOURCE
+        val verdict = ColorMemorySheet.verdict(headers + "내보낸 색", sequenceOf(
+            cells(1, "하늘색", "#87CEEB", "Bundled", exported = "#87ceeb"),
+            cells(2, "물빛", "#123456", "Bundled", exported = "#654321"),
+            cells(3, "노을", "#FF7F50", "", exported = ""),
+            cells(4, "금빛", "#FFD700", "Bundled", exported = null)
+        ))
+        assertEquals(listOf("Bundled", user, user, "Bundled"), verdict.entries.map { it.source })
+    }
 
     @Test
     fun aMissingSheetIsNotRead() {

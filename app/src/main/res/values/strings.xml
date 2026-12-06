@@ -1738,7 +1738,7 @@
     <string name="color_pack_delete_as_is">그대로 지우기</string>
     <string name="color_pack_delete_kept">이 사전으로 색을 정한 말은 그때 본 색을 기억하고 있어, 사전을 지워도 색이 그대로 남습니다. 앞으로 새로 적는 말만 이 사전을 찾지 못합니다.</string>
     <string name="color_memory_rematch">자동 색 다시 맞추기</string>
-    <string name="color_memory_rematch_help">글자로 적은 색은 처음 본 색을 기억해 사전이 바뀌어도 그대로 보입니다. 지금 사전의 색으로 바꾸려면 다시 맞추세요.</string>
+    <string name="color_memory_rematch_help">글자로 적은 색은 처음 본 색을 기억해 사전이 바뀌어도 그대로 보입니다. 지금 사전의 색으로 바꾸려면 다시 맞추세요. 엑셀에서 직접 정한 색은 그대로 둡니다.</string>
     <string name="color_memory_rematch_none">지금 사전과 다른 기억한 색이 없습니다.</string>
     <string name="color_memory_rematch_title">자동 색 %1$d개를 지금 사전의 색으로 바꾸시겠습니까?</string>
     <string name="color_memory_rematch_line">%1$s: %2$s → %3$s</string>

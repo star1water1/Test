@@ -8884,10 +8884,14 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         val wordCol = cols[ColorMemorySheet.COL_WORD] ?: -1
         val colorCol = cols[ColorMemorySheet.COL_COLOR] ?: -1
         val sourceCol = cols[ColorMemorySheet.COL_SOURCE] ?: -1
+        val exportedCol = cols[ColorMemorySheet.COL_EXPORTED] ?: -1
         fun text(row: Row, col: Int) = if (col >= 0) getCellString(row, col) else ""
         val cells = dataRows(sheet, headerRow).mapNotNull { i ->
             val row = sheet.getRow(i) ?: return@mapNotNull null
-            ColorMemorySheet.Cells(i, text(row, wordCol), text(row, colorCol), text(row, sourceCol))
+            ColorMemorySheet.Cells(
+                i, text(row, wordCol), text(row, colorCol), text(row, sourceCol),
+                exported = if (exportedCol >= 0) text(row, exportedCol) else null
+            )
         }
         return ColorMemorySheet.verdict(cols.keys, cells.asSequence())
     }
@@ -8960,7 +8964,18 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             com.novelcharacter.app.util.SqlInChunks.each(gone) { dao.deleteKeys(it) }
             removed = gone.size
         }
-        if (writes.isNotEmpty()) result.warnings.add("자동 색 ${writes.size}개를 넣거나 바꿨습니다")
+        // 이미 있던 말의 색이 바뀐 것은 말마다 알린다 — '한번 본 색'이 파일 때문에 바뀐 것을 사용자가 알아야 한다.
+        val changed = writes.filter { it.wordKey in existing }
+        val added = writes.size - changed.size
+        if (added > 0) result.warnings.add("자동 색 ${added}개를 새로 넣었습니다")
+        if (changed.isNotEmpty()) {
+            result.warnings.add("파일의 색으로 바뀐 자동 색 ${changed.size}개:")
+            val shownChanges = changed.take(20).map { row ->
+                "  ${row.word}: ${existing.getValue(row.wordKey).colorCode} → ${row.colorCode}"
+            }
+            result.warnings.addAll(shownChanges)
+            if (changed.size > shownChanges.size) result.warnings.add("  …그 밖에 ${changed.size - shownChanges.size}개")
+        }
         if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 자동 색 ${removed}개를 지웠습니다")
         if (verdict.blocked.isNotEmpty()) {
             result.skippedRows += verdict.blocked.size
@@ -14389,7 +14404,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 .also { colorNamesForWarning[field.id] = it }
         } else emptyMap()
         val reason = FieldValueTypeWarning.messageOf(field, value) { label ->
-            names[com.novelcharacter.app.util.color.ColorNames.key(label)] ?: colorDictionaryForWarning?.named(label)?.entry?.rgb
+            names[com.novelcharacter.app.util.color.ColorNames.key(label)] ?: colorDictionaryForWarning?.peekNamed(label)?.entry?.rgb
         } ?: return
         val n = (typeMismatchCounts[sheetLabel] ?: 0) + 1
         typeMismatchCounts[sheetLabel] = n

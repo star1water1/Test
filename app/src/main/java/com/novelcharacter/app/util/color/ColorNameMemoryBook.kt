@@ -55,6 +55,12 @@ class ColorNameMemoryBook(
     val size: Int get() = map.size
 
     companion object {
+        /**
+         * 사용자가 엑셀 '자동 색' 시트에서 고치거나 새로 적은 색의 출처 — 사전이 붙인 색이 아니라는 표시다.
+         * 다시 맞추기는 이 말을 건드리지 않는다(사용자가 정한 색을 사전 색으로 되돌리지 않게).
+         */
+        const val USER_SOURCE = "직접 정함"
+
         /** 말 키 — [ColorDictionary]의 이름 키와 같은 규칙이어야 한다(앞뒤 공백 제거 + 소문자). */
         fun key(name: String): String = name.trim().lowercase(Locale.ROOT)
     }
