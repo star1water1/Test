@@ -13,6 +13,8 @@ import com.novelcharacter.app.util.color.ColorPackImporter
  * - 행의 해석은 '사전 가져오기'와 같은 [ColorPackImporter.Table]이 한다(규칙이 두 벌이 되지 않게).
  * - 분류가 비었거나 HEX를 읽을 수 없거나 이름이 둘 다 빈 행 = 건너뛰는 행(고지).
  * - 필수 열(분류·한국어 이름·HEX)이 하나라도 없으면 시트를 읽지 않는다 — 사전을 건드리지 않는다.
+ * - 필수 열이 둘 이상 적혀 있어도 읽지 않는다(어느 칸인지 모른다).
+ * - 덮어쓰기: 행 일부를 읽지 못한 사전은 색을 더하기만 하고, 지우기는 [Verdict.mayDelete]일 때만 한다.
  */
 object ColorPackSheet {
     const val SHEET_NAME = "색 사전"
@@ -44,10 +46,23 @@ object ColorPackSheet {
         val missingColumns: List<String>,
         val packs: List<ColorPack>,
         /** 건너뛴 행 번호(0부터). */
-        val skippedRows: List<Int>
+        val skippedRows: List<Int>,
+        /** 둘 이상 적힌 필수 열 — 어느 칸을 읽을지 몰라 시트를 읽지 않는다. */
+        val duplicateColumns: List<String> = emptyList(),
+        /** 행 일부를 읽지 못한 사전 — 덮어쓰기도 이 사전은 바꾸지 않고 색을 더하기만 한다(못 읽은 색을 잃지 않게). */
+        val unsureIds: Set<String> = emptySet(),
+        /** 분류(사전 이름)까지 읽지 못한 행이 있는가 — 어느 사전의 행인지 모르므로 덮어쓰기가 사전을 지우지 않는다. */
+        val unsureAll: Boolean = false
     ) {
-        /** 시트를 읽는가 — 필수 열이 다 있을 때만. */
-        val readable: Boolean get() = source != RestoreSource.MISSING && missingColumns.isEmpty()
+        /** 시트를 읽는가 — 필수 열이 하나씩 다 있을 때만. */
+        val readable: Boolean get() = source != RestoreSource.MISSING && missingColumns.isEmpty() && duplicateColumns.isEmpty()
+
+        /**
+         * 덮어쓰기가 시트에 없는 들인 사전을 **지워도 되는가** — 읽을 수 있는 행이 하나라도 있고, 분류를 모르는
+         * 건너뛴 행이 없을 때만. 이 저장소의 덮어쓰기 규칙과 같다: 행을 다 지운(또는 다 못 읽은) 시트가 그 종류를
+         * 통째로 없애지 않는다(`canRestore` = HAS_ROWS). 사전은 앱이 다시 지을 수 없는 사용자 파일이다.
+         */
+        val mayDelete: Boolean get() = readable && source == RestoreSource.HAS_ROWS && packs.isNotEmpty() && !unsureAll
 
         companion object {
             val MISSING = Verdict(RestoreSource.MISSING, emptyList(), emptyList(), emptyList())
@@ -65,17 +80,25 @@ object ColorPackSheet {
         val source = if (written.isEmpty()) RestoreSource.EMPTY else RestoreSource.HAS_ROWS
         val missing = REQUIRED_COLUMNS.filter { it !in present }
         // 같은 이름의 열이 둘이어도 읽을 수 없다(어느 칸인지 모른다) — '사전 가져오기'와 같은 규칙.
-        val table = (if (missing.isEmpty()) ColorPackImporter.Table.fromHeader(header) else null)
-            ?: return Verdict(source, missing.ifEmpty { REQUIRED_COLUMNS.filter { name -> header.values.count { it.trim() == name } != 1 } },
-                emptyList(), emptyList())
+        // [header]는 머리글 칸의 **원문**이어야 한다(이름→열 표로 접으면 겹친 열이 하나로 사라진다).
+        val duplicated = REQUIRED_COLUMNS.filter { name -> header.values.count { it.trim() == name } > 1 }
+        val table = (if (missing.isEmpty() && duplicated.isEmpty()) ColorPackImporter.Table.fromHeader(header) else null)
+            ?: return Verdict(source, missing, emptyList(), emptyList(), duplicateColumns = duplicated)
+        val categoryCol = header.entries.first { it.value.trim() == ColorPackImporter.CATEGORY }.key
         val skipped = ArrayList<Int>()
+        val unsureIds = LinkedHashSet<String>()
+        var unsureAll = false
         for (row in written) {
             val before = table.invalidRows
             table.add(row.cells)
-            if (table.invalidRows > before) skipped += row.row
+            if (table.invalidRows > before) {
+                skipped += row.row
+                val category = row.cells[categoryCol].orEmpty().trim()
+                if (category.isEmpty()) unsureAll = true else unsureIds += ColorPackImporter.importedId(category)
+            }
         }
         // 같은 색이 두 번 적혀도 하나로 — 병합('사전 가져오기')이 하는 것과 같다.
         val packs = table.packs().map { it.copy(entries = it.entries.distinct()) }
-        return Verdict(source, emptyList(), packs, skipped)
+        return Verdict(source, emptyList(), packs, skipped, unsureIds = unsureIds, unsureAll = unsureAll)
     }
 }

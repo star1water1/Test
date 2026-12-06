@@ -105,8 +105,74 @@ class ColorPackExcelTest {
         val b = device().apply { mergePacks(listOf(pack("내 사전", "금빛" to "#FFD700"))) }
         import(b, exported(a))
         assertEquals(listOf("금빛", "물빛", "노을"), b.importedPacks().single().entries.map { it.name })
+        // 두 번째: 파일의 색이 이미 다 있다 — 바뀐 것으로 알리지 않고, 미리보기가 '갱신'으로 센 까닭을 밝힌다.
         val again = import(b, exported(a))
-        assertEquals(0, again.warnings.count { it.contains("색 사전") })
+        assertEquals(0, again.warnings.count { it.contains("더했습니다") || it.contains("새로 들였습니다") })
+        assertEquals(1, again.warnings.count { it.contains("그대로 두었습니다") })
+    }
+
+    /** 덮어쓰기 — 머리글만 남은 시트는 사전을 지우지 않는다(행을 다 지운 파일이 그 종류를 없애지 않는다). */
+    @Test fun overwriteWithAnEmptySheetKeepsThePacks() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("옛 사전", "잿빛" to "#808080"))) }
+        val wb = exported(a) { book ->
+            val sheet = book.getSheet(ColorPackSheet.SHEET_NAME)
+            for (i in sheet.lastRowNum downTo 1) sheet.getRow(i)?.let(sheet::removeRow)
+        }
+        assertEquals(false, preview(b, wb)!!.deletedByOverwrite)
+        import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("옛 사전"), b.importedPacks().map { it.name })
+    }
+
+    /** 덮어쓰기 — 행 일부를 못 읽은 사전은 그 색을 잃지 않는다(색을 더하기만). 다 읽은 사전은 그대로 바뀐다. */
+    @Test fun overwriteKeepsColorsOfAPackWithAnUnreadableRow() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("내 사전", "금빛" to "#FFD700"), pack("옛 사전", "잿빛" to "#808080"))) }
+        val wb = exported(a) { book ->
+            val sheet = book.getSheet(ColorPackSheet.SHEET_NAME)
+            val hex = sheet.getRow(0).first { it.stringCellValue == ColorPackImporter.HEX }.columnIndex
+            sheet.getRow(2).getCell(hex).setCellValue("파랑")
+        }
+        val analysis = preview(b, wb)!!
+        val result = import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("금빛", "물빛"), b.importedPacks().first { it.name == "내 사전" }.entries.map { it.name })
+        // 다른 사전은 덮어쓰기대로 지운다 — 미리보기가 같은 수를 예고한다.
+        assertEquals(listOf("내 사전"), b.importedPacks().map { it.name })
+        assertEquals(1, analysis.existingTotal - (analysis.updateCount + analysis.unchangedCount))
+        assertEquals(1, result.warnings.count { it.contains("건너뛰었습니다") && it.contains(ColorPackSheet.SHEET_NAME) })
+    }
+
+    /** 같은 필수 열이 둘이면 어느 칸인지 몰라 읽지 않는다 — 사전은 그대로다. */
+    @Test fun aDuplicatedColumnStopsTheSheet() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)) }
+        val b = device().apply { mergePacks(listOf(pack("옛 사전", "잿빛" to "#808080"))) }
+        val wb = exported(a) { book ->
+            val header = book.getSheet(ColorPackSheet.SHEET_NAME).getRow(0)
+            header.createCell(header.lastCellNum.toInt()).setCellValue(ColorPackImporter.HEX)
+        }
+        val result = import(b, wb, ImportStrategy.OVERWRITE)
+        assertEquals(listOf("옛 사전"), b.importedPacks().map { it.name })
+        assertEquals(1, result.warnings.count { it.contains("둘 이상") && it.contains(ColorPackSheet.SHEET_NAME) })
+    }
+
+    /** 사전 파일 하나가 깨져도 백업은 만들어진다 — '색 사전' 시트만 빠진다. */
+    @Test fun aBrokenPackFileDoesNotStopTheExport() = runBlocking {
+        device().mergePacks(listOf(mine))
+        File(folders.last(), mine.id + ".tsv.gz").writeBytes(byteArrayOf(1, 2, 3))
+        val wb = ColorPackRepository(context, null, folders.last()).let { fresh -> exported(fresh) }
+        wb.use {
+            assertNull(it.getSheet(ColorPackSheet.SHEET_NAME))
+            assertTrue(it.numberOfSheets > 1)
+        }
+        Unit
+    }
+
+    /** 꺼 둔 사전은 '앱 설정' 행으로 옮겨지고, 넣어 준 사전 자리에 쓴다(앱의 사전이 아니라). */
+    @Test fun disabledPacksTravelToTheGivenStore() = runBlocking {
+        val a = device().apply { mergePacks(listOf(mine)); setDisabled(setOf(mine.id)) }
+        val b = device()
+        import(b, exported(a))
+        assertEquals(setOf(mine.id), b.disabledIds())
     }
 
     /** 덮어쓰기 — 들인 사전 전부가 파일의 것으로 바뀌고, 파일에 없는 사전과 그 켜고 끔은 지운다. 미리보기가 같은 수를 예고한다. */

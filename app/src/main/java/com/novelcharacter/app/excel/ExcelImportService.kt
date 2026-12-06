@@ -8922,7 +8922,11 @@ class ExcelImportService(
         val sheet = (if (forAnalysis) sheetForAnalysis(workbook, spec) else resolveSpecSheet(workbook, spec))
             ?: return ColorPackSheet.Verdict.MISSING
         val headerRow = locateHeaderRow(sheet, spec.firstColumnHeader) ?: return ColorPackSheet.Verdict.MISSING
-        val header = resolveHeaderColumns(headerRow).entries.associate { (name, col) -> col to name }
+        // 머리글 칸의 **원문**을 넘긴다 — [resolveHeaderColumns](이름→열)로 접으면 같은 이름의 열이 하나로 사라져
+        // 판정이 겹친 열을 볼 수 없다('사전 가져오기'는 겹친 필수 열을 읽지 않는다).
+        val header = (0 until headerRow.lastCellNum.toInt().coerceAtLeast(0))
+            .associateWith { col -> getCellString(headerRow, col).trim() }
+            .filterValues { it.isNotEmpty() }
         val rows = dataRows(sheet, headerRow).mapNotNull { i ->
             val row = sheet.getRow(i) ?: return@mapNotNull null
             ColorPackSheet.Row(i, header.keys.associateWith { col -> getCellString(row, col) })
@@ -8945,11 +8949,15 @@ class ExcelImportService(
             val before = existing[pack.id]
             when {
                 before == null -> new++
-                // 색의 집합으로 견준다(차례는 뜻이 없다). 병합은 더하기만 하므로 '갱신'이어도 덮어쓰기보다 적게 바뀐다.
+                // 색의 집합으로 견준다(차례는 뜻이 없다). 미리보기는 전략을 모르므로 덮어쓰기 쪽으로 센다 — 병합에서는
+                // 파일의 색이 이미 다 있으면 바뀌지 않는데, 그때는 가져오기가 그렇다고 알린다([applyColorPacks]).
                 before.entries.toSet() == pack.entries.toSet() -> unchanged++
                 else -> update++
             }
         }
+        // 덮어쓰기가 지우지 않을 들인 사전(행 일부를 못 읽은 사전)은 '그대로'로 센다 — 그래야 onlyInDb가 실제로 지울 수다.
+        val inFile = verdict.packs.mapTo(HashSet()) { it.id }
+        unchanged += existing.keys.count { it !in inFile && it in verdict.unsureIds }
         return CategoryAnalysis(
             key = "colorPacks",
             label = ColorPackSheet.SHEET_NAME,
@@ -8959,7 +8967,7 @@ class ExcelImportService(
             unchangedCount = unchanged,
             existingTotal = existing.size,
             skippedCount = verdict.skippedRows.size,
-            deletedByOverwrite = verdict.readable,
+            deletedByOverwrite = verdict.mayDelete,
             sheetUnreadable = !verdict.readable
         )
     }
@@ -8976,21 +8984,39 @@ class ExcelImportService(
         val store = colorPackStore() ?: return
         val label = ColorPackSheet.SHEET_NAME
         if (!verdict.readable) {
-            result.warnings.add("'$label' 시트에 필수 열(${verdict.missingColumns.joinToString(", ")})이 없어 읽지 않았습니다 — 색 사전은 그대로 둡니다")
+            if (verdict.missingColumns.isNotEmpty()) {
+                result.warnings.add("'$label' 시트에 필수 열(${verdict.missingColumns.joinToString(", ")})이 없어 읽지 않았습니다 — 색 사전은 그대로 둡니다")
+            }
+            if (verdict.duplicateColumns.isNotEmpty()) {
+                result.warnings.add("'$label' 시트에 필수 열(${verdict.duplicateColumns.joinToString(", ")})이 둘 이상 있어 어느 칸인지 몰라 읽지 않았습니다 — 색 사전은 그대로 둡니다")
+            }
             return
         }
         val before = store.importedPacks().associateBy { it.id }
-        if (overwrite) store.replacePacks(verdict.packs) else store.mergePacks(verdict.packs)
+        if (overwrite) store.replacePacks(verdict.packs, verdict.unsureIds, deleteMissing = verdict.mayDelete)
+        else store.mergePacks(verdict.packs)
         // 알림은 실제로 바뀐 것을 센다 — 병합에서 파일의 색이 이미 다 있으면 바뀐 것이 없다.
         val after = store.importedPacks().associateBy { it.id }
         val added = after.keys.count { it !in before }
         val changed = after.count { (id, pack) -> before[id]?.let { it.entries.toSet() != pack.entries.toSet() } == true }
         val removed = before.keys.count { it !in after }
+        // 미리보기가 '갱신'으로 센 사전(파일과 색이 다름) 중 실제로는 그대로인 것 — 미리보기와 결과가 어긋나 보이지 않게 까닭을 밝힌다.
+        val kept = verdict.packs.count { pack ->
+            val was = before[pack.id] ?: return@count false
+            was.entries.toSet() != pack.entries.toSet() && after[pack.id]?.entries?.toSet() == was.entries.toSet()
+        }
         if (added > 0) result.warnings.add("색 사전 ${added}개를 새로 들였습니다")
         if (changed > 0) result.warnings.add(
             if (overwrite) "색 사전 ${changed}개를 파일의 것으로 바꿨습니다" else "색 사전 ${changed}개에 파일의 색을 더했습니다"
         )
+        if (kept > 0) result.warnings.add("색 사전 ${kept}개는 파일의 색이 이미 다 있어 그대로 두었습니다 — 병합(또는 일부 행을 못 읽은 사전)은 색을 더하기만 합니다")
         if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 색 사전 ${removed}개를 지웠습니다")
+        if (overwrite && !verdict.mayDelete) {
+            val spared = before.keys.count { id -> id in after && verdict.packs.none { it.id == id } }
+            if (spared > 0) result.warnings.add(
+                "'$label' 시트에 읽을 수 있는 행이 없거나 어느 사전의 행인지 모를 행이 있어, 파일에 없는 색 사전 ${spared}개를 지우지 않고 두었습니다"
+            )
+        }
         if (verdict.skippedRows.isNotEmpty()) {
             result.skippedRows += verdict.skippedRows.size
             val shown = verdict.skippedRows.take(20).map { "$label 행 ${excelRow(it)}: 분류·HEX·이름을 읽을 수 없어 건너뛰었습니다" }
@@ -11110,7 +11136,7 @@ class ExcelImportService(
             // 읽기가 터진 것도 `null`로 접는다 — *값이 없다*와 *못 읽었다*는 다르지만
             // **처분은 같다**(둘 다 견줄 근거가 없으니 파일 값이 들어간다고 봐야 한다).
             // 반대로 접으면 바뀔 설정을 '동일'이라 예고하게 되고, 그것이 유실 쪽 거짓이다.
-            val current = if (binding == null) null else runCatching { binding.read(ctx) }.getOrNull()
+            val current = if (binding == null) null else runCatching { AppSettingsBindings.readWith(binding, ctx, colorPackStore()) }.getOrNull()
             when (AppSettingsDiff.effectOf(binding?.spec, getCellString(row, valueColIndex), current)) {
                 AppSettingsDiff.Effect.UPDATE -> updateCount++
                 AppSettingsDiff.Effect.UNCHANGED -> unchangedCount++
@@ -11164,7 +11190,7 @@ class ExcelImportService(
                     unknownSettingKeys.add(key.trim())
                     continue
                 }
-                when (val applied = binding.write(ctx, value)) {
+                when (val applied = AppSettingsBindings.writeWith(binding, ctx, value, colorPackStore())) {
                     is AppSettingsBindings.Applied.Yes -> result.restoredSettings++
                     is AppSettingsBindings.Applied.Adjusted -> {
                         // 값이 들어가긴 했으므로 복원으로 세되, **적힌 그대로가 아니라는 사실을

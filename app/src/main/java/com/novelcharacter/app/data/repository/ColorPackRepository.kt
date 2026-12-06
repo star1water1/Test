@@ -173,11 +173,7 @@ class ColorPackRepository(
         for (entry in packs) {
             val target = importedFile(entry.id)
             val existing = if (entry.id in ids) target.openRead().use(ColorPackFile::read).single() else null
-            val merged = if (existing == null) entry else existing.copy(
-                attribution = (existing.attribution.lines() + entry.attribution.lines())
-                    .filter(String::isNotBlank).distinct().joinToString("\n"),
-                entries = (existing.entries + entry.entries).distinct()
-            )
+            val merged = if (existing == null) entry else combine(existing, entry)
             if (merged != existing) atomicWrite(target) { ColorPackFile.write(it, listOf(merged)) }
             rows += merged.entries.size - (existing?.entries?.size ?: 0)
             if (entry.id !in ids) ids.add(entry.id)
@@ -189,24 +185,43 @@ class ColorPackRepository(
     /**
      * 들인 사전을 [packs]로 **바꾼다**(엑셀 가져오기의 덮어쓰기) — 같은 사전은 파일의 색 그대로, 파일에 없는
      * 들인 사전은 지운다. 기본 사전은 건드리지 않는다. 지운 사전의 켜고 끔도 지운다([deleteImported]와 같다).
+     *
+     * @param mergeIds 파일에서 행 일부를 읽지 못한 사전 — 바꾸지 않고 색을 더하기만 하며, 파일에 없어도 지우지 않는다.
+     * @param deleteMissing 거짓이면 파일에 없는 사전을 지우지 않는다(시트가 비었거나 어느 사전인지 모를 행이 있을 때).
+     * @return 지운 사전의 수.
      */
-    fun replacePacks(packs: List<ColorPack>): Unit = synchronized(this) {
+    fun replacePacks(
+        packs: List<ColorPack>,
+        mergeIds: Set<String> = emptySet(),
+        deleteMissing: Boolean = true
+    ): Int = synchronized(this) {
         val current = readIndex()
         cachedDictionary = null
         for (pack in packs) {
             val target = importedFile(pack.id)
             val existing = if (pack.id in current.imported) target.openRead().use(ColorPackFile::read).single() else null
-            if (existing != pack) atomicWrite(target) { ColorPackFile.write(it, listOf(pack)) }
+            val next = if (existing != null && pack.id in mergeIds) combine(existing, pack) else pack
+            if (existing != next) atomicWrite(target) { ColorPackFile.write(it, listOf(next)) }
         }
         val keep = packs.map { it.id }
-        val gone = current.imported.filter { it !in keep }
+        val gone = if (!deleteMissing) emptyList() else current.imported.filter { it !in keep && it !in mergeIds }
         // 새 목록을 먼저 쓴다 — 파일을 먼저 지우면 목록 쓰기가 실패했을 때 없는 파일을 가리킨다.
+        // 남는 것 = 지우지 않는 옛 사전(제 차례 그대로) + 새로 든 사전.
+        val goneSet = gone.toSet()
         writeIndex(current.copy(
-            imported = (current.imported.filter { it in keep } + keep).distinct(),
-            disabled = current.disabled - gone.toSet()
+            imported = (current.imported.filter { it !in goneSet } + keep).distinct(),
+            disabled = current.disabled - goneSet
         ))
         for (id in gone) importedFile(id).delete()
+        gone.size
     }
+
+    /** 같은 사전 둘을 합친다 — 색을 더하고(겹치는 색은 하나로) 출처 줄도 합친다. */
+    private fun combine(existing: ColorPack, incoming: ColorPack): ColorPack = existing.copy(
+        attribution = (existing.attribution.lines() + incoming.attribution.lines())
+            .filter(String::isNotBlank).distinct().joinToString("\n"),
+        entries = (existing.entries + incoming.entries).distinct()
+    )
 
     /** 꺼 둔 사전(지금 있는 것만) — '앱 설정' 시트가 싣는다. */
     @Synchronized
