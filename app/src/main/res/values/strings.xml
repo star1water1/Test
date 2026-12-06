@@ -1736,6 +1736,15 @@
     <string name="color_pack_delete_impact">이 사전의 이름으로 적은 값이 %1$d개 있습니다(캐릭터 %2$d명). 글자를 그대로 두면 색으로 읽히지 않거나 다른 사전의 색으로 바뀔 수 있습니다.</string>
     <string name="color_pack_freeze_and_delete">색 코드로 바꾸고 지우기</string>
     <string name="color_pack_delete_as_is">그대로 지우기</string>
+    <string name="color_pack_delete_kept">이 사전으로 색을 정한 말은 그때 본 색을 기억하고 있어, 사전을 지워도 색이 그대로 남습니다. 앞으로 새로 적는 말만 이 사전을 찾지 못합니다.</string>
+    <string name="color_memory_rematch">자동 색 다시 맞추기</string>
+    <string name="color_memory_rematch_help">글자로 적은 색은 처음 본 색을 기억해 사전이 바뀌어도 그대로 보입니다. 지금 사전의 색으로 바꾸려면 다시 맞추세요.</string>
+    <string name="color_memory_rematch_none">지금 사전과 다른 기억한 색이 없습니다.</string>
+    <string name="color_memory_rematch_title">자동 색 %1$d개를 지금 사전의 색으로 바꿀까요?</string>
+    <string name="color_memory_rematch_line">%1$s: %2$s → %3$s</string>
+    <string name="color_memory_rematch_more">… 외 %1$d개</string>
+    <string name="color_memory_rematch_apply">바꾸기</string>
+    <string name="color_memory_rematch_done">자동 색 %1$d개를 바꿨습니다.</string>
     <string name="color_pack_changed">확인 후 값이 바뀌었습니다. 삭제할 묶음을 다시 열어 주세요.</string>
     <string name="color_family_restriction">%1$s 계열</string>
     <string name="color_filter_near">이 색과 비슷한</string>

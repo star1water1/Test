@@ -146,6 +146,7 @@ def main():
         "search_presets": "searchPresetDao",
         "recent_activities": "recentActivityDao",
         "default_field_templates": "defaultFieldTemplateDao",
+        "color_name_memory": "colorNameMemoryDao",
     }
     for t, (how, _) in sorted(plan.items()):
         if how != "EXPLICIT":

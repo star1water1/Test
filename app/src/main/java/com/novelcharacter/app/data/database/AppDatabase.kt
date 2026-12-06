@@ -72,6 +72,8 @@ import com.novelcharacter.app.data.dao.NaturalBatchJournalDao
 import com.novelcharacter.app.data.dao.CharacterColorOverrideDao
 import com.novelcharacter.app.data.dao.NovelColorOverrideDao
 import com.novelcharacter.app.data.dao.EventColorOverrideDao
+import com.novelcharacter.app.data.dao.ColorNameMemoryDao
+import com.novelcharacter.app.data.model.ColorNameMemory
 import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.NovelColorOverride
 import com.novelcharacter.app.data.model.EventColorOverride
@@ -127,9 +129,10 @@ import com.novelcharacter.app.util.stringOr
         NaturalBatchRowChange::class,
         CharacterColorOverride::class,
         NovelColorOverride::class,
-        EventColorOverride::class
+        EventColorOverride::class,
+        ColorNameMemory::class
     ],
-    version = 63,
+    version = 64,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -168,6 +171,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun characterColorOverrideDao(): CharacterColorOverrideDao
     abstract fun novelColorOverrideDao(): NovelColorOverrideDao
     abstract fun eventColorOverrideDao(): EventColorOverrideDao
+    abstract fun colorNameMemoryDao(): ColorNameMemoryDao
 
     companion object {
         private const val TAG = "AppDatabase"
@@ -2444,6 +2448,19 @@ abstract class AppDatabase : RoomDatabase() {
          * SQL은 Room이 내보낸 `schemas/.../63.json`의 `createSql`과 글자까지 같아야 한다 —
          * 다르면 열 때 스키마 검증이 실패한다.
          */
+        /**
+         * 자동 색 기억(설계 docs/color_name_memory_design_2026-12.md 2장) — 색 사전이 말에 처음 답한 색.
+         * 새 표 하나뿐이다. 채우기는 앱이 켜질 때 저장된 색상 값을 훑어 한다(3장) — SQL로는 사전을 읽을 수 없다.
+         */
+        private val MIGRATION_63_64 = object : Migration(63, 64) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `color_name_memory` (`wordKey` TEXT NOT NULL, `word` TEXT NOT NULL, " +
+                        "`colorCode` TEXT NOT NULL, `source` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`wordKey`))"
+                )
+            }
+        }
+
         private val MIGRATION_62_63 = object : Migration(62, 63) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 for ((table, owner, parent) in listOf(
@@ -2531,7 +2548,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_59_60,
             MIGRATION_60_61,
             MIGRATION_61_62,
-            MIGRATION_62_63
+            MIGRATION_62_63,
+            MIGRATION_63_64
         )
 
         fun getDatabase(context: Context): AppDatabase {

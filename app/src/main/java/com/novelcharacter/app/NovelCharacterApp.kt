@@ -72,7 +72,7 @@ class NovelCharacterApp : Application() {
     val trashRepository by lazy { TrashRepository(database) }
     val operationLogRepository by lazy { OperationLogRepository(database) }
     val fieldValueLibraryRepository by lazy { FieldValueLibraryRepository(database) }
-    val colorPackRepository by lazy { com.novelcharacter.app.data.repository.ColorPackRepository(this) }
+    val colorPackRepository by lazy { com.novelcharacter.app.data.repository.ColorPackRepository(this, database.colorNameMemoryDao()) }
     val duelRepository by lazy { DuelRepository(database) }
     val defaultFieldTemplateRepository by lazy { DefaultFieldTemplateRepository(database) }
     val recentActivityDao by lazy { database.recentActivityDao() }
@@ -149,6 +149,16 @@ class NovelCharacterApp : Application() {
         // **산출은 `Log.w` 한 줄뿐**이라, 그 대가를 첫 프레임 앞에 둘 이유가 없다.
         // 바로 위 `TrashSettingsStore.primeQuietly()`가 이미 같은 판단으로 이 스코프에 있다.
         appScope.launch(Dispatchers.IO) { checkBackupKeyAvailability() }
+        // 자동 색 기억 채우기(설계 docs/color_name_memory_design_2026-12.md 3장) — 저장된 색상 값의 말을 사전이
+        // 바뀌기 전에 기억해 둔다. 쓰는 것은 처음 본 말뿐(INSERT OR IGNORE)이라 되풀이해도 결과가 같다.
+        // 실패해도 앱을 죽이지 않는다 — 화면이 그 말을 그릴 때 다시 기억하고, 다음 실행이 다시 훑는다.
+        appScope.launch(Dispatchers.IO) {
+            try {
+                fieldValueLibraryRepository.rememberColorNames(colorPackRepository.dictionary)
+            } catch (e: Exception) {
+                android.util.Log.e("NovelCharacterApp", "Color name memory sweep failed", e)
+            }
+        }
         try {
             scheduleBirthdayCheck()
             scheduleAutoBackup()

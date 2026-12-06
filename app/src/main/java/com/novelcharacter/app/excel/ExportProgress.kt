@@ -43,6 +43,8 @@ enum class ExportSheetStep {
     DEFAULT_FIELDS,
     FIELD_DEFINITIONS,
     FIELD_VALUE_LIBRARY,
+    // 자동 색 기억(설계 color_name_memory 5장) — 값 목록의 '색'(직접 정한 색) 옆에 둔다: 둘을 견줘 보기 쉽게.
+    COLOR_MEMORY,
     // 이미지 시트는 반드시 캐릭터 시트보다 먼저 — 세계관 이름이 "이미지"여도 예약 시트가
     // 원명을 선점하고 캐릭터 시트는 sanitize("(2)")되어 가져오기에서 충돌하지 않는다.
     IMAGE_META,
@@ -86,6 +88,7 @@ enum class ExportSheetStep {
                 add(DEFAULT_FIELDS)
                 add(FIELD_DEFINITIONS)
                 add(FIELD_VALUE_LIBRARY)
+                add(COLOR_MEMORY)
             }
             if (options.imageMeta) add(IMAGE_META)
             if (options.characters) add(CHARACTERS)

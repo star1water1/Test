@@ -32,6 +32,7 @@ class ColorPackManageFragment : Fragment() {
     private val app get() = requireActivity().application as NovelCharacterApp
     private var packList: LinearLayout? = null
     private var importButton: MaterialButton? = null
+    private var rematchButton: MaterialButton? = null
     private var busy = false
     private val chooseWorkbook = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importWorkbook(uri)
@@ -56,6 +57,13 @@ class ColorPackManageFragment : Fragment() {
                 setText(R.string.color_import_pack)
                 setOnClickListener { openImport() }
             }.also(content::addView)
+            // 자동 색 기억(설계 docs/color_name_memory_design_2026-12.md 4장) — 사전이 바뀌어도 이미 본 말의 색은
+            // 그대로다. 지금 사전을 따르게 하는 길은 사용자가 고르는 이것 하나다.
+            content.addView(TextView(context).apply { setText(R.string.color_memory_rematch_help) })
+            rematchButton = MaterialButton(context).apply {
+                setText(R.string.color_memory_rematch)
+                setOnClickListener { previewRematch() }
+            }.also(content::addView)
             packList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(content::addView)
             // scroll-cap-exempt: 전체 화면에서 툴바 아래에 남은 높이를 받는다.
             addView(ScrollView(context).apply { addView(content) })
@@ -72,6 +80,7 @@ class ColorPackManageFragment : Fragment() {
         super.onDestroyView()
         packList = null
         importButton = null
+        rematchButton = null
         busy = false
     }
 
@@ -148,10 +157,57 @@ class ColorPackManageFragment : Fragment() {
         toast(getString(R.string.color_import_result, result.packs, result.rows, result.ignored))
     }
 
+    private fun previewRematch() = runWork {
+        val application = app
+        val changes = withContext(Dispatchers.IO) { application.colorPackRepository.rematchCandidates() }
+        if (changes.isEmpty()) {
+            toast(getString(R.string.color_memory_rematch_none))
+            return@runWork
+        }
+        val shown = 30
+        val lines = changes.take(shown).map {
+            getString(R.string.color_memory_rematch_line, it.word,
+                com.novelcharacter.app.util.color.ColorValue.format(it.before),
+                com.novelcharacter.app.util.color.ColorValue.format(it.after))
+        } + if (changes.size > shown) listOf(getString(R.string.color_memory_rematch_more, changes.size - shown)) else emptyList()
+        val context = requireContext()
+        val body = TextView(context).apply {
+            text = lines.joinToString("\n")
+            setTextIsSelectable(true)
+            val pad = (context.resources.displayMetrics.density * 16).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        MaterialAlertDialogBuilder(context)
+            .setTitle(getString(R.string.color_memory_rematch_title, changes.size))
+            .setView(cappedScrollView(context).apply { addView(body) })
+            .setPositiveButton(R.string.color_memory_rematch_apply) { _, _ ->
+                runWork {
+                    val applied = withContext(Dispatchers.IO) { application.colorPackRepository.applyRematch(changes) }
+                    toast(if (applied) getString(R.string.color_memory_rematch_done, changes.size) else getString(R.string.color_pack_changed))
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun previewRemoval(id: String, name: String) = runWork {
         val application = app
         val dictionary = withContext(Dispatchers.IO) { application.colorPackRepository.dictionary }
         val impact = application.fieldValueLibraryRepository.colorPackImpact(dictionary, id)
+        if (impact.tokenCount == 0) {
+            // 기억한 말은 사전을 지워도 색이 남는다 — 바꿀 값이 없으면 '색 코드로 바꾸기'를 묻지 않는다.
+            MaterialAlertDialogBuilder(requireContext()).setTitle(name)
+                .setMessage(R.string.color_pack_delete_kept)
+                .setPositiveButton(R.string.delete) { _, _ ->
+                    runWork {
+                        withContext(Dispatchers.IO) { application.colorPackRepository.deleteImported(id) }
+                        refresh()
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return@runWork
+        }
         MaterialAlertDialogBuilder(requireContext()).setTitle(name)
             .setMessage(getString(R.string.color_pack_delete_impact, impact.tokenCount, impact.characterCount))
             .setPositiveButton(R.string.color_pack_freeze_and_delete) { _, _ ->
@@ -180,6 +236,7 @@ class ColorPackManageFragment : Fragment() {
         if (busy || view == null) return
         busy = true
         importButton?.isEnabled = false
+        rematchButton?.isEnabled = false
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 task()
@@ -191,6 +248,7 @@ class ColorPackManageFragment : Fragment() {
             } finally {
                 busy = false
                 importButton?.isEnabled = true
+                rematchButton?.isEnabled = true
             }
         }
     }

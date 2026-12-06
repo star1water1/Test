@@ -1649,6 +1649,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             // '색 짝'은 주인 셋(작품·캐릭터·사건)과 필드값 시트 **뒤에** — 같은 파일에서 새로 만든 주인의 코드를
             // 찾아야 한다(설계 color_owner_override 7장 '가져오기 순서').
             importColorOverrides(workbook, result, onProgress, colorKindsOf(effectiveOptions), strategy == ImportStrategy.OVERWRITE)
+            // '자동 색'(설계 color_name_memory 5장) — 전역 표라 다른 시트에 기대지 않는다. 값 목록과 같은 갈래(필드 정의)를 따른다.
+            if (effectiveOptions.fieldDefinitions) importColorMemory(workbook, result, strategy == ImportStrategy.OVERWRITE)
             if (effectiveOptions.stateChanges) importStateChanges(workbook, result, onProgress, totalRows)
             // 명대사도 캐릭터 뒤다 — 임자가 심겨 있어야 코드·이름으로 찾을 수 있다.
             if (effectiveOptions.quotes) importQuotes(workbook, result, onProgress, totalRows)
@@ -1763,6 +1765,19 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
                 com.novelcharacter.app.util.CharacterImageAutoLinker.resyncIfEnabled(appContext, db)
             }
         }
+
+        // 자동 색 기억(설계 color_name_memory 3·5장) — 표를 직접 바꿨으니 사전이 든 사본을 다시 맞추고,
+        // 새로 들어온 값의 말을 이 기기의 사전으로 기억한다(파일이 실어 온 말은 이미 기억에 있어 건드리지 않는다).
+        // 커밋 이후 부가 단계라 실패해도 가져오기를 되돌리지 않는다 — 다음 실행의 훑기가 같은 일을 한다.
+        runCatching {
+            val app = appContext?.applicationContext as? com.novelcharacter.app.NovelCharacterApp
+            // 사전의 기억은 앱의 DB에 매여 있다 — 다른 DB로 가져왔으면(시험) 그 기억과 무관하다.
+            if (app != null && app.database === db) {
+                app.colorPackRepository.reloadMemory()
+                com.novelcharacter.app.data.repository.FieldValueLibraryRepository(db)
+                    .rememberColorNames(app.colorPackRepository.dictionary)
+            }
+        }.onFailure { android.util.Log.e("ExcelImportService", "Color name memory refresh failed", it) }
 
         // 인식되지 않은 시트 경고 — 개명된 캐릭터 시트 등이 무통보로 무시되지 않도록 한다
         val recognizedSheets = mutableSetOf(GUIDE_SHEET_NAME, UNCLASSIFIED_SHEET_NAME)
@@ -3842,6 +3857,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         }
         // '색 짝' — 가져오기와 같은 자리(주인 셋 뒤)·같은 판정이다(7-4).
         analyzeColorOverrides(workbook, colorKindsOf(options))?.let { categories.add(it) }
+        // '자동 색' — 가져오기와 같은 갈래·같은 판정이다.
+        if (options.fieldDefinitions) analyzeColorMemory(workbook)?.let { categories.add(it) }
         if (options.stateChanges) categories.add(analyzeStateChanges(workbook, options, onProgress, totalRows))
         if (options.quotes) categories.add(analyzeQuotes(workbook, options, onProgress, totalRows))
         if (options.relationships) categories.add(analyzeRelationships(workbook, options, onProgress, totalRows))
@@ -8859,6 +8876,101 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
 
     /** '색 짝' 미리보기 — [importColorOverrides]와 같은 판정(7-4). 시트가 없으면 범주를 세우지 않는다. */
     // 세는 자리 없음(행마다 세지 않고 [ColorOverrideSheet.verdict]가 낸 막음 행 전부를 inBackup·skippedCount에 싣는다 — 가져오기도 같은 목록으로 건너뛴다)
+    /** '자동 색' 시트의 판정 — 미리보기([analyzeColorMemory])와 가져오기([importColorMemory])가 이것 하나를 읽는다. */
+    private suspend fun colorMemoryVerdict(workbook: Workbook, forAnalysis: Boolean): ColorMemorySheet.Verdict {
+        val spec = ColorMemorySheet.spec()
+        val sheet = (if (forAnalysis) sheetForAnalysis(workbook, spec) else resolveSpecSheet(workbook, spec))
+            ?: return ColorMemorySheet.Verdict.MISSING
+        val headerRow = locateHeaderRow(sheet, spec.firstColumnHeader) ?: return ColorMemorySheet.Verdict.MISSING
+        val cols = resolveHeaderColumns(headerRow)
+        val wordCol = cols[ColorMemorySheet.COL_WORD] ?: -1
+        val colorCol = cols[ColorMemorySheet.COL_COLOR] ?: -1
+        val sourceCol = cols[ColorMemorySheet.COL_SOURCE] ?: -1
+        fun text(row: Row, col: Int) = if (col >= 0) getCellString(row, col) else ""
+        val cells = dataRows(sheet, headerRow).mapNotNull { i ->
+            val row = sheet.getRow(i) ?: return@mapNotNull null
+            ColorMemorySheet.Cells(i, text(row, wordCol), text(row, colorCol), text(row, sourceCol))
+        }
+        return ColorMemorySheet.verdict(cols.keys, cells.asSequence())
+    }
+
+    /**
+     * '자동 색' 미리보기. 덮어쓰기는 시트를 읽을 수 있으면 파일에 없는 말을 지운다 — 막음 행이 가리키는 말은 남기므로
+     * 그 말은 '지울 수'에서 뺀다(`onlyInDb = existingTotal - (update + unchanged)`가 실제 삭제 수가 되게).
+     */
+    private suspend fun analyzeColorMemory(workbook: Workbook): CategoryAnalysis? {
+        val verdict = colorMemoryVerdict(workbook, forAnalysis = true)
+        if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return null
+        val existing = db.colorNameMemoryDao().getAll().associate { it.wordKey to it.colorCode }
+        var new = 0; var update = 0; var unchanged = 0
+        for (e in verdict.entries) {
+            val before = existing[e.key]
+            when {
+                before == null -> new++
+                com.novelcharacter.app.util.color.ColorValue.exactRgb(before) == e.rgb -> unchanged++
+                else -> update++
+            }
+        }
+        val kept = verdict.keptKeys
+        return CategoryAnalysis(
+            key = "colorMemory",
+            label = ColorMemorySheet.SHEET_NAME,
+            inBackup = verdict.entries.size + verdict.blocked.size,
+            newCount = new,
+            updateCount = update,
+            unchangedCount = unchanged,
+            existingTotal = existing.keys.count { it !in kept },
+            skippedCount = verdict.blocked.size,
+            deletedByOverwrite = verdict.readable,
+            sheetUnreadable = !verdict.readable
+        )
+    }
+
+    /**
+     * '자동 색' 가져오기(설계 color_name_memory 5장).
+     *
+     * - 병합: 파일의 행이 이긴다 — 같은 말이면 파일의 색으로 바꾼다. 파일에 없는 말은 그대로 둔다.
+     * - 덮어쓰기: 시트를 읽을 수 있으면 파일에 없는 말의 기억을 지운다. 막음 행이 가리키는 말은 남긴다.
+     * - 시트가 없으면 아무것도 하지 않는다. 필수 열이 없으면 읽지 않고 알린다(기억은 그대로).
+     * 색이 같은 말은 쓰지 않는다 — 기억한 때를 보존한다.
+     */
+    private suspend fun importColorMemory(workbook: Workbook, result: ImportResult, overwrite: Boolean) {
+        val verdict = colorMemoryVerdict(workbook, forAnalysis = false)
+        if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return
+        val label = ColorMemorySheet.SHEET_NAME
+        if (!verdict.readable) {
+            result.warnings.add(
+                "'$label' 시트에 필수 열(${verdict.missingColumns.joinToString(", ")})이 없어 읽지 않았습니다 — 기억한 색은 그대로 둡니다"
+            )
+            return
+        }
+        val dao = db.colorNameMemoryDao()
+        val existing = dao.getAll().associateBy { it.wordKey }
+        val now = System.currentTimeMillis()
+        val writes = verdict.entries.mapNotNull { e ->
+            val code = com.novelcharacter.app.util.color.ColorValue.format(e.rgb)
+            val before = existing[e.key]
+            if (before != null && com.novelcharacter.app.util.color.ColorValue.exactRgb(before.colorCode) == e.rgb) null
+            else com.novelcharacter.app.data.model.ColorNameMemory(e.key, e.word, code, e.source, now)
+        }
+        if (writes.isNotEmpty()) dao.upsertAll(writes)
+        var removed = 0
+        if (overwrite) {
+            val keep = verdict.entries.mapTo(HashSet()) { it.key } + verdict.keptKeys
+            val gone = existing.keys.filter { it !in keep }
+            com.novelcharacter.app.util.SqlInChunks.each(gone) { dao.deleteKeys(it) }
+            removed = gone.size
+        }
+        if (writes.isNotEmpty()) result.warnings.add("자동 색 ${writes.size}개를 넣거나 바꿨습니다")
+        if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 자동 색 ${removed}개를 지웠습니다")
+        if (verdict.blocked.isNotEmpty()) {
+            result.skippedRows += verdict.blocked.size
+            val shown = verdict.blocked.take(20).map { "$label 행 ${excelRow(it.row)}: ${it.reason.message} (${it.detail}) — 기존 색을 유지했습니다" }
+            result.warnings.addAll(shown)
+            if (verdict.blocked.size > shown.size) result.warnings.add("$label 시트의 건너뛴 행 ${verdict.blocked.size - shown.size}개를 더 줄였습니다")
+        }
+    }
+
     private suspend fun analyzeColorOverrides(workbook: Workbook, selected: Set<ColorOverrideSheet.Kind>): CategoryAnalysis? {
         if (selected.isEmpty()) return null
         val verdict = colorOverrideVerdict(workbook, colorOverrideLookup(forAnalysis = true), selected, forAnalysis = true)

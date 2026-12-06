@@ -1,6 +1,5 @@
 package com.novelcharacter.app.util.color
 
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -24,7 +23,14 @@ data class ColorPack(
     val entries: List<ColorEntry>
 )
 
-class ColorDictionary(val packs: List<ColorPack>) {
+/**
+ * 색 사전 — 묶음들의 이름·색 색인.
+ *
+ * [memory]가 있으면 [named]는 **한번 답한 말에 늘 같은 색으로 답한다**(설계 `docs/color_name_memory_design_2026-12.md`).
+ * 색을 그리는 모든 자리가 이름을 이 한 곳에 묻기 때문에, 묶음이 바뀌어도(업데이트·들이기·지우기) 이미 본 말의
+ * 색은 어느 화면에서나 같이 유지된다. 이름 말고 색으로 찾는 일([nearest]·[search]·[variants] 등)은 기억과 무관하다.
+ */
+class ColorDictionary(val packs: List<ColorPack>, private val memory: ColorNameMemoryBook? = null) {
     data class Match(val pack: ColorPack, val entry: ColorEntry)
 
     private val indexed = packs.flatMap { pack -> pack.entries.map { Match(pack, it) } }
@@ -45,7 +51,26 @@ class ColorDictionary(val packs: List<ColorPack>) {
         }
     }
 
-    fun named(name: String, packs: Set<String>? = null): Match? =
+    /**
+     * 이름의 색 — 기억이 있으면 기억으로, 없으면 사전으로 답하고 그 답을 기억한다.
+     *
+     * [packs]로 좁혀 묻는 것(묶음 지우기의 영향 계산)은 기억을 **읽기만** 한다 — 좁힌 사전의 답은 사용자가 본
+     * 색이 아니므로 기억하지 않는다. 기억한 말은 묶음을 좁혀도 같은 색이다: 그 묶음이 사라져도 색은 남는다.
+     */
+    fun named(name: String, packs: Set<String>? = null): Match? {
+        val remembered = memory?.get(name)
+        val live = liveNamed(name, packs)
+        if (remembered != null) {
+            // 같은 색이면 사전의 항목(묶음·뜻)을 그대로 준다 — 보이는 정보가 줄지 않게.
+            return live?.takeIf { it.entry.rgb == remembered.rgb }
+                ?: Match(REMEMBERED_PACK, ColorEntry(rgb = remembered.rgb, koreanName = remembered.word, source = remembered.source))
+        }
+        if (live != null && packs == null) memory?.remember(name, live.entry.rgb, live.pack.name)
+        return live
+    }
+
+    /** 기억을 거치지 않은 지금 사전의 답 — 다시 맞추기가 기억과 견줄 때 쓴다. */
+    fun liveNamed(name: String, packs: Set<String>? = null): Match? =
         names[nameKey(name)]?.firstOrNull { packs == null || it.pack.id in packs }
 
     fun search(query: String, packs: Set<String>? = null, limit: Int = 60): List<Match> {
@@ -150,9 +175,12 @@ class ColorDictionary(val packs: List<ColorPack>) {
         return if (max - min >= 1.0) min..max else null
     }
 
-    private fun nameKey(value: String): String = value.trim().lowercase(Locale.ROOT)
+    private fun nameKey(value: String): String = ColorNameMemoryBook.key(value)
 
     companion object {
+        /** 기억한 색이 지금 사전에 없을 때 답에 붙는 자리 — 묶음 목록([packs])에는 들지 않는다. */
+        val REMEMBERED_PACK = ColorPack("remembered", "기억한 색", "", emptyList())
+
         fun variantCell(rgb: Int): Int = ColorSpace.toLch(rgb).let { variantCell(it.l, it.c) }
 
         private fun variantCell(lightness: Double, chroma: Double): Int {

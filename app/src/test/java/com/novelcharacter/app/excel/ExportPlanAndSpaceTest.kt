@@ -41,13 +41,14 @@ class ExportPlanAndSpaceTest {
     }
 
     @Test
-    fun `필드 정의를 끄면 등급 체계와 기본 필드와 값 라이브러리까지 함께 빠진다`() {
+    fun `필드 정의를 끄면 등급 체계와 기본 필드와 값 라이브러리와 자동 색까지 함께 빠진다`() {
         val plan = ExportSheetStep.of(ExportOptions(fieldDefinitions = false))
         assertFalse(ExportSheetStep.GRADE_SYSTEMS in plan)
         assertFalse(ExportSheetStep.DEFAULT_FIELDS in plan)
         assertFalse(ExportSheetStep.FIELD_DEFINITIONS in plan)
         assertFalse(ExportSheetStep.FIELD_VALUE_LIBRARY in plan)
-        assertEquals(ExportSheetStep.entries.size - 4, plan.size)
+        assertFalse(ExportSheetStep.COLOR_MEMORY in plan)
+        assertEquals(ExportSheetStep.entries.size - 5, plan.size)
     }
 
     @Test

@@ -7,13 +7,25 @@ import com.novelcharacter.app.util.color.BundledColorPacks
 import com.novelcharacter.app.util.color.ColorDictionary
 import com.novelcharacter.app.util.color.ColorPack
 import com.novelcharacter.app.util.color.ColorPackFile
+import com.novelcharacter.app.data.dao.ColorNameMemoryDao
+import com.novelcharacter.app.data.model.ColorNameMemory
+import com.novelcharacter.app.util.color.ColorNameMemoryBook
+import com.novelcharacter.app.util.color.ColorValue
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.OutputStream
 
-class ColorPackRepository(context: Context) {
+/**
+ * 색 묶음(기본 + 들인 것)과 **자동 색 기억**을 든다.
+ *
+ * [dictionary]는 기억([memoryDao])을 품고 만든다 — 사전이 말에 처음 답한 색을 DB에 남기고, 그 뒤로는 묶음이
+ * 바뀌어도 그 색으로 답한다(설계 `docs/color_name_memory_design_2026-12.md`). [memoryDao]가 없으면(시험)
+ * 기억 없이 지금 사전으로만 답한다.
+ */
+class ColorPackRepository(context: Context, private val memoryDao: ColorNameMemoryDao? = null) {
     private val assets = context.applicationContext.assets
     private val folder = File(context.applicationContext.filesDir, "color_packs")
     private val indexFile = AtomicFile(File(folder, "index.json"))
@@ -29,8 +41,84 @@ class ColorPackRepository(context: Context) {
         @Synchronized get() {
             cachedDictionary?.let { return it }
             val packs = readIndex().imported.map { id -> importedFile(id).openRead().use(ColorPackFile::read).single() }
-            return ColorDictionary(bundled + packs).also { cachedDictionary = it }
+            return ColorDictionary(bundled + packs, memory()).also { cachedDictionary = it }
         }
+
+    // ── 자동 색 기억 ──
+
+    /** 기억 쓰기는 한 줄로 — 처음 본 말이 화면에서 들어와도 그리기를 막지 않고, 쓰는 순서가 섞이지 않는다. */
+    private val memoryWriter by lazy {
+        Executors.newSingleThreadExecutor { Thread(it, "color-name-memory").apply { isDaemon = true } }
+    }
+    @Volatile private var memoryBook: ColorNameMemoryBook? = null
+
+    /** 기억 사본 — 처음 부를 때 DB에서 읽는다(IO 스레드에서 부를 것: [dictionary]와 같다). */
+    private fun memory(): ColorNameMemoryBook? {
+        val dao = memoryDao ?: return null
+        memoryBook?.let { return it }
+        synchronized(this) {
+            memoryBook?.let { return it }
+            val book = ColorNameMemoryBook(loadMemory(dao)) { fresh ->
+                memoryWriter.execute {
+                    runCatching { dao.insertIfAbsentBlocking(listOf(fresh.toRow())) }
+                        .onFailure { android.util.Log.e("ColorPackRepository", "Could not store color memory", it) }
+                }
+            }
+            memoryBook = book
+            return book
+        }
+    }
+
+    /**
+     * 사본을 DB와 다시 맞춘다 — 가져오기·초기화처럼 **표를 직접 바꾼 뒤** 부른다. 아직 사본을 만들지 않았으면
+     * 할 일이 없다(처음 만들 때 DB를 읽는다). 앞서 줄 선 쓰기가 끝난 뒤에 읽어, 방금 기억한 말이 빠지지 않게 한다.
+     */
+    fun reloadMemory() {
+        val dao = memoryDao ?: return
+        val book = memoryBook ?: return
+        runCatching { memoryWriter.submit {}.get() }
+        book.replaceAll(loadMemory(dao))
+    }
+
+    /** 다시 맞추기 후보 — 지금 사전이 기억과 **다르게** 답하는 말. 답하지 못하는 말(묶음을 지운 경우)은 뺀다. */
+    data class Rematch(val word: String, val before: Int, val after: Int, val source: String)
+
+    fun rematchCandidates(): List<Rematch> {
+        val book = memory() ?: return emptyList()
+        val current = dictionary
+        return book.snapshot().mapNotNull { remembered ->
+            val live = current.liveNamed(remembered.word) ?: return@mapNotNull null
+            if (live.entry.rgb == remembered.rgb) null
+            else Rematch(remembered.word, remembered.rgb, live.entry.rgb, live.pack.name)
+        }.sortedBy { ColorNameMemoryBook.key(it.word) }
+    }
+
+    /**
+     * 사용자가 고른 다시 맞추기 — [changes]의 말을 지금 사전의 색으로 기억한다. 화면이 보여 준 목록과 지금 후보가
+     * 다르면(그 사이 묶음이 바뀜) 아무것도 바꾸지 않고 false.
+     */
+    suspend fun applyRematch(changes: List<Rematch>): Boolean {
+        val dao = memoryDao ?: return false
+        val book = memory() ?: return false
+        if (rematchCandidates() != changes) return false
+        val now = System.currentTimeMillis()
+        val rows = changes.map { ColorNameMemoryBook.Remembered(it.word, it.after, it.source, now) }
+        dao.upsertAll(rows.map { it.toRow() })
+        book.override(rows)
+        return true
+    }
+
+    private fun loadMemory(dao: ColorNameMemoryDao): List<ColorNameMemoryBook.Remembered> =
+        runCatching { dao.getAllBlocking() }
+            .onFailure { android.util.Log.e("ColorPackRepository", "Could not read color memory", it) }
+            .getOrDefault(emptyList())
+            .mapNotNull { row ->
+                val rgb = ColorValue.exactRgb(row.colorCode) ?: return@mapNotNull null
+                ColorNameMemoryBook.Remembered(row.word, rgb, row.source, row.createdAt)
+            }
+
+    private fun ColorNameMemoryBook.Remembered.toRow() =
+        ColorNameMemory(key, word, ColorValue.format(rgb), source, createdAt)
 
     @Synchronized
     fun statuses(): List<PackStatus> {

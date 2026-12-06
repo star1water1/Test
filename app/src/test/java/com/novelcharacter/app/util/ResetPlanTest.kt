@@ -39,7 +39,9 @@ class ResetPlanTest {
         // 남으므로 유일하게 직접 삭제로만 비워진다.
         "default_field_templates",
         // 주인의 색 (2026.12.05) — 주인 표 CASCADE.
-        "character_color_overrides", "novel_color_overrides", "event_color_overrides"
+        "character_color_overrides", "novel_color_overrides", "event_color_overrides",
+        // 자동 색 기억 (2026.12.06) — 전역 표라 직접 삭제.
+        "color_name_memory"
     )
 
     @Test fun 모든_엔티티_테이블이_초기화_계획에_있다() {
