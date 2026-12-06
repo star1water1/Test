@@ -104,14 +104,18 @@ class ColorPackManageFragment : Fragment() {
         val context = parent.context
         val area = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         area.addView(TextView(context).apply { setText(R.string.color_pack_unreadable_entry) })
-        area.addView(MaterialButton(context).apply {
+        // 단추 줄은 다른 사전과 같은 꼴로 — 가로 줄에 넣어 폭이 글자에 맞게.
+        val actions = LinearLayout(context)
+        actions.addView(MaterialButton(context).apply {
             setText(R.string.delete)
             setOnClickListener {
                 MaterialAlertDialogBuilder(context).setTitle(R.string.color_pack_unreadable_entry)
                     .setMessage(R.string.color_pack_unreadable_delete)
                     .setPositiveButton(R.string.delete) { _, _ ->
                         runWork {
-                            withContext(Dispatchers.IO) { app.colorPackRepository.deleteImported(id) }
+                            // 지우기 직전에 다시 읽는다 — 그새 읽히면(잠깐의 오류였으면) 지우지 않는다.
+                            val deleted = withContext(Dispatchers.IO) { app.colorPackRepository.deleteUnreadable(id) }
+                            if (!deleted) toast(getString(R.string.color_pack_unreadable_recovered))
                             refresh()
                         }
                     }
@@ -119,6 +123,7 @@ class ColorPackManageFragment : Fragment() {
                     .show()
             }
         })
+        area.addView(actions)
         parent.addView(area)
     }
 
@@ -179,11 +184,19 @@ class ColorPackManageFragment : Fragment() {
         }
         refresh()
         toast(getString(R.string.color_import_result, result.packs, result.rows, result.ignored))
+        if (result.unreadable > 0) toast(getString(R.string.color_import_unreadable_skipped, result.unreadable))
     }
 
     private fun previewRematch() = runWork {
         val application = app
-        val changes = withContext(Dispatchers.IO) { application.colorPackRepository.rematchCandidates() }
+        val (unreadable, changes) = withContext(Dispatchers.IO) {
+            application.colorPackRepository.let { it.hasUnreadable() to it.rematchCandidates() }
+        }
+        // 읽지 못한 사전이 있으면 다시 맞추기를 하지 않는다 — '다른 색이 없다'와 구분해 까닭을 알린다.
+        if (unreadable) {
+            toast(getString(R.string.color_memory_rematch_unreadable))
+            return@runWork
+        }
         if (changes.isEmpty()) {
             toast(getString(R.string.color_memory_rematch_none))
             return@runWork
