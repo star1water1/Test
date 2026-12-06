@@ -516,6 +516,7 @@ $TEST/excel/ExportPlanAndSpaceTest.kt
 $TEST/excel/OverwriteGuardTest.kt
 $TEST/excel/ColorOverrideSheetTest.kt
 $TEST/excel/ColorMemorySheetTest.kt
+$TEST/excel/ColorPackSheetTest.kt
 $TEST/excel/StoredZipEntryTest.kt
 $TEST/excel/ExcelCellValueTest.kt
 $TEST/excel/TransferInterruptionTest.kt

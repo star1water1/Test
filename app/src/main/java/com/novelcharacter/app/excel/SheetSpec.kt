@@ -216,6 +216,7 @@ val RESERVED_SHEET_NAMES = setOf(
     eventFieldValueSpec().sheetName,
     ColorOverrideSheet.SHEET_NAME,
     ColorMemorySheet.SHEET_NAME,
+    ColorPackSheet.SHEET_NAME,
     duelAxisSpec().sheetName,
     duelMatchSpec().sheetName,
     duelVerdictSpec().sheetName,
@@ -773,7 +774,7 @@ object SheetTabColors {
     val STRUCTURE_SHEETS = setOf(
         universeSpec().sheetName, novelSpec(emptyList()).sheetName, gradeSystemSpec().sheetName,
         defaultFieldSpec().sheetName, fieldDefinitionSpec(emptyList()).sheetName,
-        fieldValueLibrarySpec().sheetName, ColorMemorySheet.SHEET_NAME
+        fieldValueLibrarySpec().sheetName, ColorMemorySheet.SHEET_NAME, ColorPackSheet.SHEET_NAME
     )
 
     /** 기록 — 사건·관계·대결처럼 시간·관계를 적는 시트. */

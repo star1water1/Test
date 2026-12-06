@@ -373,7 +373,12 @@ data class DeathWhileAliveRow(
     val pastDeath: Boolean
 )
 
-class ExcelImportService(private val db: AppDatabase, private val appContext: android.content.Context? = null) {
+class ExcelImportService(
+    private val db: AppDatabase,
+    private val appContext: android.content.Context? = null,
+    /** 들인 색 사전의 자리 — 없으면 앱의 것(같은 DB로 가져올 때만). 시험이 넣는다. */
+    private val colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository? = null
+) {
 
     /** 캐릭터 행 임포트 중 별칭 표기 감지용 필드별 해석기 캐시 — 행마다 쿼리하지 않는다 (검토 A7) */
     private val importAliasResolvers = HashMap<Long, com.novelcharacter.app.util.FieldValueResolver>()
@@ -1060,6 +1065,17 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             options
         }
 
+        // '색 사전'(설계 color_pack_backup 4장) — 사전은 DB가 아니라 파일이라 트랜잭션이 되돌리지 못한다.
+        // 그래서 여기서는 읽기만 하고 커밋 뒤에 들인다. 먼저 읽는 이유: 이 파일의 사전에만 있는 색 이름을
+        // 필드값 형식 검사가 '읽을 수 없는 색'으로 잘못 알리지 않게([colorPackWarningDictionary]).
+        pendingColorPacks = if (effectiveOptions.fieldDefinitions && colorPackStore() != null) {
+            runCatching { colorPackVerdict(workbook, forAnalysis = false) }
+                .onFailure { android.util.Log.e("ExcelImportService", "Color pack sheet unreadable", it) }
+                .getOrNull()
+        } else null
+        colorPackWarningDictionary = pendingColorPacks?.packs?.takeIf { it.isNotEmpty() }
+            ?.let { com.novelcharacter.app.util.color.ColorDictionary(it) }
+
         // 전체를 단일 트랜잭션으로 감싸서 부분 커밋 방지
         // Room은 중첩 withTransaction을 savepoint로 처리하므로 phase별 격리 유지
         db.withTransaction {
@@ -1723,6 +1739,17 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         // 지키는 바로 그 경로다). 앞머리의 `reset()`은 그대로 둔다 — 실패·취소로 여기 못 닿은
         // 가져오기가 남긴 찌꺼기를 다음 실행이 보지 않게 하는 것이 그쪽의 몫이다.
         valueLedger.reset()
+
+        // 들인 색 사전 — 커밋이 확정된 뒤에(앱 설정과 같은 이유). **앱 설정보다 먼저다** — 앱 설정의 '꺼 둔 색 사전'이
+        // 이 파일로 들어온 사전의 이름을 찾을 수 있어야 한다.
+        pendingColorPacks?.let { verdict ->
+            pendingColorPacks = null
+            runCatching { applyColorPacks(verdict, result, strategy == ImportStrategy.OVERWRITE) }.onFailure { e ->
+                android.util.Log.e("ExcelImportService", "Color pack restore failed", e)
+                result.warnings.add("색 사전 복원에 실패했습니다 — 데이터 자체는 정상 복원되었습니다. 색 사전 관리 화면을 확인해 주세요 (${e.message})")
+            }
+        }
+        colorPackWarningDictionary = null
 
         // 앱 설정(테마·백업·이미지 압축)은 DB 트랜잭션이 되돌릴 수 없는 저장소(DataStore/SharedPreferences)에
         // 쓴다. 그래서 커밋이 확정된 뒤에만 적용한다 — 가져오기가 실패하거나 취소되면 설정도 손대지 않은
@@ -3859,6 +3886,8 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         analyzeColorOverrides(workbook, colorKindsOf(options))?.let { categories.add(it) }
         // '자동 색' — 가져오기와 같은 갈래·같은 판정이다.
         if (options.fieldDefinitions) analyzeColorMemory(workbook)?.let { categories.add(it) }
+        // '색 사전' — 가져오기와 같은 갈래·같은 판정이다(설계 color_pack_backup 4장).
+        if (options.fieldDefinitions) analyzeColorPacks(workbook)?.let { categories.add(it) }
         if (options.stateChanges) categories.add(analyzeStateChanges(workbook, options, onProgress, totalRows))
         if (options.quotes) categories.add(analyzeQuotes(workbook, options, onProgress, totalRows))
         if (options.relationships) categories.add(analyzeRelationships(workbook, options, onProgress, totalRows))
@@ -8871,6 +8900,102 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
             result.warnings.add(
                 "색 짝 ${lost}개는 붙어 있던 캐릭터·작품·사건이나 필드가 이 파일로 다시 생기지 않아 되살리지 못했습니다"
             )
+        }
+    }
+
+    // ── 색 사전(설계 docs/color_pack_backup_2026-12.md) ──
+
+    /** 커밋 뒤에 들일 '색 사전' 판정 — [importAll]이 트랜잭션 앞에서 읽어 둔다. */
+    private var pendingColorPacks: ColorPackSheet.Verdict? = null
+
+    /** 이 파일의 사전 — 가져오는 동안 필드값 형식 검사가 이 파일에만 있는 색 이름도 읽게. */
+    private var colorPackWarningDictionary: com.novelcharacter.app.util.color.ColorDictionary? = null
+
+    /** 들인 색 사전의 자리 — 넣어 준 것, 없으면 앱의 것(같은 DB일 때만: 시험이 앱의 사전을 바꾸지 않게). */
+    private fun colorPackStore(): com.novelcharacter.app.data.repository.ColorPackRepository? = colorPacks
+        ?: (appContext?.applicationContext as? com.novelcharacter.app.NovelCharacterApp)
+            ?.takeIf { it.database === db }?.colorPackRepository
+
+    /** '색 사전' 시트의 판정 — 미리보기([analyzeColorPacks])와 가져오기([applyColorPacks])가 이것 하나를 읽는다. */
+    private suspend fun colorPackVerdict(workbook: Workbook, forAnalysis: Boolean): ColorPackSheet.Verdict {
+        val spec = ColorPackSheet.spec()
+        val sheet = (if (forAnalysis) sheetForAnalysis(workbook, spec) else resolveSpecSheet(workbook, spec))
+            ?: return ColorPackSheet.Verdict.MISSING
+        val headerRow = locateHeaderRow(sheet, spec.firstColumnHeader) ?: return ColorPackSheet.Verdict.MISSING
+        val header = resolveHeaderColumns(headerRow).entries.associate { (name, col) -> col to name }
+        val rows = dataRows(sheet, headerRow).mapNotNull { i ->
+            val row = sheet.getRow(i) ?: return@mapNotNull null
+            ColorPackSheet.Row(i, header.keys.associateWith { col -> getCellString(row, col) })
+        }
+        return ColorPackSheet.verdict(header, rows.asSequence())
+    }
+
+    /**
+     * '색 사전' 미리보기 — 사전 하나가 한 항목이다. 덮어쓰기는 시트를 읽을 수 있으면 시트에 없는 들인 사전을 지운다
+     * (`onlyInDb = existingTotal - (update + unchanged)`가 실제로 지울 수가 된다).
+     */
+    // 세는 자리 없음(행마다 세지 않고 [ColorPackSheet.verdict]가 낸 사전 목록과 건너뛴 행 전부를 inBackup·skippedCount에 싣는다 — 가져오기도 같은 판정을 들인다)
+    private suspend fun analyzeColorPacks(workbook: Workbook): CategoryAnalysis? {
+        val store = colorPackStore() ?: return null
+        val verdict = colorPackVerdict(workbook, forAnalysis = true)
+        if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return null
+        val existing = store.importedPacks().associateBy { it.id }
+        var new = 0; var update = 0; var unchanged = 0
+        for (pack in verdict.packs) {
+            val before = existing[pack.id]
+            when {
+                before == null -> new++
+                // 색의 집합으로 견준다(차례는 뜻이 없다). 병합은 더하기만 하므로 '갱신'이어도 덮어쓰기보다 적게 바뀐다.
+                before.entries.toSet() == pack.entries.toSet() -> unchanged++
+                else -> update++
+            }
+        }
+        return CategoryAnalysis(
+            key = "colorPacks",
+            label = ColorPackSheet.SHEET_NAME,
+            inBackup = verdict.packs.size,
+            newCount = new,
+            updateCount = update,
+            unchangedCount = unchanged,
+            existingTotal = existing.size,
+            skippedCount = verdict.skippedRows.size,
+            deletedByOverwrite = verdict.readable,
+            sheetUnreadable = !verdict.readable
+        )
+    }
+
+    /**
+     * '색 사전' 들이기(설계 color_pack_backup 4장) — **커밋 뒤에** 부른다.
+     *
+     * - 병합: '사전 가져오기'와 같다 — 같은 사전이면 색을 더하고, 없으면 새로 들인다.
+     * - 덮어쓰기: 들인 사전 전부를 시트의 것으로 바꾼다 — 시트에 없는 들인 사전은 지운다. 기본 사전은 그대로.
+     * - 시트가 없으면 아무것도 하지 않는다. 필수 열이 없으면 읽지 않고 알린다(사전은 그대로).
+     */
+    private fun applyColorPacks(verdict: ColorPackSheet.Verdict, result: ImportResult, overwrite: Boolean) {
+        if (verdict.source == RestoreSource.MISSING && verdict.missingColumns.isEmpty()) return
+        val store = colorPackStore() ?: return
+        val label = ColorPackSheet.SHEET_NAME
+        if (!verdict.readable) {
+            result.warnings.add("'$label' 시트에 필수 열(${verdict.missingColumns.joinToString(", ")})이 없어 읽지 않았습니다 — 색 사전은 그대로 둡니다")
+            return
+        }
+        val before = store.importedPacks().associateBy { it.id }
+        if (overwrite) store.replacePacks(verdict.packs) else store.mergePacks(verdict.packs)
+        // 알림은 실제로 바뀐 것을 센다 — 병합에서 파일의 색이 이미 다 있으면 바뀐 것이 없다.
+        val after = store.importedPacks().associateBy { it.id }
+        val added = after.keys.count { it !in before }
+        val changed = after.count { (id, pack) -> before[id]?.let { it.entries.toSet() != pack.entries.toSet() } == true }
+        val removed = before.keys.count { it !in after }
+        if (added > 0) result.warnings.add("색 사전 ${added}개를 새로 들였습니다")
+        if (changed > 0) result.warnings.add(
+            if (overwrite) "색 사전 ${changed}개를 파일의 것으로 바꿨습니다" else "색 사전 ${changed}개에 파일의 색을 더했습니다"
+        )
+        if (removed > 0) result.warnings.add("덮어쓰기로 파일에 없는 색 사전 ${removed}개를 지웠습니다")
+        if (verdict.skippedRows.isNotEmpty()) {
+            result.skippedRows += verdict.skippedRows.size
+            val shown = verdict.skippedRows.take(20).map { "$label 행 ${excelRow(it)}: 분류·HEX·이름을 읽을 수 없어 건너뛰었습니다" }
+            result.warnings.addAll(shown)
+            if (verdict.skippedRows.size > shown.size) result.warnings.add("$label 시트의 건너뛴 행 ${verdict.skippedRows.size - shown.size}개를 더 줄였습니다")
         }
     }
 
@@ -14405,6 +14530,7 @@ class ExcelImportService(private val db: AppDatabase, private val appContext: an
         } else emptyMap()
         val reason = FieldValueTypeWarning.messageOf(field, value) { label ->
             names[com.novelcharacter.app.util.color.ColorNames.key(label)] ?: colorDictionaryForWarning?.peekNamed(label)?.entry?.rgb
+                ?: colorPackWarningDictionary?.liveNamed(label)?.entry?.rgb
         } ?: return
         val n = (typeMismatchCounts[sheetLabel] ?: 0) + 1
         typeMismatchCounts[sheetLabel] = n

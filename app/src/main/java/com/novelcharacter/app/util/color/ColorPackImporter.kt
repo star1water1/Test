@@ -5,10 +5,15 @@ import java.security.MessageDigest
 
 /** Header/row interpretation is shared by Android imports and bundled-asset generation. */
 object ColorPackImporter {
-    private const val KOREAN = "한국어 이름"
-    private const val ORIGINAL = "원어 이름"
-    private const val HEX = "HEX"
-    private const val CATEGORY = "분류"
+    // 열 이름 — 엑셀 '색 사전' 시트(내보내기)도 이 이름을 그대로 쓴다: 그 시트를 '사전 가져오기'로도 읽을 수 있게.
+    const val KOREAN = "한국어 이름"
+    const val ORIGINAL = "원어 이름"
+    const val HEX = "HEX"
+    const val CATEGORY = "분류"
+    const val MEANING = "명칭의 뜻"
+    const val ASSOCIATION = "창작 연상"
+    const val HEX_BASIS = "HEX 기준"
+    const val SOURCE = "명칭·HEX 참고"
 
     class Table private constructor(private val columns: Map<String, Int>) {
         private val entriesByCategory = LinkedHashMap<String, MutableList<ColorEntry>>()
@@ -27,8 +32,8 @@ object ColorPackImporter {
                 return
             }
             val entry = ColorEntry(
-                rgb, koreanName, originalName, value("명칭의 뜻"), value("창작 연상"),
-                value("HEX 기준"), value("명칭·HEX 참고").ifBlank { value("참고 출처") }
+                rgb, koreanName, originalName, value(MEANING), value(ASSOCIATION),
+                value(HEX_BASIS), value(SOURCE).ifBlank { value("참고 출처") }
             )
             entriesByCategory.getOrPut(category) { ArrayList() }.add(entry)
         }

@@ -55,7 +55,12 @@ import java.util.Date
 import java.util.Locale
 import com.novelcharacter.app.util.stringOr
 
-class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.getDatabase(context.applicationContext)) {
+class ExcelExporter(
+    context: Context,
+    private val db: AppDatabase = AppDatabase.getDatabase(context.applicationContext),
+    /** 들인 색 사전 — 없으면 앱의 것(같은 DB를 내보낼 때만). 시험이 넣는다. */
+    private val colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository? = null
+) {
 
     private val appContext = context.applicationContext
     /**
@@ -253,6 +258,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
                 ExportSheetStep.FIELD_DEFINITIONS -> exportFieldDefinitions(workbook, usedSheetNames)
                 ExportSheetStep.FIELD_VALUE_LIBRARY -> exportFieldValueLibrary(workbook, usedSheetNames)
                 ExportSheetStep.COLOR_MEMORY -> exportColorMemory(workbook, usedSheetNames)
+                ExportSheetStep.COLOR_PACKS -> exportColorPacks(workbook, usedSheetNames)
                 ExportSheetStep.IMAGE_META -> exportImageMeta(workbook, usedSheetNames)
                 ExportSheetStep.CHARACTERS -> exportCharacters(workbook, usedSheetNames)
                 ExportSheetStep.TIMELINE -> exportTimeline(workbook, usedSheetNames)
@@ -1380,6 +1386,13 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "• '색'을 고치거나 새 행을 적으면 출처가 '직접 정함'이 됩니다('내보낸 색'과 달라서 압니다). 직접 정한 색은 '자동 색 다시 맞추기'가 바꾸지 않습니다."),
             GuideLine("", styles.guideBody, "• 덮어쓰기로 가져오면 기억한 색 전부가 이 시트의 것으로 바뀝니다. 시트를 지운 파일은 기억을 건드리지 않습니다."),
             GuideLine("", styles.guideBody, ""),
+            GuideLine("'색 사전' 시트", styles.guideSection, ""),
+            GuideLine("", styles.guideBody, "• '사전 가져오기'로 들인 색 사전입니다. 앱에 들어 있는 기본 사전은 싣지 않으며, 들인 사전이 없으면 이 시트도 없습니다."),
+            GuideLine("", styles.guideBody, "• 한 행이 색 하나이고 '분류'가 사전 이름입니다. '사전 가져오기'와 같은 꼴이라 이 시트만 따로 들여도 됩니다."),
+            GuideLine("", styles.guideBody, "• 병합으로 가져오면 같은 사전에 색을 더합니다. 덮어쓰기로 가져오면 들인 사전 전부가 이 시트의 것으로 바뀌고, 시트에 없는 사전은 지웁니다."),
+            GuideLine("", styles.guideBody, "• 시트를 지운 파일은 사전을 건드리지 않습니다. 분류·HEX를 읽을 수 없는 행은 건너뛰고 알립니다."),
+            GuideLine("", styles.guideBody, "• 사전의 켜고 끔은 '앱 설정' 시트의 color_packs_off 행이 싣습니다."),
+            GuideLine("", styles.guideBody, ""),
             GuideLine("필드 열의 '(쉼표 구분)' 표시", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• 열 머리에 '(쉼표 구분)'이 붙은 칸은 쉼표로 여러 값을 적는 칸입니다(캐릭터·작품·연표 공통)."),
             GuideLine("", styles.guideBody, "• 값 자체에 쉼표를 넣으려면 그 값을 따옴표로 감싸세요: \"홍길동, 어릴 적 이름\", 아무개"),
@@ -1860,6 +1873,41 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
         }
         applySpecFormatting(sheet, spec, rows.size)
     }
+
+    /**
+     * '색 사전' 시트(설계 docs/color_pack_backup_2026-12.md 2장) — 사용자가 들인 색 사전. 기본 사전은 앱에 있어 싣지
+     * 않는다. 들인 사전이 없으면 시트를 만들지 않는다(가져오기는 시트가 없으면 사전을 건드리지 않는다).
+     */
+    private fun exportColorPacks(workbook: Workbook, usedSheetNames: MutableSet<String>) {
+        val packs = colorPackStore()?.importedPacks().orEmpty()
+        if (packs.isEmpty()) return
+        val spec = ColorPackSheet.spec()
+        val sheetName = assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName)
+        val sheet = workbook.createSheet(sheetName)
+        writeHeaderRow(sheet, spec)
+        fun col(header: String) = spec.columns.indexOfFirst { it.header == header }
+        val total = packs.sumOf { it.entries.size }
+        var index = 0
+        for (pack in packs) for (entry in pack.entries) {
+            val row = sheet.createRow(++index)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.CATEGORY)).setTextSafe(pack.name)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.KOREAN)).setTextSafe(entry.koreanName)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.ORIGINAL)).setTextSafe(entry.originalName)
+            val hexCell = row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.HEX))
+            hexCell.setTextSafe(com.novelcharacter.app.util.color.ColorValue.format(entry.rgb))
+            styles.pendingColors[hexCell] = entry.rgb
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.MEANING)).setTextSafe(entry.meaning)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.ASSOCIATION)).setTextSafe(entry.association)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.HEX_BASIS)).setTextSafe(entry.hexBasis)
+            row.createCell(col(com.novelcharacter.app.util.color.ColorPackImporter.SOURCE)).setTextSafe(entry.source)
+            finishDataRow(row, spec, banded = total < BANDING_ROW_LIMIT)
+        }
+        applySpecFormatting(sheet, spec, total)
+    }
+
+    /** 내보낼 색 사전의 자리 — 넣어 준 것, 없으면 앱의 것(같은 DB일 때만: 시험 DB에 앱의 사전을 섞지 않는다). */
+    private fun colorPackStore(): com.novelcharacter.app.data.repository.ColorPackRepository? = colorPacks
+        ?: (appContext as? com.novelcharacter.app.NovelCharacterApp)?.takeIf { it.database === db }?.colorPackRepository
 
     private suspend fun exportFieldValueLibrary(workbook: Workbook, usedSheetNames: MutableSet<String>) {
         val universes = db.universeDao().getAllUniversesList()
