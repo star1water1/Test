@@ -100,8 +100,29 @@ class ColorMemoryExcelTest {
         assertNotNull(analysis)
         assertEquals(1, analysis!!.newCount)
         assertEquals(1, analysis.updateCount)
-        import(wb)
+        val result = import(wb)
         assertEquals(mapOf("Sky" to "#6CA6CD", "Water" to "#123456", "Dusk" to "#FF7F50"), memory())
+        // 엑셀에서 고친 말·새로 적은 말은 '직접 정함'이 된다 — 사전이 붙인 색과 구분된다. 건드리지 않은 말은 그대로다.
+        val sources = db.colorNameMemoryDao().getAll().associate { it.word to it.source }
+        assertEquals(com.novelcharacter.app.util.color.ColorNameMemoryBook.USER_SOURCE, sources["Sky"])
+        assertEquals(com.novelcharacter.app.util.color.ColorNameMemoryBook.USER_SOURCE, sources["Dusk"])
+        assertEquals("Mine", sources["Water"])
+        // 이미 있던 말의 색이 바뀐 것은 말마다 알린다.
+        assertEquals(1, result.warnings.count { it.contains("Sky") && it.contains("#87CEEB") && it.contains("#6CA6CD") })
+        assertEquals(1, result.warnings.count { it.contains("새로 넣었습니다") })
+    }
+
+    /** '내보낸 색' 열이 없는 옛 파일 — 고쳤는지 알 수 없으므로 파일의 출처를 그대로 쓴다. */
+    @Test fun anOldFileWithoutTheExportedColumnKeepsItsSource() = runBlocking {
+        val wb = exported { _, sheet ->
+            sheet.setColor("Water", "#654321")
+            val col = sheet.column(ColorMemorySheet.COL_EXPORTED)
+            for (row in sheet) row.getCell(col)?.let(row::removeCell)
+        }
+        import(wb)
+        val water = db.colorNameMemoryDao().getAll().single { it.word == "Water" }
+        assertEquals("#654321", water.colorCode)
+        assertEquals("Mine", water.source)
     }
 
     /** 덮어쓰기 — 파일에 없는 말을 지운다. 미리보기가 같은 수를 예고한다. */

@@ -1377,6 +1377,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "• 글자로 적은 색('하늘색')에 앱의 색 사전이 처음 붙인 색입니다. 한번 본 색은 사전이 바뀌어도 그대로 유지됩니다."),
             GuideLine("", styles.guideBody, "• 직접 정한 색('필드 데이터'의 '색' 칸, '색 짝' 시트)이 이 시트보다 늘 앞섭니다."),
             GuideLine("", styles.guideBody, "• 같은 말은 한 번만 적습니다. 색은 #RRGGBB로 적고, 읽을 수 없는 행은 기존 색을 유지하고 알립니다."),
+            GuideLine("", styles.guideBody, "• '색'을 고치거나 새 행을 적으면 출처가 '직접 정함'이 됩니다('내보낸 색'과 달라서 압니다). 직접 정한 색은 '자동 색 다시 맞추기'가 바꾸지 않습니다."),
             GuideLine("", styles.guideBody, "• 덮어쓰기로 가져오면 기억한 색 전부가 이 시트의 것으로 바뀝니다. 시트를 지운 파일은 기억을 건드리지 않습니다."),
             GuideLine("", styles.guideBody, ""),
             GuideLine("필드 열의 '(쉼표 구분)' 표시", styles.guideSection, ""),
@@ -1846,12 +1847,15 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
         writeHeaderRow(sheet, spec)
         rows.forEachIndexed { index, memory ->
             val row = sheet.createRow(index + 1)
-            row.createCell(0).setTextSafe(memory.word)
-            val colorCell = row.createCell(1)
+            fun col(header: String) = spec.columns.indexOfFirst { it.header == header }
+            row.createCell(col(ColorMemorySheet.COL_WORD)).setTextSafe(memory.word)
+            val colorCell = row.createCell(col(ColorMemorySheet.COL_COLOR))
             colorCell.setTextSafe(memory.colorCode)
             com.novelcharacter.app.util.color.ColorValue.exactRgb(memory.colorCode)?.let { styles.pendingColors[colorCell] = it }
-            row.createCell(2).setTextSafe(memory.source)
-            row.createCell(3).setCellValue(memory.createdAt.toDouble())
+            // 내보낸 색 — 가져올 때 '색'과 견줘 엑셀에서 고친 행을 안다(고친 행은 출처가 '직접 정함'이 된다).
+            row.createCell(col(ColorMemorySheet.COL_EXPORTED)).setTextSafe(memory.colorCode)
+            row.createCell(col(ColorMemorySheet.COL_SOURCE)).setTextSafe(memory.source)
+            row.createCell(col(ColorMemorySheet.COL_REMEMBERED_AT)).setCellValue(memory.createdAt.toDouble())
             finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
         }
         applySpecFormatting(sheet, spec, rows.size)

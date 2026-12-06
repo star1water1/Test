@@ -24,6 +24,19 @@ class ColorNameMemoryTest {
         assertEquals(1, stored.size)
     }
 
+    /** 보지 않는 자리(가져오기 검사)의 조회 — 기억을 읽되 새로 쓰지 않는다. */
+    @Test
+    fun peekingReadsTheMemoryButNeverWritesIt() {
+        val stored = ArrayList<ColorNameMemoryBook.Remembered>()
+        val book = ColorNameMemoryBook { stored += it }
+        assertEquals(0x87CEEB, ColorDictionary(listOf(oldSky), book).peekNamed("하늘색")?.entry?.rgb)
+        assertEquals(0, stored.size)
+        assertNull(book.get("하늘색"))
+        ColorDictionary(listOf(oldSky), book).named("하늘색")
+        assertEquals(0x87CEEB, ColorDictionary(listOf(newSky), book).peekNamed("하늘색")?.entry?.rgb)
+        assertEquals(1, stored.size)
+    }
+
     @Test
     fun aRememberedWordSurvivesItsPackDisappearing() {
         val book = ColorNameMemoryBook()

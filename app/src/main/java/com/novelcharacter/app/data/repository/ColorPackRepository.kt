@@ -77,16 +77,22 @@ class ColorPackRepository(context: Context, private val memoryDao: ColorNameMemo
         val dao = memoryDao ?: return
         val book = memoryBook ?: return
         runCatching { memoryWriter.submit {}.get() }
-        book.replaceAll(loadMemory(dao))
+        // 읽기에 실패하면 사본을 그대로 둔다 — 빈 목록으로 바꾸면 이번 실행 내내 옛 기억이 사라진 듯 보인다.
+        val rows = readMemory(dao) ?: return
+        book.replaceAll(rows)
     }
 
-    /** 다시 맞추기 후보 — 지금 사전이 기억과 **다르게** 답하는 말. 답하지 못하는 말(묶음을 지운 경우)은 뺀다. */
+    /**
+     * 다시 맞추기 후보 — 지금 사전이 기억과 **다르게** 답하는 말. 답하지 못하는 말(묶음을 지운 경우)과 사용자가
+     * 엑셀에서 정한 말([ColorNameMemoryBook.USER_SOURCE])은 뺀다 — 사용자가 정한 색을 사전 색으로 되돌리지 않는다.
+     */
     data class Rematch(val word: String, val before: Int, val after: Int, val source: String)
 
     fun rematchCandidates(): List<Rematch> {
         val book = memory() ?: return emptyList()
         val current = dictionary
         return book.snapshot().mapNotNull { remembered ->
+            if (remembered.source == ColorNameMemoryBook.USER_SOURCE) return@mapNotNull null
             val live = current.liveNamed(remembered.word) ?: return@mapNotNull null
             if (live.entry.rgb == remembered.rgb) null
             else Rematch(remembered.word, remembered.rgb, live.entry.rgb, live.pack.name)
@@ -108,11 +114,14 @@ class ColorPackRepository(context: Context, private val memoryDao: ColorNameMemo
         return true
     }
 
-    private fun loadMemory(dao: ColorNameMemoryDao): List<ColorNameMemoryBook.Remembered> =
+    private fun loadMemory(dao: ColorNameMemoryDao): List<ColorNameMemoryBook.Remembered> = readMemory(dao).orEmpty()
+
+    /** DB의 기억 — 읽지 못하면 null(빈 표와 구분한다). */
+    private fun readMemory(dao: ColorNameMemoryDao): List<ColorNameMemoryBook.Remembered>? =
         runCatching { dao.getAllBlocking() }
             .onFailure { android.util.Log.e("ColorPackRepository", "Could not read color memory", it) }
-            .getOrDefault(emptyList())
-            .mapNotNull { row ->
+            .getOrNull()
+            ?.mapNotNull { row ->
                 val rgb = ColorValue.exactRgb(row.colorCode) ?: return@mapNotNull null
                 ColorNameMemoryBook.Remembered(row.word, rgb, row.source, row.createdAt)
             }

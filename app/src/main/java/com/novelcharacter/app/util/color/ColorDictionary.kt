@@ -57,7 +57,16 @@ class ColorDictionary(val packs: List<ColorPack>, private val memory: ColorNameM
      * [packs]로 좁혀 묻는 것(묶음 지우기의 영향 계산)은 기억을 **읽기만** 한다 — 좁힌 사전의 답은 사용자가 본
      * 색이 아니므로 기억하지 않는다. 기억한 말은 묶음을 좁혀도 같은 색이다: 그 묶음이 사라져도 색은 남는다.
      */
-    fun named(name: String, packs: Set<String>? = null): Match? {
+    fun named(name: String, packs: Set<String>? = null): Match? = lookup(name, packs, remember = packs == null)
+
+    /**
+     * [named]와 같은 답이되 **기억하지 않는다** — 사용자가 보지 않는 자리(가져오기의 형식 검사)가 묻을 때.
+     * 그 자리에서 기억하면 되돌려진 가져오기의 말까지 남는다. 가져오기가 커밋되면 뒤이은 훑기가 저장된 말만
+     * 기억한다. 편집 화면은 [named]를 쓴다 — 거기서 보인 색은 사용자가 본 색이라 기억하는 것이 원칙에 맞다.
+     */
+    fun peekNamed(name: String): Match? = lookup(name, null, remember = false)
+
+    private fun lookup(name: String, packs: Set<String>?, remember: Boolean): Match? {
         val remembered = memory?.get(name)
         val live = liveNamed(name, packs)
         if (remembered != null) {
@@ -65,7 +74,7 @@ class ColorDictionary(val packs: List<ColorPack>, private val memory: ColorNameM
             return live?.takeIf { it.entry.rgb == remembered.rgb }
                 ?: Match(REMEMBERED_PACK, ColorEntry(rgb = remembered.rgb, koreanName = remembered.word, source = remembered.source))
         }
-        if (live != null && packs == null) memory?.remember(name, live.entry.rgb, live.pack.name)
+        if (live != null && remember) memory?.remember(name, live.entry.rgb, live.pack.name)
         return live
     }
 
