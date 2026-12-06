@@ -252,6 +252,7 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
                 ExportSheetStep.DEFAULT_FIELDS -> exportDefaultFieldTemplates(workbook, usedSheetNames)
                 ExportSheetStep.FIELD_DEFINITIONS -> exportFieldDefinitions(workbook, usedSheetNames)
                 ExportSheetStep.FIELD_VALUE_LIBRARY -> exportFieldValueLibrary(workbook, usedSheetNames)
+                ExportSheetStep.COLOR_MEMORY -> exportColorMemory(workbook, usedSheetNames)
                 ExportSheetStep.IMAGE_META -> exportImageMeta(workbook, usedSheetNames)
                 ExportSheetStep.CHARACTERS -> exportCharacters(workbook, usedSheetNames)
                 ExportSheetStep.TIMELINE -> exportTimeline(workbook, usedSheetNames)
@@ -1372,6 +1373,12 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
             GuideLine("", styles.guideBody, "• '색' 칸을 비우면 그 짝을 지웁니다. 적지 않은 짝은 그대로 둡니다(병합). 색은 #RRGGBB로 적습니다."),
             GuideLine("", styles.guideBody, "• 색을 읽을 수 없는 행은 기존 색을 유지하고 알립니다. 열을 지우면(칸만 비운 것과 달리) 시트 전체를 읽지 않습니다."),
             GuideLine("", styles.guideBody, ""),
+            GuideLine("'자동 색' 시트", styles.guideSection, ""),
+            GuideLine("", styles.guideBody, "• 글자로 적은 색('하늘색')에 앱의 색 사전이 처음 붙인 색입니다. 한번 본 색은 사전이 바뀌어도 그대로 유지됩니다."),
+            GuideLine("", styles.guideBody, "• 직접 정한 색('필드 데이터'의 '색' 칸, '색 짝' 시트)이 이 시트보다 늘 앞섭니다."),
+            GuideLine("", styles.guideBody, "• 같은 말은 한 번만 적습니다. 색은 #RRGGBB로 적고, 읽을 수 없는 행은 기존 색을 유지하고 알립니다."),
+            GuideLine("", styles.guideBody, "• 덮어쓰기로 가져오면 기억한 색 전부가 이 시트의 것으로 바뀝니다. 시트를 지운 파일은 기억을 건드리지 않습니다."),
+            GuideLine("", styles.guideBody, ""),
             GuideLine("필드 열의 '(쉼표 구분)' 표시", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• 열 머리에 '(쉼표 구분)'이 붙은 칸은 쉼표로 여러 값을 적는 칸입니다(캐릭터·작품·연표 공통)."),
             GuideLine("", styles.guideBody, "• 값 자체에 쉼표를 넣으려면 그 값을 따옴표로 감싸세요: \"홍길동, 어릴 적 이름\", 아무개"),
@@ -1826,6 +1833,29 @@ class ExcelExporter(context: Context, private val db: AppDatabase = AppDatabase.
     }
 
     // ── 필드 데이터 라이브러리 (값 카탈로그 — 별칭·라벨·카테고리 왕복) ──
+
+    /**
+     * '자동 색' 시트(설계 docs/color_name_memory_design_2026-12.md 5장) — 색 사전이 말에 처음 답해 기억한 색.
+     * 직접 정한 색('필드 데이터'의 '색'·'색 짝')과 시트가 달라 파일에서 구분된다. 말 키 순으로 고정(무편집 왕복 멱등).
+     */
+    private suspend fun exportColorMemory(workbook: Workbook, usedSheetNames: MutableSet<String>) {
+        val rows = db.colorNameMemoryDao().getAll().sortedBy { it.wordKey }
+        val spec = ColorMemorySheet.spec()
+        val sheetName = assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName)
+        val sheet = workbook.createSheet(sheetName)
+        writeHeaderRow(sheet, spec)
+        rows.forEachIndexed { index, memory ->
+            val row = sheet.createRow(index + 1)
+            row.createCell(0).setTextSafe(memory.word)
+            val colorCell = row.createCell(1)
+            colorCell.setTextSafe(memory.colorCode)
+            com.novelcharacter.app.util.color.ColorValue.exactRgb(memory.colorCode)?.let { styles.pendingColors[colorCell] = it }
+            row.createCell(2).setTextSafe(memory.source)
+            row.createCell(3).setCellValue(memory.createdAt.toDouble())
+            finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
+        }
+        applySpecFormatting(sheet, spec, rows.size)
+    }
 
     private suspend fun exportFieldValueLibrary(workbook: Workbook, usedSheetNames: MutableSet<String>) {
         val universes = db.universeDao().getAllUniversesList()

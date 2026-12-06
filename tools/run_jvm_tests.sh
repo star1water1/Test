@@ -515,6 +515,7 @@ $TEST/excel/ImageBackupIntegrityTest.kt
 $TEST/excel/ExportPlanAndSpaceTest.kt
 $TEST/excel/OverwriteGuardTest.kt
 $TEST/excel/ColorOverrideSheetTest.kt
+$TEST/excel/ColorMemorySheetTest.kt
 $TEST/excel/StoredZipEntryTest.kt
 $TEST/excel/ExcelCellValueTest.kt
 $TEST/excel/TransferInterruptionTest.kt
@@ -680,6 +681,7 @@ $TEST/util/color/OwnerColorEditsTest.kt
 $TEST/util/color/ColorOverrideMovesTest.kt
 $TEST/util/color/ColorModeSuggestionTest.kt
 $TEST/util/color/ColorPackTest.kt
+$TEST/util/color/ColorNameMemoryTest.kt
 $TEST/util/color/ColorRecommendationTest.kt
 $TEST/util/color/ColorPickerStateTest.kt
 $TEST/util/color/ColorAnalyticsTest.kt

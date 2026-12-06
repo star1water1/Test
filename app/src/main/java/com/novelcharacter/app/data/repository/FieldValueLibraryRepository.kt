@@ -782,6 +782,33 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         }
     }
 
+    /**
+     * **자동 색 기억 채우기** — 저장된 색상 값 전부(값 목록·캐릭터·작품·사건·이력)를 훑어, 사전이 답하는 말을
+     * 기억하게 한다(설계 `docs/color_name_memory_design_2026-12.md` 3장). 화면에 한 번도 그리지 않은 말도
+     * 업데이트로 사전이 바뀌기 **전에** 기억해 두기 위함이다. 앱을 켤 때와 가져오기 뒤에 돈다.
+     *
+     * 기억은 [dictionary]의 이름 조회가 한다 — 여기는 그 조회를 값마다 한 번씩 부르기만 한다. 말의 색(값 목록의
+     * '색')이 붙은 말은 사전에 묻지 않으므로 기억하지 않는다(사용자가 정한 색이 이미 저장돼 있다).
+     */
+    suspend fun rememberColorNames(dictionary: com.novelcharacter.app.util.color.ColorDictionary) {
+        for (field in fieldDao.getAllFieldsAllTypes().filter { it.fieldType == com.novelcharacter.app.data.model.FieldType.COLOR }) {
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(field.config).mode
+            val entries = entryDao.getByField(field.id)
+            val ownNames = com.novelcharacter.app.util.color.ColorNames.owned(entries)
+            val seen = HashSet<String>()
+            fun ask(raw: String) {
+                for (token in com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)) {
+                    if (!seen.add(token.raw.trim())) continue
+                    com.novelcharacter.app.util.color.ColorValue.parse(token.raw) { name ->
+                        ownNames[com.novelcharacter.app.util.color.ColorNames.key(name)] ?: dictionary.named(name)?.entry?.rgb
+                    }
+                }
+            }
+            for (entry in entries) ask(entry.value)
+            visitColorValueRows(field) { _, _, value, _ -> ask(value) }
+        }
+    }
+
     data class ColorPackImpact(val tokenCount: Int, val characterCount: Int, private val signature: List<String>)
 
     suspend fun colorPackImpact(

@@ -1598,6 +1598,8 @@ class SettingsFragment : Fragment() {
                     // 전역 기본 필드 템플릿(B-119)은 세계관에 매달리지 않는다 — 위 universes
                     // 삭제로는 사라지지 않으므로 직접 지운다(ResetPlan이 explicit로 든 이유).
                     db.defaultFieldTemplateDao().deleteAll()
+                    // 자동 색 기억(2026.12.06)도 전역 표다 — 직접 지운다.
+                    db.colorNameMemoryDao().deleteAll()
                 }
 
                 // ⚠️ **뒤처리 전부가 한 `NonCancellable` 블록 안에 있어야 한다 — 나누면 샌다.**
@@ -1624,6 +1626,8 @@ class SettingsFragment : Fragment() {
                 // search_filters→search_ui_state, namebank_prefs→namebank_ui_state,
                 // graph_prefs→graph_ui_state, universe_list_state→character_list_ui)
                 withContext(Dispatchers.IO + NonCancellable) {
+                    // 색 사전이 든 기억 사본도 비운 표에 맞춘다 — 남기면 초기화 뒤에도 옛 색으로 답한다.
+                    app.colorPackRepository.reloadMemory()
                     listOf(
                         // **`image_index_prefs`는 이제 쓰는 코드가 없다 (B-106 ⓑ)** — 작품·세계관
                         // 카드도 시드 방식으로 옮겨 가며 저장소가 사라졌다. **그래도 목록에 남긴다:**

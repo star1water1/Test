@@ -76,6 +76,8 @@ object ResetPlan {
         // 남으므로 여기서 직접 지운다. 남겨 두면 초기화 뒤 만든 첫 세계관이 옛 기본 필드를
         // 그대로 물고 태어나, "모든 데이터 삭제"라는 약속과 화면이 어긋난다.
         explicit("default_field_templates"),
+        // 자동 색 기억(2026.12.06) — 전역 표라 부모가 없다. 남기면 초기화 뒤에도 옛 말의 색으로 답한다.
+        explicit("color_name_memory"),
 
         // ── 부모 CASCADE로 사라지는 것 ──
         cascade("character_field_values", via = "characters"),
