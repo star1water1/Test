@@ -1,9 +1,13 @@
 package com.novelcharacter.app.ui.character
 
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -31,6 +35,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -38,6 +44,25 @@ import org.junit.runner.RunWith
 class CharacterTimeViewTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val db = (instrumentation.targetContext.applicationContext as NovelCharacterApp).database
+    private var originalAccessibilityFlags = 0
+
+    @Before fun prepareInteractiveWindows() {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val info = automation.serviceInfo
+        originalAccessibilityFlags = info.flags
+        info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        automation.serviceInfo = info
+    }
+
+    @After fun restoreAccessibilityFlags() {
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        info.flags = originalAccessibilityFlags
+        automation.serviceInfo = info
+    }
 
     @Test
     fun directYearWithoutRecordsSurvivesRecreationAndRefreshesWhenHistoryArrives() = runBlocking {
@@ -134,7 +159,10 @@ class CharacterTimeViewTest {
                     fields.setSelection((0 until fields.count).single { fields.getItemAtPosition(it) == "Change test title" })
                     dialog.findViewById<EditText>(R.id.editYear)!!.setText("1284")
                 }
-                await(scenario) { editor(it)?.findViewById<View>(R.id.layoutNewValue)?.isShown == true }
+                await(scenario) {
+                    editor(it)?.findViewById<View>(R.id.layoutNewValue)
+                        ?.findViewById<View>(com.google.android.material.R.id.text_input_end_icon)?.isShown == true
+                }
                 scenario.onActivity { activity ->
                     val layout = editor(activity)!!.findViewById<View>(R.id.layoutNewValue)!!
                     val icon = layout.findViewById<View>(com.google.android.material.R.id.text_input_end_icon)
@@ -229,9 +257,10 @@ class CharacterTimeViewTest {
     private fun awaitAccessibilityText(text: String): AccessibilityNodeInfo {
         val deadline = SystemClock.elapsedRealtime() + 5_000
         while (SystemClock.elapsedRealtime() < deadline) {
-            instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText(text)
-                ?.firstOrNull { it.text?.toString() == text }
+            instrumentation.uiAutomation.windows.asSequence()
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .flatMap { it.root?.findAccessibilityNodeInfosByText(text).orEmpty().asSequence() }
+                .firstOrNull { it.isVisibleToUser && it.text?.toString() == text }
                 ?.let { return it }
             Thread.sleep(40)
         }

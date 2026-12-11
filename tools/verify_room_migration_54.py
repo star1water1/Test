@@ -36,10 +36,11 @@ Room 마이그레이션 53→54 검증 하네스 (Android 없이 실제 SQLite�
  1. SQL을 복사해 갖지 않는다 → **AppDatabase.kt에서 실제 문장을 추출**해 실행한다.
  2. 마이그레이션 후 칼럼 집합·NOT NULL 여부가 엔티티 선언과 일치하는가.
  3. 색인 둘(universeId · 유니크 3중)이 재건 뒤에도 실재하는가.
- 4. 자식 표 목록을 **손으로 적지 않는다** → `data/model`에서 `entity = FieldDefinition::class`를
-    세어 하네스가 모델링한 집합과 대조한다. B-145의 원인이 바로 *"목록이 불완전한데 아무도
-    눈치채지 못한 것"*이라, 다섯째 자식이 생기면 **이 하네스가 실패해야** 한다.
+ 4. 역사 하네스의 자식 목록은 가장 오래된 커밋 스키마(v56)와 대조한다. `data/model`에서 모은
+    현행 자식은 최신 커밋 스키마와 대조한다. B-145의 원인이 *"목록의 누락"*이므로 두 버전의
+    완전성을 검사하고 각 버전의 자식 목록을 함께 관리한다.
 """
+import json
 import os
 import re
 import sqlite3
@@ -47,6 +48,7 @@ import sqlite3
 REPO = os.environ.get("REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APPDB = f"{REPO}/app/src/main/java/com/novelcharacter/app/data/database/AppDatabase.kt"
 MODEL = f"{REPO}/app/src/main/java/com/novelcharacter/app/data/model"
+SCHEMAS = f"{REPO}/app/schemas/com.novelcharacter.app.data.database.AppDatabase"
 
 FAILS = []
 CHECKS = 0
@@ -135,19 +137,10 @@ V53_CHILDREN = [
     """,
 ]
 
-# 하네스가 모델링한 자식 표 — 아래 [7]이 이 집합을 `data/model` 선언과 대조한다.
+# 하네스가 모델링한 자식 표 — 아래 [7]이 이 집합을 가장 오래된 커밋 스키마(v56)와 대조한다.
 MODELED_CHILDREN = {
     "character_field_values", "event_field_values",
     "novel_field_values", "field_value_entries",
-}
-
-# v54 **뒤에** 생긴 자식 표 — 53→54 재건이 돌 때는 아직 없으므로 이 하네스가 심을 것이 없다.
-# 그래도 [7]의 대조에서 빼지 않고 여기에 **이름을 적게** 한다: 새 자식이 생기면 검사가 먼저 실패해,
-# 그 표가 이 재건과 무관한지(뒤에 생겼는지) 사람이 확인하고 적게 하기 위함이다.
-# 앞으로 field_definitions를 다시 재건하는 마이그레이션이 생기면 그 하네스는 이 표들까지 실어야 한다.
-LATER_CHILDREN = {
-    # 주인의 색 (v63, 2026.12.05) — 설계 docs/color_owner_override_design_2026-12.md 3장.
-    "character_color_overrides", "novel_color_overrides", "event_color_overrides",
 }
 
 # 자식 표에 심는 씨앗. (표, 열 목록, 행들) — 조부모 id는 전부 1이다.
@@ -271,6 +264,14 @@ def declared_children(model_dir):
                 f"     (Room 기본 표 이름을 쓰는 엔티티라면 이 하네스의 declared_children을 함께 고칠 것)")
         found.add(m.group(1))
     return found
+
+
+def schema_children(version):
+    entities = json.loads(read(f"{SCHEMAS}/{version}.json"))["database"]["entities"]
+    return {
+        entity["tableName"] for entity in entities
+        if any(fk["table"] == "field_definitions" for fk in entity.get("foreignKeys", []))
+    }
 
 
 def main():
@@ -397,13 +398,17 @@ def main():
     check(not list(con.execute("PRAGMA foreign_key_check")),
           "삭제 뒤에도 댕글링 참조가 없다")
 
-    print("\n[7] 자식 목록이 실재와 일치하는가 — 손으로 적은 목록을 믿지 않는다 (B-145)")
-    # B-145의 원인은 결함 자체가 아니라 **목록이 조용히 불완전했던 것**이다. 다섯째 자식이
-    # 생기면 이 검사가 실패해야 하고, 그때 위 V53_CHILDREN에 그 표를 실으라고 말해야 한다.
+    print("\n[7] 자식 목록이 해당 버전과 일치하는가 (B-145)")
+    # v54 스키마는 커밋되어 있지 않다. v56은 현행 자식이 늘어도 바뀌지 않는 기준이다.
+    historical = schema_children(56)
+    check(historical == MODELED_CHILDREN,
+          f"v56 스키마의 필드 자식이 역사 하네스와 일치한다 (스키마 {sorted(historical)} / 모델 {sorted(MODELED_CHILDREN)})")
+    latest_version = max(int(name[:-5]) for name in os.listdir(SCHEMAS) if re.fullmatch(r"\d+\.json", name))
+    committed = schema_children(latest_version)
     declared = declared_children(MODEL)
-    check(declared == MODELED_CHILDREN | LATER_CHILDREN,
-          f"field_definitions를 부모로 삼는 표가 하네스 모델(+ v54 뒤에 생긴 것)과 같다 "
-          f"(선언 {sorted(declared)} / 모델 {sorted(MODELED_CHILDREN)} + 뒤 {sorted(LATER_CHILDREN)})")
+    check(declared == committed,
+          f"현행 필드 자식 선언이 최신 커밋 스키마 v{latest_version}과 일치한다 "
+          f"(선언 {sorted(declared)} / 스키마 {sorted(committed)})")
 
     print("\n" + "=" * 70)
     if FAILS:
