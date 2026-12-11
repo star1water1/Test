@@ -3202,6 +3202,9 @@ class ExcelImportService(
     private fun readStateChangeRow(row: Row, c: StateChangeCols, ctx: String, result: ImportResult?): StateChangeRowValues {
         val yearRaw = getCellString(row, c.year)
         val month = parseMonthWithWarn(row, c.month, ctx, result)
+        val code = getCellCode(row, c.code, ctx, result)
+        // 코드가 있는 행은 편집 창과 같은 원본을 가리킨다. 내보낸 원문을 다시 다듬지 않는다.
+        val preserveText = code.isNotBlank()
         return StateChangeRowValues(
             charName = getCellString(row, c.charName),
             charCode = getCellCode(row, c.charCode, ctx, result),
@@ -3210,9 +3213,9 @@ class ExcelImportService(
             hasMonthCol = c.month >= 0, month = month,
             hasDayCol = c.day >= 0, day = parseDayWithWarn(row, c.day, month, ctx, result),
             fieldKey = getCellString(row, c.fieldKey),
-            newValue = getCellString(row, c.newValue),
-            hasDescCol = c.desc >= 0, description = getCellString(row, c.desc),
-            fileCode = getCellCode(row, c.code, ctx, result),
+            newValue = getCellString(row, c.newValue, preserveText = preserveText),
+            hasDescCol = c.desc >= 0, description = getCellString(row, c.desc, preserveText = preserveText),
+            fileCode = code,
             createdAt = readCreatedAtCell(row, c.createdAt, ctx, result)
         )
     }
@@ -14197,20 +14200,23 @@ class ExcelImportService(
         return false
     }
 
-    private fun getCellString(row: Row, cellIndex: Int, maxLength: Int = MAX_FIELD_LENGTH, dateHint: Boolean = false): String {
+    private fun getCellString(
+        row: Row, cellIndex: Int, maxLength: Int = MAX_FIELD_LENGTH, dateHint: Boolean = false,
+        preserveText: Boolean = false
+    ): String {
         if (cellIndex < 0) return ""
         val cell = row.getCell(cellIndex)
         // 값 정규화는 ExcelCellValue(단일 소스)에 위임한다 — 그리고 **여기가 그 자리다.**
         // 호출부가 정한 dateHint를 아는 곳이 여기뿐이므로, 리더가 미리 문자열로 굳히면
         // 같은 셀이 경로에 따라 다른 값이 된다(B-8). DOM·스트리밍 어느 쪽이든 primitives()가
         // 같은 원시값을 주므로 결과가 같다 — 값 왜곡을 구조적으로 차단.
-        var raw = if (cell != null) ExcelCellValue.normalize(cell.primitives(), dateHint) else ""
+        var raw = if (cell != null) ExcelCellValue.normalize(cell.primitives(), dateHint, preserveText) else ""
         if (raw.isEmpty()) {
             // 병합 셀의 피복 칸(좌상단이 아닌 칸)은 파일에서 빈 셀/셀 없음으로 읽히지만,
             // 스프레드시트 화면에서는 좌상단 값이 걸쳐 보였다. 빈칸으로 두면 덮어쓰기의
             // '빈칸=삭제' 규약에 걸려 무통보 유실이 되므로 좌상단 값으로 해석하고
             // 건수를 모아 경고로 고지한다 (B-7: 감지 → 경고 → 교정 안내).
-            mergedTopLeftValue(row, cellIndex, dateHint)?.let { raw = it }
+            mergedTopLeftValue(row, cellIndex, dateHint, preserveText)?.let { raw = it }
         }
         if (raw.length > maxLength) {
             truncatedFieldCount++
@@ -14232,7 +14238,7 @@ class ExcelImportService(
      * [resolveHeaderColumns]의 열 배정이 밀리고, 그것은 유실보다 나쁜 오배정이다.
      * 좌상단 값이 그 자체로 빈 값이면 채울 것이 없으므로 null (집계하지 않음).
      */
-    private fun mergedTopLeftValue(row: Row, cellIndex: Int, dateHint: Boolean): String? {
+    private fun mergedTopLeftValue(row: Row, cellIndex: Int, dateHint: Boolean, preserveText: Boolean): String? {
         val sheet = row.sheet ?: return null
         // **헤더 행 이하는 제외한다** — 종전에는 `rowNum == 0`이었는데, 헤더가 0행이 아닐 수
         // 있게 된 순간(B-231 ⓑ) 그 상수는 *틀린 행*을 지킨다. 헤더 위의 제목·메모 행은
@@ -14246,7 +14252,7 @@ class ExcelImportService(
         if (map.isEmpty || !map.isCoveredCell(row.rowNum, cellIndex)) return null
         val tl = map.topLeftOf(row.rowNum, cellIndex) ?: return null
         val tlCell = sheet.getRow(tl.row)?.getCell(tl.column) ?: return null
-        val value = ExcelCellValue.normalize(tlCell.primitives(), dateHint)
+        val value = ExcelCellValue.normalize(tlCell.primitives(), dateHint, preserveText)
         if (value.isEmpty()) return null
         val name = sheet.sheetName
         // 구분자 ':'는 엑셀 시트명 금지 문자 — 시트명과 좌표가 섞여 다른 셀이 같은 키가 되지 않는다

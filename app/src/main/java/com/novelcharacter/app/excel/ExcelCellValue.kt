@@ -58,9 +58,9 @@ object ExcelCellValue {
      * 그 규약을 함께 지킬 것** — 여기서 다듬는 것을 그쪽에서 안 다듬으면 그 필드만
      * 왕복에서 조용히 달라진다.
      */
-    fun normalize(p: Primitives, dateHint: Boolean): String {
+    fun normalize(p: Primitives, dateHint: Boolean, preserveText: Boolean = false): String {
         return when (p.type) {
-            CellType.STRING -> p.stringValue?.trim() ?: ""
+            CellType.STRING -> p.stringValue.orEmpty().let { if (preserveText) it else it.trim() }
             CellType.NUMERIC -> normalizeNumeric(p, dateHint)
             CellType.BOOLEAN -> if (p.booleanValue) "Y" else "N"
             // FORMULA는 여기 오지 않는다 — [fromCell]도 스트리밍도 캐시 값의 타입으로 싣는다
