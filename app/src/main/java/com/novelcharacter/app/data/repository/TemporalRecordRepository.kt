@@ -35,6 +35,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class ConcurrentEdit(val code: String) : IllegalStateException(code)
     data class ConflictReview(val proposed: TemporalAttributeRecord, val records: Map<String, Long>) : IllegalStateException()
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
+    class BackupConflict : IllegalStateException()
 
     private val dao = db.temporalRecordDao()
 
@@ -152,6 +153,92 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         loadGraph(codes).resolve(query, records)
     }
 
+    suspend fun backupSnapshot(): TemporalBackupSnapshot = db.withTransaction { readBackupSnapshot() }
+
+    /** Whole-snapshot restore for an empty temporal store. An identical retry does not mutate the store. */
+    suspend fun restoreBackup(snapshot: TemporalBackupSnapshot) = db.withTransaction {
+        val incoming = snapshot.copy(
+            calendars = snapshot.calendars.sortedBy { it.code },
+            bases = snapshot.bases.sortedBy { it.code },
+            order = snapshot.order.sortedBy { it.code },
+            records = snapshot.records.sortedBy { it.fact.code }
+        )
+        val current = readBackupSnapshot()
+        if (incoming == current) return@withTransaction
+        if (!current.isEmpty) throw BackupConflict()
+
+        val characters = SqlInChunks.flat(
+            incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode }.distinct(),
+            query = db.characterDao()::getCharactersByCodes
+        ).associateBy { it.code }
+        val universes = db.universeDao().getAllUniversesList().associate { it.id to it.code }
+        val fields = db.fieldDefinitionDao().getAllFieldsList().groupBy { it.reference(universes) }
+        val bases = incoming.bases.associateBy { it.code }
+        for (calendar in incoming.calendars) {
+            require(calendar.code.isNotBlank() && calendar.name.isNotBlank())
+            dao.insertCalendar(calendar)
+        }
+        for (basis in incoming.bases) {
+            require(basis.code.isNotBlank() && basis.revision >= 0)
+            require(basis.year != null || (basis.month == null && basis.day == null))
+            val date = basis.date()
+            when (basis.kind) {
+                TemporalBasisKind.OCCURRENCE -> require(basis.periodKey == null)
+                TemporalBasisKind.PERIOD_END -> require(basis.calendarCode != null && date != null && basis.periodKey == date.key())
+            }
+            dao.insertBasis(basis)
+        }
+        for (link in incoming.order) {
+            require(link.code.isNotBlank() && link.revision >= 0)
+            requirePhase(bases[link.earlierBasisCode], link.earlierPhase)
+            requirePhase(bases[link.laterBasisCode], link.laterPhase)
+            dao.insertOrder(link)
+        }
+        val checkedBases = hashSetOf<String>()
+        for (link in incoming.order) {
+            if (link.withdrawn || link.earlierBasisCode in checkedBases) continue
+            val graph = loadGraph(setOf(link.earlierBasisCode))
+            val result = graph.resolve(bases.getValue(link.earlierBasisCode).boundary(link.earlierPhase), emptyList())
+            if (result is TemporalFieldResolver.Result.Unsupported) throw InvalidOrder(result)
+            checkedBases.addAll(graph.basisCodes)
+        }
+        for ((record, hasCharacterReference, fieldReference) in incoming.records) {
+            require(record.code.isNotBlank() && record.characterCode.isNotBlank() && record.fieldKeyAtCreation.isNotBlank())
+            require(record.revision >= 0 && (record.rawText != null) == (record.valueKind == TemporalValueKind.TEXT))
+            requirePhase(bases[record.basisCode], record.phase)
+            val characterId = if (hasCharacterReference) requireNotNull(characters[record.characterCode]).id else null
+            val fieldId = fieldReference?.let { requireNotNull(fields[it]?.singleOrNull()).id }
+            dao.insertRecord(record.copy(characterId = characterId, fieldDefinitionId = fieldId))
+        }
+    }
+
+    private suspend fun readBackupSnapshot(): TemporalBackupSnapshot {
+        val records = dao.allRecords()
+        val fieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct()
+        val fields = SqlInChunks.flat(fieldIds, query = db.fieldDefinitionDao()::getFieldsByIds).associateBy { it.id }
+        val universes = if (fields.values.any { it.universeId != null }) {
+            db.universeDao().getAllUniversesList().associate { it.id to it.code }
+        } else emptyMap()
+        return TemporalBackupSnapshot(
+            dao.allCalendars(), dao.allBases(), dao.allOrderLinks(),
+            records.map { record ->
+                TemporalBackupSnapshot.Record(
+                    record.copy(characterId = null, fieldDefinitionId = null),
+                    record.characterId != null,
+                    record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }
+                )
+            }
+        )
+    }
+
+    private fun requirePhase(basis: TemporalBasis?, phase: Phase) {
+        requireNotNull(basis)
+        require(basis.kind == TemporalBasisKind.OCCURRENCE || phase == Phase.AT)
+    }
+
+    private fun FieldDefinition.reference(universes: Map<Long, String>) =
+        TemporalBackupSnapshot.FieldReference(universeId?.let(universes::getValue), key)
+
     private suspend fun requireTarget(target: Target): Pair<Character, FieldDefinition> {
         val character = requireNotNull(db.characterDao().getCharacterById(target.characterId))
         val field = requireNotNull(db.fieldDefinitionDao().getFieldById(target.fieldId))
@@ -232,6 +319,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private class Graph(private val bases: Map<String, TemporalBasis>, private val links: Set<TemporalOrderLink>) {
+        val basisCodes: Set<String> get() = bases.keys
+
         fun resolve(query: Boundary, records: List<TemporalAttributeRecord>): TemporalFieldResolver.Result =
             TemporalFieldResolver.resolve(
                 query,

@@ -11,6 +11,18 @@ import com.novelcharacter.app.data.model.TemporalOrderLink
 
 @Dao
 abstract class TemporalRecordDao {
+    @Query("SELECT * FROM temporal_calendars ORDER BY code")
+    abstract suspend fun allCalendars(): List<TemporalCalendar>
+
+    @Query("SELECT * FROM temporal_bases ORDER BY code")
+    abstract suspend fun allBases(): List<TemporalBasis>
+
+    @Query("SELECT * FROM temporal_order_links ORDER BY code")
+    abstract suspend fun allOrderLinks(): List<TemporalOrderLink>
+
+    @Query("SELECT * FROM temporal_attribute_records ORDER BY code")
+    abstract suspend fun allRecords(): List<TemporalAttributeRecord>
+
     @Query("SELECT * FROM temporal_calendars WHERE code = :code")
     abstract suspend fun calendar(code: String): TemporalCalendar?
 

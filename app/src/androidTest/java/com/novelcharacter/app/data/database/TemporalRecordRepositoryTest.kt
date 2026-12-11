@@ -7,6 +7,7 @@ import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConcurrentEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConflictReview
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
@@ -118,6 +119,64 @@ class TemporalRecordRepositoryTest {
         assertEquals("flame", detached.characterCode)
         assertEquals("form", detached.fieldKeyAtCreation)
         assertEquals("original", detached.rawText)
+    }
+
+    @Test fun backupRestoresStableReferencesAndKeepsDetachedRecordsDetached() = runBlocking {
+        val occurrence = Time.NewOccurrence("shift", "local", null)
+        val periodEnd = Time.PeriodEnd("local", Date(0))
+        repo.create("change", target, Kind.CHANGE, Content(occurrence, Value.Text("  Ignis ")))
+        repo.createOrder("shift-before-end", Time.Occurrence("shift"), periodEnd)
+        val detachedCharacter = Character(name = "Old Flame", code = "old-flame")
+        val detachedId = db.characterDao().insert(detachedCharacter)
+        repo.create("detached", Target(detachedId, target.fieldId), Kind.OBSERVATION, Content(periodEnd, Value.Clear))
+        repo.withdraw("detached", 0)
+        db.characterDao().deleteById(detachedId)
+        val snapshot = repo.backupSnapshot()
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val restored = TemporalRecordRepository(destination)
+            val replacementId = destination.characterDao().insert(detachedCharacter)
+            val newTarget = Target(
+                destination.characterDao().insert(Character(name = "Renamed Flame", code = "flame")),
+                destination.fieldDefinitionDao().insert(field.copy(id = target.fieldId + 100))
+            )
+            assertTrue(newTarget.characterId != target.characterId && newTarget.fieldId != target.fieldId)
+            restored.restoreBackup(snapshot)
+            restored.restoreBackup(snapshot)
+            assertEquals(snapshot, restored.backupSnapshot())
+            val result = restored.resolve(newTarget, periodEnd) as Result.Determined
+            assertEquals(Value.Text("  Ignis "), result.value)
+            assertEquals(setOf("shift-before-end"), result.constraints)
+            val detached = checkNotNull(destination.temporalRecordDao().record("detached"))
+            assertNull(detached.characterId)
+            assertTrue(detached.withdrawn)
+            assertEquals(Value.NoRecord, (restored.resolve(newTarget.copy(characterId = replacementId), periodEnd) as Result.Determined).value)
+
+            restored.correct("change", 0, Content(Time.Occurrence("shift"), Value.Unknown))
+            failure<BackupConflict> { restored.restoreBackup(snapshot) }
+            assertEquals(Value.Unknown, (restored.resolve(newTarget, periodEnd) as Result.Determined).value)
+        } finally {
+            destination.close()
+        }
+    }
+
+    @Test fun backupWithMissingOwnerRollsBackItsCalendarsAndBoundaries() = runBlocking {
+        val boundary = Time.PeriodEnd("local", Date(0))
+        repo.create("fact", target, Kind.CHANGE, Content(boundary, Value.Unknown))
+        val snapshot = repo.backupSnapshot()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val restored = TemporalRecordRepository(destination)
+            destination.characterDao().insert(Character(name = "Flame", code = "someone-else"))
+            destination.fieldDefinitionDao().insert(field)
+            failure<IllegalArgumentException> { restored.restoreBackup(snapshot) }
+            assertTrue(restored.backupSnapshot().isEmpty)
+        } finally {
+            destination.close()
+        }
     }
 
     private suspend inline fun <reified E : Throwable> failure(block: () -> Any?): E {
