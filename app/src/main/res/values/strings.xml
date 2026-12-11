@@ -140,9 +140,24 @@
     <!-- State changes -->
     <string name="state_changes">상태 변화</string>
     <string name="add_state_change">상태 변화 추가</string>
+    <string name="state_change_choose_field">변화한 항목 선택</string>
     <string name="edit_state_change">상태 변화 편집</string>
     <string name="no_state_changes">등록된 상태 변화가 없습니다</string>
     <string name="time_view">시점 보기</string>
+    <string name="character_time_choose_year">속성 시점 선택</string>
+    <string name="character_time_open_records">변화 기록 보기</string>
+    <string name="character_time_expand_slider">연도 슬라이더 펼치기</string>
+    <string name="character_time_collapse_slider">연도 슬라이더 접기</string>
+    <string name="character_time_slider">속성 조회 연도</string>
+    <string name="character_time_reset">기준 프로필로</string>
+    <string name="character_time_baseline">기준 프로필 · 작품 표준연도 %d년</string>
+    <string name="character_time_baseline_no_year">기준 프로필 · 표준연도 미지정</string>
+    <string name="character_time_baseline_unassigned">기준 프로필 · 작품 미지정</string>
+    <string name="character_time_scope">%d년까지의 속성 · 이력 없는 값은 기준 프로필 참고</string>
+    <string name="character_time_scope_pending">%d년까지의 속성 읽는 중</string>
+    <string name="character_time_scope_unavailable">이 캐릭터의 속성 시점 보기를 지원하지 않습니다.</string>
+    <string name="character_time_no_records">슬라이더에 표시할 연도 기록이 없습니다.</string>
+    <string name="character_time_show_year">이 연도까지 보기</string>
     <string name="toggle_time_slider">시점 슬라이더 토글</string>
     <string name="reset_time_view">원래 상태로</string>
     <string name="time_view_indicator">%d년 시점의 상태</string>

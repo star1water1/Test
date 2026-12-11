@@ -1540,7 +1540,6 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             contextGetter = { requireContext() },
             getString = { id -> getString(id) },
             cachedFieldsGetter = { formBuilder.fieldDefinitions },
-            onSliderUpdate = {},
             onLifeHistorySaved = { reconcileLifeFieldsWithForm() }
         ).also { it.setup(); it.observe() }
     }

@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.databinding.DialogStateChangeBinding
 import com.novelcharacter.app.databinding.SectionCharacterStateChangesBinding
@@ -33,7 +34,7 @@ class StateChangeHelper(
     private val contextGetter: () -> Context,
     private val getString: (Int) -> String,
     private val cachedFieldsGetter: () -> List<FieldDefinition>,
-    private val onSliderUpdate: () -> Unit,
+    private val onChanges: (List<CharacterStateChange>) -> Unit = {},
     /**
      * 출생·사망 이력의 저장이 **끝난 뒤** 불린다 — 그 저장은 출생연도·나이·사망연도 같은 필드값도
      * 함께 바꾼다(`CharacterViewModel.syncStateChangeToField`). 캐릭터 편집 화면은 이것으로 열린 폼을
@@ -72,7 +73,7 @@ class StateChangeHelper(
         viewModel.getChangesByCharacter(characterId).observe(viewLifecycleOwner) { changes ->
             currentChanges = changes
             render()
-            onSliderUpdate()
+            onChanges(changes)
             loadOutsideNames(changes)
         }
     }
@@ -150,13 +151,15 @@ class StateChangeHelper(
         val dialogBinding = DialogStateChangeBinding.inflate(LayoutInflater.from(context))
 
         val cachedFields = cachedFieldsGetter()
-        val fieldOptions = mutableListOf<Pair<String, String>>()
+        val fieldOptions = mutableListOf<Pair<String?, String>>(null to getString(R.string.state_change_choose_field))
         fieldOptions.add(CharacterStateChange.KEY_BIRTH to getString(R.string.birth))
         fieldOptions.add(CharacterStateChange.KEY_DEATH to getString(R.string.death))
         fieldOptions.add(CharacterStateChange.KEY_ALIVE to getString(R.string.alive_status))
 
         for (field in cachedFields) {
-            fieldOptions.add(field.key to field.name)
+            if (field.fieldType != FieldType.CALCULATED || existingChange?.fieldKey == field.key) {
+                fieldOptions.add(field.key to field.name)
+            }
         }
 
         // **목록에 없는 키를 들고 온 행은 자기 키를 옵션으로 얹는다** (2026.08.22).
@@ -229,23 +232,25 @@ class StateChangeHelper(
                 return@setValidatedPositiveButton false
             }
 
-            val month = dialogBinding.editMonth.text.toString().trim().toIntOrNull()
-            if (month != null && month !in 1..12) {
+            val monthText = dialogBinding.editMonth.text.toString().trim()
+            val month = monthText.toIntOrNull()
+            if (monthText.isNotEmpty() && (month == null || month !in 1..12)) {
                 dialogBinding.layoutMonth.showInlineError(getString(R.string.month_valid_range))
                 return@setValidatedPositiveButton false
             }
-            val day = dialogBinding.editDay.text.toString().trim().toIntOrNull()
-            if (day != null && !com.novelcharacter.app.util.isValidDay(month, day)) {
+            val dayText = dialogBinding.editDay.text.toString().trim()
+            val day = dayText.toIntOrNull()
+            if (dayText.isNotEmpty() && (day == null || !com.novelcharacter.app.util.isValidDay(month, day))) {
                 dialogBinding.layoutDay.showInlineError(getString(R.string.day_valid_range))
                 return@setValidatedPositiveButton false
             }
             val selectedIndex = dialogBinding.spinnerFieldKey.selectedItemPosition
-            if (selectedIndex < 0 || selectedIndex >= fieldOptions.size) {
+            val fieldKey = fieldOptions.getOrNull(selectedIndex)?.first
+            if (fieldKey == null) {
                 // 스피너에는 오류를 걸 자리가 없다 — 여기만 토스트를 남기되 창은 유지한다.
                 Toast.makeText(context, getString(R.string.field_required), Toast.LENGTH_SHORT).show()
                 return@setValidatedPositiveButton false
             }
-            val fieldKey = fieldOptions[selectedIndex].first
             val newValue = dialogBinding.editNewValue.text.toString().trim()
             if (newValue.isEmpty()) {
                 dialogBinding.layoutNewValue.showInlineError(getString(R.string.value_required))

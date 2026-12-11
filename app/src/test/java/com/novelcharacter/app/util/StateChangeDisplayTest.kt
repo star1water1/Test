@@ -3,6 +3,7 @@ package com.novelcharacter.app.util
 import com.novelcharacter.app.data.model.CharacterStateChange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,5 +71,15 @@ class StateChangeDisplayTest {
         // 생존 표식은 종전 그대로.
         assertEquals("기본", year(row(CharacterStateChange.KEY_ALIVE, 0, "dead")))
         assertEquals("사망", shownRow(row(CharacterStateChange.KEY_ALIVE, 0, "dead")))
+    }
+
+    @Test
+    fun `timeline range uses the role of a zero year record`() {
+        assertEquals(0, StateChangeDisplay.timelineYear(row("status", 0, "knight")))
+        assertEquals(-42, StateChangeDisplay.timelineYear(row("status", -42, "squire")))
+        assertNull(StateChangeDisplay.timelineYear(row(CharacterStateChange.KEY_BIRTH, 0, "0", 12, 7)))
+        assertNull(StateChangeDisplay.timelineYear(row(CharacterStateChange.KEY_ALIVE, 0, "alive")))
+        assertNull(StateChangeDisplay.timelineYear(row(StandardYearLink.KEY, 0, "off")))
+        assertNull(StateChangeDisplay.timelineYear(row(DeathWhileAliveLink.KEY, 42, "auto")))
     }
 }

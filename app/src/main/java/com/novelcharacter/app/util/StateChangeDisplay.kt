@@ -35,6 +35,11 @@ object StateChangeDisplay {
         (change.fieldKey == CharacterStateChange.KEY_BIRTH || change.fieldKey == CharacterStateChange.KEY_DEATH) &&
             change.year == 0
 
+    fun timelineYear(change: CharacterStateChange): Int? =
+        if (StateChangeFieldNames.isInternalFlag(change.fieldKey) ||
+            isAliveBaseline(change) || isUndatedLife(change)
+        ) null else change.year
+
     /**
      * 목록의 연도 칸. 번역 글자는 호출부가 리소스에서 넘긴다.
      *
