@@ -939,7 +939,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             val word = wordOf(i) ?: continue
             owned.add(encodeOwnerLine(slotKeyOf(i), word, code.ifEmpty { null }))
         }
-        parentFragmentManager.setFragmentResult(resultKey(fieldId), bundleOf(
+        parentFragmentManager.setFragmentResult(arguments?.getString(RESULT_CHANNEL) ?: resultKey(fieldId), bundleOf(
             RESULT_VALUE to result.raw, RESULT_EDITOR to state.snapshot(), RESULT_NAMES to Bundle().apply { result.names.forEach(::putString) },
             RESULT_OWNER to owned, RESULT_COMMON_SAVED to commonSaved
         ))
@@ -1057,6 +1057,7 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
     companion object {
         const val RESULT_EDITOR = "editor_snapshot"
         const val RESULT_VALUE = "value"
+        private const val RESULT_CHANNEL = "result_channel"
         const val RESULT_NAMES = "color_names"
         /** '이 캐릭터만'·'되돌림' — [encodeOwnerLine] 줄의 목록. */
         const val RESULT_OWNER = "owner_colors"
@@ -1102,15 +1103,15 @@ class ColorPickerSheet : BottomSheetDialogFragment() {
             manager: FragmentManager, field: FieldDefinition, raw: String,
             images: List<String> = emptyList(), related: Map<String, String> = emptyMap(),
             random: Boolean = false, allowName: Boolean = true, initialTarget: Int? = null, editorSnapshot: String? = null,
-            savesDirectly: Boolean = false, owner: Owner? = null
+            savesDirectly: Boolean = false, owner: Owner? = null, resultChannel: String = resultKey(field.id)
         ) {
-            val key = resultKey(field.id)
+            val key = resultChannel
             if (manager.isStateSaved || manager.findFragmentByTag(key) != null) return
             ColorPickerSheet().apply {
                 arguments = bundleOf(
                     "editor_snapshot" to editorSnapshot, "field" to field.id, "config" to field.config, "raw" to raw, "title" to field.name,
                     "images" to ArrayList(images), "random" to random, "allowName" to allowName, "savesDirectly" to savesDirectly,
-                    "related" to Bundle().apply { related.forEach(::putString) }
+                    "related" to Bundle().apply { related.forEach(::putString) }, RESULT_CHANNEL to key
                 ).apply {
                     initialTarget?.let { putInt("initial_target", it) }
                     if (owner != null) {

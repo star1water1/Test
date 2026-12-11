@@ -32,8 +32,6 @@ import com.novelcharacter.app.databinding.BottomSheetTemporalHistoryBinding
 import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
-import com.novelcharacter.app.util.TemporalFieldResolver.Result
-import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
@@ -74,6 +72,11 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.closeHistory.setOnClickListener { dismiss() }
+        binding.openTemporalChange.setOnClickListener {
+            val fieldId = currentField()?.takeIf { it.canResolve }?.definition?.id ?: 0L
+            parentFragmentManager.setFragmentResult(AUTHOR, bundleOf(TemporalChangeFragment.FIELD_ID to fieldId))
+            dismiss()
+        }
         binding.chooseHistoryField.setOnClickListener { chooseField() }
         binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
         binding.resolveHistoryDate.setOnClickListener { resolveDate() }
@@ -138,20 +141,15 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     }
 
     private fun resolveDate() {
-        val year = binding.historyYear.text.toString().trim().toIntOrNull()
-        val monthText = binding.historyMonth.text.toString().trim()
-        val dayText = binding.historyDay.text.toString().trim()
-        val month = monthText.toIntOrNull()
-        val day = dayText.toIntOrNull()
-        val invalidMonth = monthText.isNotEmpty() && (month == null || month <= 0)
-        val invalidDay = dayText.isNotEmpty() && (day == null || day <= 0 || month == null)
-        binding.historyYearLayout.error = if (year == null) getString(R.string.enter_valid_year) else null
+        val input = TemporalDateInput(binding.historyYear.text.toString(), binding.historyMonth.text.toString(),
+            binding.historyDay.text.toString())
+        binding.historyYearLayout.error = if (input.year == null) getString(R.string.enter_valid_year) else null
         val dateError = getString(R.string.temporal_history_invalid_date)
-        binding.historyMonthLayout.error = if (invalidMonth) dateError else null
-        binding.historyDayLayout.error = if (invalidDay) dateError else null
-        if (year == null || invalidMonth || invalidDay) return
+        binding.historyMonthLayout.error = if (input.invalidMonth) dateError else null
+        binding.historyDayLayout.error = if (input.invalidDay) dateError else null
+        val date = input.date ?: return
         val calendar = calendarCode ?: return
-        query = Time.PeriodEnd(calendar, Date(year, month, day))
+        query = Time.PeriodEnd(calendar, date)
         renderQuery()
     }
 
@@ -226,22 +224,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             is Time.NewOccurrence -> error("Cannot display an unsaved boundary")
         }
         appendLine(title)
-        when (val result = read.result) {
-            is Result.Determined -> appendLine(valueLabel(result.value))
-            is Result.OrderUnknown -> {
-                appendLine(getString(R.string.temporal_history_order_unknown))
-                result.alternatives.forEach { appendLine(valueLabel(it.value)) }
-            }
-            is Result.Conflict -> {
-                appendLine(getString(R.string.temporal_history_conflict))
-                result.possibleValues.forEach { appendLine(getString(R.string.temporal_history_alternative, valueLabel(it.value))) }
-            }
-            is Result.Unsupported -> appendLine(getString(when (result.reason) {
-                TemporalFieldResolver.Reason.UNRESOLVED_CONTEXT -> R.string.temporal_history_unresolved
-                TemporalFieldResolver.Reason.DIFFERENT_CALENDAR -> R.string.temporal_history_different_calendar
-                TemporalFieldResolver.Reason.CONTRADICTORY_ORDER -> R.string.temporal_history_contradiction
-            }))
-        }
+        appendLine(requireContext().temporalResultLabel(read.result))
         if (read.evidence.records.isNotEmpty()) {
             appendLine()
             appendLine(getString(R.string.temporal_history_evidence))
@@ -295,7 +278,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             else R.string.temporal_history_observation)
         val state = if (record.withdrawn) getString(R.string.temporal_history_withdrawn, kind) else kind
         val label = getString(R.string.temporal_history_entry, state, boundaryLabel(entry.basis, record.phase, entry.calendar?.name),
-            valueLabel(entry.value))
+            requireContext().temporalValueLabel(entry.value))
         return if (record.note.isBlank()) label else getString(R.string.temporal_history_entry_note, label, record.note)
     }
 
@@ -316,13 +299,6 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         month == null -> getString(R.string.year_label_format, year)
         day == null -> getString(R.string.temporal_history_year_month, year, month)
         else -> getString(R.string.temporal_history_year_month_day, year, month, day)
-    }
-
-    private fun valueLabel(value: Value): String = when (value) {
-        is Value.Text -> value.raw.ifEmpty { getString(R.string.temporal_history_value_empty_text) }
-        Value.Unknown -> getString(R.string.temporal_history_value_unknown)
-        Value.Clear -> getString(R.string.temporal_history_value_clear)
-        Value.NoRecord -> getString(R.string.temporal_history_value_no_record)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -353,6 +329,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     }
 
     companion object {
+        const val AUTHOR = "temporalHistoryAuthor"
         const val TAG = "TemporalHistorySheet"
         private const val CHARACTER = "character"
         private const val FIELD = "field"

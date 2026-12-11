@@ -36,12 +36,29 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class Content(val time: Time, val value: Value, val note: String = "")
 
-    data class ChangeDraft(
-        val operationId: UUID,
+    data class ChangeScope(
         val characterId: Long,
         val characterCode: String,
         val novelId: Long?,
+        val novelCode: String?,
+        val universeId: Long?,
+        val universeCode: String?,
+        val workCalendarBinding: TemporalNovelCalendar?
+    )
+
+    data class ChangeContext(
+        val scope: ChangeScope,
+        val characterName: String,
+        val workCalendar: TemporalCalendar?,
+        val calendars: List<TemporalCalendar>,
+        val fields: List<FieldDefinition>
+    )
+
+    data class ChangeDraft(
+        val operationId: UUID,
+        val scope: ChangeScope,
         val calendarCode: String?,
+        val usesWorkCalendar: Boolean,
         val date: Date?,
         val fields: List<ChangeField>
     )
@@ -52,6 +69,16 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val before: Value? = null,
         val note: String = ""
     )
+
+    data class ChangeFieldPreview(
+        val fieldId: Long,
+        val previous: TemporalFieldResolver.Result,
+        val before: TemporalFieldResolver.Result,
+        val after: TemporalFieldResolver.Result,
+        val evidence: TimeEvidence
+    )
+
+    data class ChangePlan(val draft: ChangeDraft, val fields: List<ChangeFieldPreview>)
 
     sealed interface CalendarSelection {
         data class Existing(val code: String) : CalendarSelection
@@ -208,45 +235,107 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         record
     }
 
-    /** Saves one authored occurrence, including only the prior observations explicitly supplied. */
-    suspend fun createChange(draft: ChangeDraft): List<TemporalAttributeRecord> = db.withTransaction {
+    suspend fun changeContext(characterId: Long): ChangeContext? = db.withTransaction {
+        val (character, scope) = readChangeScope(characterId) ?: return@withTransaction null
+        val calendars = dao.allCalendars()
+        val fields = db.fieldDefinitionDao().let { definitions ->
+            scope.universeId?.let { definitions.getFieldsByUniverseList(it) } ?: definitions.getGlobalFieldsList()
+        }.filter { it.isTemporalFieldIn(scope.universeId) }
+        ChangeContext(scope, character.name, calendars.firstOrNull { it.code == scope.workCalendarBinding?.calendarCode },
+            calendars, fields)
+    }
+
+    private suspend fun readChangeScope(characterId: Long): Pair<Character, ChangeScope>? {
+        val character = db.characterDao().getCharacterById(characterId) ?: return null
+        val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
+        val universe = novel?.universeId?.let { db.universeDao().getUniverseById(it) }
+        val binding = novel?.id?.let { dao.novelCalendar(it) }
+        return character to ChangeScope(character.id, character.code, novel?.id, novel?.code,
+            universe?.id, universe?.code, binding)
+    }
+
+    suspend fun planChange(draft: ChangeDraft): ChangePlan = db.withTransaction {
+        val basis = validateChange(draft)
+        val proposed = changeRecords(draft, basis)
+        verifyMatchingChange(basis, proposed)
+        readChangePlan(draft, basis, proposed)
+    }
+
+    /** Commits all values at the reviewed occurrence and retains the original authored coordinates on retry. */
+    suspend fun createChange(plan: ChangePlan): List<TemporalAttributeRecord> = db.withTransaction {
+        val draft = plan.draft
+        val proposedBasis = validateChange(draft)
+        val proposedRecords = changeRecords(draft, proposedBasis)
+        if (verifyMatchingChange(proposedBasis, proposedRecords)) return@withTransaction proposedRecords
+        if (readChangePlan(draft, proposedBasis, proposedRecords) != plan) throw ConcurrentEdit(proposedBasis.code)
+        dao.insertBasis(proposedBasis)
+        proposedRecords.onEach { dao.insertRecord(it) }
+    }
+
+    private suspend fun verifyMatchingChange(
+        basis: TemporalBasis, records: List<TemporalAttributeRecord>
+    ): Boolean {
+        val stored = dao.basis(basis.code) ?: return false
+        val authored = dao.recordsOn(listOf(basis.code)).filter { it.code.startsWith("${basis.code}:") }
+        if (stored != basis || authored.toSet() != records.toSet()) throw ConcurrentEdit(basis.code)
+        return true
+    }
+
+    private suspend fun validateChange(draft: ChangeDraft): TemporalBasis {
         require(draft.fields.isNotEmpty() && draft.fields.distinctBy { it.definition.id }.size == draft.fields.size)
         val operation = draft.operationId.toString()
-        val character = db.characterDao().getCharacterById(draft.characterId)
-        if (character?.code != draft.characterCode || character.novelId != draft.novelId) throw ConcurrentEdit(operation)
+        val expected = draft.scope
+        val current = readChangeScope(expected.characterId)?.second ?: throw ConcurrentEdit(operation)
+        if (current.copy(workCalendarBinding = expected.workCalendarBinding) != expected ||
+            (draft.usesWorkCalendar && current.workCalendarBinding != expected.workCalendarBinding)
+        ) throw ConcurrentEdit(operation)
+        if (draft.usesWorkCalendar) {
+            require(draft.calendarCode != null && draft.calendarCode == expected.workCalendarBinding?.calendarCode)
+        }
+        require(draft.date == null || draft.calendarCode != null)
+        draft.calendarCode?.let { requireCalendar(it) }
 
         val storedFields = SqlInChunks.flat(draft.fields.map { it.definition.id }, query = db.fieldDefinitionDao()::getFieldsByIds)
             .associateBy { it.id }
-        if (draft.fields.any { storedFields[it.definition.id] != it.definition }) throw ConcurrentEdit(operation)
-
-        val prefix = "$operation:"
-        val expectedCodes = draft.fields.flatMap { field ->
-            listOfNotNull("$prefix${field.definition.id}:after", field.before?.let { "$prefix${field.definition.id}:before" })
-        }.toSet()
-        val basis = dao.basis(operation)
-        if (basis != null) {
-            val actualCodes = dao.recordsOn(listOf(operation)).mapNotNullTo(linkedSetOf()) {
-                it.code.takeIf { code -> code.startsWith(prefix) }
-            }
-            if (actualCodes != expectedCodes) throw ConcurrentEdit(operation)
-        } else {
-            storeTime(Time.NewOccurrence(operation, draft.calendarCode, draft.date))
+        for (field in draft.fields) {
+            if (storedFields[field.definition.id] != field.definition ||
+                !field.definition.isTemporalFieldIn(current.universeId)
+            ) throw ConcurrentEdit(operation)
         }
-        if (basis != null && (basis.kind != TemporalBasisKind.OCCURRENCE || basis.calendarCode != draft.calendarCode ||
-                basis.date() != draft.date || basis.revision != 0L)) throw ConcurrentEdit(operation)
+        return TemporalBasis(operation, draft.calendarCode, TemporalBasisKind.OCCURRENCE, draft.date?.year,
+            draft.date?.month, draft.date?.day, periodKey = null)
+    }
 
-        buildList {
-            for (field in draft.fields) {
-                val fieldId = field.definition.id
-                val target = Target(draft.characterId, fieldId)
-                field.before?.let { before ->
-                    add(create("$prefix$fieldId:before", target, Kind.OBSERVATION,
-                        Content(Time.Occurrence(operation, Phase.BEFORE), before)))
-                }
-                add(create("$prefix$fieldId:after", target, Kind.CHANGE,
-                    Content(Time.Occurrence(operation, Phase.AFTER), field.after, field.note)))
-            }
+    private fun changeRecords(draft: ChangeDraft, basis: TemporalBasis): List<TemporalAttributeRecord> = buildList {
+        for (field in draft.fields) {
+            fun record(value: Value, phase: Phase, kind: Kind, suffix: String, note: String = ""): TemporalAttributeRecord =
+                TemporalAttributeRecord("${basis.code}:${field.definition.id}:$suffix", draft.scope.characterId,
+                    draft.scope.characterCode, field.definition.id, field.definition.key, draft.scope.universeCode,
+                    basis.code, phase, kind, value.kind(), (value as? Value.Text)?.raw, note)
+            field.before?.let { add(record(it, Phase.BEFORE, Kind.OBSERVATION, "before")) }
+            add(record(field.after, Phase.AFTER, Kind.CHANGE, "after", field.note))
         }
+    }
+
+    private suspend fun readChangePlan(
+        draft: ChangeDraft, basis: TemporalBasis, proposedRecords: List<TemporalAttributeRecord>
+    ): ChangePlan {
+        val fields = draft.fields.map { field ->
+            val records = dao.activeRecords(draft.scope.characterId, field.definition.id)
+                .filterNot { it.basisCode == basis.code && it.code.startsWith("${basis.code}:") }
+            val graph = loadGraph(records.mapTo(linkedSetOf()) { it.basisCode }).withBasis(basis)
+            val additions = proposedRecords.filter { it.fieldDefinitionId == field.definition.id }
+            val before = basis.boundary(Phase.BEFORE)
+            val compare = TemporalValueComparison(field.definition)::key
+            val previous = graph.resolve(before, records, compare)
+            val revisedBefore = if (field.before == null) previous else graph.resolve(before, records + additions, compare)
+            ChangeFieldPreview(
+                field.definition.id, previous, revisedBefore,
+                graph.resolve(basis.boundary(Phase.AFTER), records + additions, compare),
+                TimeEvidence(graph.bases, graph.links, records.toSet())
+            )
+        }
+        return ChangePlan(draft, fields)
     }
 
     suspend fun correct(
@@ -364,8 +453,6 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun timeEvidence(graph: Graph): TimeEvidence = TimeEvidence(
         graph.bases, graph.links, SqlInChunks.flat(graph.basisCodes, query = dao::recordsOn).toSet()
     )
-
-    fun hasHistory(characterId: Long) = dao.hasCharacterRecords(characterId)
 
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",

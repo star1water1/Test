@@ -37,7 +37,6 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.repository.FactionRepository
-import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.share.CardTheme
 import com.novelcharacter.app.share.CharacterCardRenderer
@@ -196,9 +195,10 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
 
     private fun bindTemporalHistory() {
         val button = binding.stateChangesSection.btnTemporalHistory
-        val app = requireActivity().application as NovelCharacterApp
-        TemporalRecordRepository(app.database).hasHistory(characterId).asLiveData().observe(viewLifecycleOwner) {
-            button.isVisible = it
+        button.isVisible = true
+        childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
+            result.putLong("characterId", characterId)
+            findNavController().navigateSafe(R.id.characterDetailFragment, R.id.temporalChangeFragment, result)
         }
         button.setOnClickListener {
             if (!childFragmentManager.isStateSaved &&

@@ -2,7 +2,6 @@ package com.novelcharacter.app.ui.character
 
 import android.app.Dialog
 import android.os.Bundle
-import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.AdapterView
@@ -14,19 +13,13 @@ import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
 import com.google.gson.Gson
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.CharacterStateChange
-import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
-import com.novelcharacter.app.data.model.StructuredInputConfig
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.databinding.DialogStateChangeBinding
-import com.novelcharacter.app.util.BirthDateFormat
-import com.novelcharacter.app.util.FieldOptionParser
 import com.novelcharacter.app.util.isValidDay
 import com.novelcharacter.app.util.setValidatedPositiveButton
 import com.novelcharacter.app.util.showInlineError
@@ -43,14 +36,14 @@ internal class StateChangeEditDialog : DialogFragment() {
     private var binding: DialogStateChangeBinding? = null
     private var selected: Choice? = null
     private var pendingKey: String? = null
-    private var readValue: (() -> String)? = null
-    private var colorInput: ColorFieldInput? = null
+    private var valueEditor: StateChangeValueEditor? = null
     private val drafts = Bundle()
     private val colorDrafts = Bundle()
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val views = DialogStateChangeBinding.inflate(LayoutInflater.from(requireContext()))
         binding = views
+        valueEditor = StateChangeValueEditor(views.valueEditor)
         val source = existing
         views.editYear.setText(savedInstanceState?.getString(YEAR) ?: source?.year?.toString())
         views.editMonth.setText(savedInstanceState?.getString(MONTH) ?: source?.month?.toString())
@@ -64,10 +57,10 @@ internal class StateChangeEditDialog : DialogFragment() {
 
         // Selection and drafts are restored by field key after the definitions load.
         listOf(views.spinnerFieldKey, views.editYear, views.editMonth, views.editDay,
-            views.editDescription, views.editNewValue).forEach { it.isSaveEnabled = false }
+            views.editDescription).forEach { it.isSaveEnabled = false }
         views.spinnerFieldKey.isEnabled = false
         views.spinnerFieldKey.adapter = labels(listOf(getString(R.string.state_change_fields_loading)))
-        views.layoutNewValue.visibility = View.GONE
+        views.valueEditor.root.visibility = View.GONE
 
         return MaterialAlertDialogBuilder(requireContext())
             .setTitle(if (source == null) R.string.add_state_change else R.string.edit_state_change)
@@ -120,10 +113,10 @@ internal class StateChangeEditDialog : DialogFragment() {
             views.spinnerFieldKey.isEnabled = true
             val index = choices.indexOfFirst { it.key == initialKey }.coerceAtLeast(0)
             views.spinnerFieldKey.setSelection(index)
-            select(views, choices[index])
+            select(choices[index])
             views.spinnerFieldKey.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    choices.getOrNull(position)?.let { select(views, it) }
+                    choices.getOrNull(position)?.let(::select)
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
@@ -133,126 +126,35 @@ internal class StateChangeEditDialog : DialogFragment() {
 
     private fun rememberValue() {
         val key = selected?.key ?: return
-        readValue?.invoke()?.let { drafts.putString(key, it) }
-        colorInput?.let { colorDrafts.putString(key, it.editorSnapshot()) }
+        valueEditor?.let {
+            drafts.putString(key, it.raw)
+            colorDrafts.putString(key, it.colorSnapshot)
+        }
     }
 
-    private fun select(views: DialogStateChangeBinding, choice: Choice) {
+    private fun select(choice: Choice) {
         if (selected == choice) return
         rememberValue()
         selected = choice
-        readValue = null
-        colorInput = null
-        views.typedValueContainer.removeAllViews()
-        views.typedValueContainer.visibility = View.GONE
-        views.typedValueError.visibility = View.GONE
-        views.layoutNewValue.visibility = View.GONE
-        views.layoutNewValue.error = null
-        val key = choice.key ?: return
-        val raw = drafts.getString(key).orEmpty()
+        val editor = valueEditor ?: return
+        val key = choice.key
         val field = choice.field
-        val structured = field?.takeIf { it.fieldType == FieldType.TEXT || it.fieldType == FieldType.BODY_SIZE }
-            ?.let(StructuredInputConfig::effectiveFor)
-        when {
-            field?.fieldType == FieldType.COLOR -> bindColor(views, field, raw)
-            field != null && structured != null && structured.enabled && structured.parts.isNotEmpty() &&
-                (raw.isBlank() || structured.displayValue(raw) != null) -> bindParts(views, field, structured, raw)
-            else -> bindText(views, choice, raw)
-        }
-    }
-
-    private fun bindText(views: DialogStateChangeBinding, choice: Choice, raw: String) {
-        views.layoutNewValue.visibility = View.VISIBLE
-        val input = views.editNewValue
-        val field = choice.field
-        val numeric = field?.fieldType == FieldType.NUMBER ||
-            choice.key in setOf(CharacterStateChange.KEY_BIRTH, CharacterStateChange.KEY_DEATH)
-        // Keep the stored text editable if a legacy numeric row contains non-numeric text.
-        input.inputType = if (numeric && fitsNumericInput(raw)) SIGNED_NUMBER
-            else InputType.TYPE_CLASS_TEXT
-        input.setText(raw, false)
-        readValue = { input.text.toString() }
-
-        val options = when (field?.fieldType) {
-            FieldType.SELECT -> FieldOptionParser.parseSelectOptions(field.config)
-            FieldType.GRADE -> FieldOptionParser.parseGradeOptions(field.config)
-            else -> emptyList()
-        }
-        val labels = if (choice.key == CharacterStateChange.KEY_ALIVE) listOf(
-            getString(R.string.alive), getString(R.string.dead), getString(R.string.unknown)
-        ) else options
-        val values = if (choice.key == CharacterStateChange.KEY_ALIVE) listOf(
-            CharacterStateChange.ALIVE_MARKER_ALIVE, CharacterStateChange.ALIVE_MARKER_DEAD,
-            CharacterStateChange.ALIVE_MARKER_UNKNOWN
-        ) else options
-        views.layoutNewValue.endIconMode = if (labels.isEmpty()) TextInputLayout.END_ICON_NONE else TextInputLayout.END_ICON_CUSTOM
-        if (labels.isNotEmpty()) {
-            views.layoutNewValue.setEndIconDrawable(R.drawable.ic_arrow_down)
-            views.layoutNewValue.endIconContentDescription = getString(R.string.state_change_value_choices)
-            views.layoutNewValue.setEndIconOnClickListener {
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(choice.label)
-                    .setItems(labels.toTypedArray()) { _, index -> input.setText(values[index], false) }
-                    .show()
-            }
-        }
-    }
-
-    private fun bindParts(
-        views: DialogStateChangeBinding, field: FieldDefinition, config: StructuredInputConfig, raw: String
-    ) {
-        val baseline = config.splitValue(raw).map { it.second }
-        views.typedValueContainer.visibility = View.VISIBLE
-        val inputs = config.parts.mapIndexed { index, part ->
-            val layout = TextInputLayout(requireContext()).apply {
-                hint = part.label
-                suffixText = part.suffix
-            }
-            TextInputEditText(requireContext()).apply {
-                inputType = if (part.inputType == "number" && fitsNumericInput(baseline[index])) SIGNED_NUMBER
-                    else InputType.TYPE_CLASS_TEXT
-                setText(baseline[index])
-                layout.addView(this)
-                views.typedValueContainer.addView(layout)
-            }
-        }
-        readValue = {
-            val parts = inputs.map { it.text.toString().trim() }
-            when {
-                parts == baseline -> raw
-                parts.all { it.isEmpty() } -> ""
-                else -> config.joinValues(parts).let {
-                    if (BirthDateFormat.isBirthDateField(field)) BirthDateFormat.canonicalOrNull(it) ?: it else it
-                }
-            }
-        }
-    }
-
-    private fun bindColor(views: DialogStateChangeBinding, field: FieldDefinition, raw: String) {
-        val config = ColorFieldConfig.fromConfig(field.config)
-        val editor = ColorFieldInput(requireContext(), field.name, config, { target ->
-            val current = colorInput ?: return@ColorFieldInput
-            ColorPickerSheet.open(
-                childFragmentManager, field, current.raw, allowName = false,
-                initialTarget = target, editorSnapshot = current.editorSnapshot()
+        editor.bind(key, choice.label, field, key?.let(drafts::getString).orEmpty(), key?.let(colorDrafts::getString)) { target ->
+            if (field != null) ColorPickerSheet.open(
+                childFragmentManager, field, editor.raw, allowName = false,
+                initialTarget = target, editorSnapshot = editor.colorSnapshot
             )
-        }) { views.typedValueError.visibility = View.GONE }
-        editor.setValue(raw)
-        editor.restoreEditorSnapshot(colorDrafts.getString(field.key))
-        colorInput = editor
-        views.typedValueContainer.visibility = View.VISIBLE
-        views.typedValueContainer.addView(editor)
+        }
+        if (field?.fieldType != FieldType.COLOR) return
         childFragmentManager.setFragmentResultListener(ColorPickerSheet.resultKey(field.id), this) { _, result ->
             val value = result.getString(ColorPickerSheet.RESULT_VALUE) ?: return@setFragmentResultListener
             if (selected?.field?.id == field.id) {
-                colorInput?.setValue(value, changedByUser = true)
-                colorInput?.restoreEditorSnapshot(result.getString(ColorPickerSheet.RESULT_EDITOR))
+                valueEditor?.acceptColor(value, result.getString(ColorPickerSheet.RESULT_EDITOR))
             } else {
                 drafts.putString(field.key, value)
                 colorDrafts.putString(field.key, result.getString(ColorPickerSheet.RESULT_EDITOR))
             }
         }
-        readValue = { editor.raw }
     }
 
     private fun submit(views: DialogStateChangeBinding): Boolean {
@@ -280,14 +182,10 @@ internal class StateChangeEditDialog : DialogFragment() {
             return false
         }
         val source = existing
-        val raw = readValue?.invoke().orEmpty()
+        val raw = valueEditor?.raw.orEmpty()
         val value = if (key == source?.fieldKey && raw == source.newValue) raw else raw.trim()
         if (value.isBlank() && (source == null || key != source.fieldKey || value != source.newValue)) {
-            if (views.layoutNewValue.visibility == View.VISIBLE) views.layoutNewValue.showInlineError(getString(R.string.value_required))
-            else {
-                views.typedValueError.setText(R.string.value_required)
-                views.typedValueError.visibility = View.VISIBLE
-            }
+            valueEditor?.showValueRequired()
             return false
         }
         val change = (source ?: CharacterStateChange(characterId = characterId, year = year, fieldKey = key, newValue = value))
@@ -314,8 +212,7 @@ internal class StateChangeEditDialog : DialogFragment() {
 
     override fun onDestroyView() {
         binding = null
-        readValue = null
-        colorInput = null
+        valueEditor = null
         selected = null
         super.onDestroyView()
     }
@@ -332,12 +229,7 @@ internal class StateChangeEditDialog : DialogFragment() {
         private const val DESCRIPTION = "description"
         private const val VALUES = "values"
         private const val COLOR_DRAFTS = "colorDrafts"
-        private const val SIGNED_NUMBER = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or
-            InputType.TYPE_NUMBER_FLAG_DECIMAL
-        private val decimalInput = Regex("[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)")
         private val gson = Gson()
-
-        private fun fitsNumericInput(raw: String) = raw.isEmpty() || decimalInput.matches(raw)
 
         private fun decode(value: String?): CharacterStateChange? =
             value?.let { gson.fromJson(it, CharacterStateChange::class.java) }

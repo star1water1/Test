@@ -41,6 +41,13 @@
             android:textAppearance="@style/TextAppearance.App.Body" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/openTemporalChange"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_change_add" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/chooseHistoryField"
             style="@style/Widget.App.Button.Outlined"
             android:layout_width="match_parent"

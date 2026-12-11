@@ -11,7 +11,6 @@ import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import androidx.room.Upsert
-import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class TemporalRecordDao {
@@ -95,9 +94,6 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId ORDER BY code")
     abstract suspend fun characterRecords(characterId: Long): List<TemporalAttributeRecord>
-
-    @Query("SELECT EXISTS(SELECT 1 FROM temporal_attribute_records WHERE characterId = :characterId)")
-    abstract fun hasCharacterRecords(characterId: Long): Flow<Boolean>
 
     @Query("SELECT code, revision, characterId, characterCode, fieldDefinitionId FROM temporal_attribute_records WHERE code IN (:codes)")
     abstract suspend fun attachmentStates(codes: List<String>): List<AttachmentState>

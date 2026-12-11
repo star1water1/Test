@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -32,6 +33,7 @@ import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
@@ -39,6 +41,7 @@ import com.novelcharacter.app.ui.novel.NovelCalendarDialog
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -211,6 +214,121 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun firstChangeIsAuthoredFromCharacterHistoryAndCanBeReadAtBothBoundaries() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val name = "Flame $suffix"
+        val universe = Universe(name = name)
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Flame", universeId = universeId, standardYear = 0))
+        val characterId = db.characterDao().insert(Character(name = name, novelId = novelId))
+        val formField = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "form", name = "Form", type = FieldType.TEXT.name)
+        )
+        val title = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "rank", name = "Rank", type = FieldType.SELECT.name,
+                config = """{"options":["Knight","Mage"]}""")
+        )
+        val calendar = "first-change-$suffix"
+        val repo = TemporalRecordRepository(db)
+        try {
+            val selection = CalendarSelection.Create(TemporalCalendar(calendar, "Flame calendar"))
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, selection))
+            db.characterFieldValueDao().insert(CharacterFieldValue(characterId = characterId, fieldDefinitionId = formField, value = "Profile"))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalChange)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalChange).performClick()) }
+                await(scenario) { it.findViewById<View>(R.id.addChangeField)?.isEnabled == true }
+                scenario.onActivity { activity ->
+                    assertTrue(activity.findViewById<TextView>(R.id.changeCalendar).text.contains("Flame calendar"))
+                    activity.findViewById<EditText>(R.id.changeYear).setText("0")
+                    activity.findViewById<EditText>(R.id.changeMonth).setText("13")
+                    activity.findViewById<EditText>(R.id.changeDay).setText("32")
+                    assertTrue(activity.findViewById<View>(R.id.addChangeField).performClick())
+                }
+                clickAccessibilityText("Form")
+                await(scenario) { it.findViewById<LinearLayout>(R.id.changeItems)?.childCount == 1 }
+                scenario.onActivity { activity ->
+                    val form = activity.findViewById<LinearLayout>(R.id.changeItems).getChildAt(0)
+                    form.findViewById<View>(R.id.changeAfterValue).findViewById<EditText>(R.id.editNewValue).setText("Ignis")
+                    assertTrue(form.findViewById<View>(R.id.changeBeforeMode).performClick())
+                }
+                clickAccessibilityText(instrumentation.targetContext.getString(R.string.temporal_change_enter_value))
+                await(scenario) { it.findViewById<View>(R.id.changeBeforeValue)?.isShown == true }
+                scenario.onActivity { activity ->
+                    val row = activity.findViewById<LinearLayout>(R.id.changeItems).getChildAt(0)
+                    row.findViewById<View>(R.id.changeBeforeValue).findViewById<EditText>(R.id.editNewValue).setText("Flame")
+                    assertTrue(activity.findViewById<View>(R.id.addChangeField).performClick())
+                }
+                clickAccessibilityText("Rank")
+                await(scenario) { it.findViewById<LinearLayout>(R.id.changeItems)?.childCount == 2 }
+                scenario.onActivity { activity ->
+                    val row = activity.findViewById<LinearLayout>(R.id.changeItems).getChildAt(1)
+                    val layout = row.findViewById<View>(R.id.changeAfterValue)
+                        .findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.layoutNewValue)
+                    assertTrue(layout.findViewById<View>(com.google.android.material.R.id.text_input_end_icon).performClick())
+                }
+                clickAccessibilityText("Mage")
+                await(scenario) {
+                    val row = it.findViewById<LinearLayout>(R.id.changeItems)?.getChildAt(1)
+                    row?.findViewById<View>(R.id.changeAfterValue)
+                        ?.findViewById<EditText>(R.id.editNewValue)?.text?.toString() == "Mage"
+                }
+                scenario.recreate()
+                await(scenario) { it.findViewById<View>(R.id.reviewChange)?.isEnabled == true }
+                scenario.onActivity {
+                    assertEquals("0", it.findViewById<EditText>(R.id.changeYear).text.toString())
+                    assertTrue(it.findViewById<View>(R.id.reviewChange).performClick())
+                }
+                val savedValue = instrumentation.targetContext.getString(R.string.temporal_change_after_mode, "Ignis")
+                awaitAccessibilityText(savedValue, matchWhole = false)
+                assertTrue(repo.history(characterId).isEmpty())
+                clickAccessibilityText(instrumentation.targetContext.getString(R.string.save))
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.chooseHistoryField)?.isShown == true }
+                scenario.onActivity {
+                    assertTrue(historyView(it)!!.findViewById<View>(R.id.chooseHistoryField).performClick())
+                }
+                clickAccessibilityText("Form")
+                await(scenario) { activity -> historyView(activity)?.findViewById<View>(R.id.resolveHistoryDate)?.isEnabled == true }
+                scenario.onActivity {
+                    val history = checkNotNull(historyView(it))
+                    history.findViewById<EditText>(R.id.historyYear).setText("0")
+                    history.findViewById<EditText>(R.id.historyMonth).setText("13")
+                    history.findViewById<EditText>(R.id.historyDay).setText("32")
+                    assertTrue(history.findViewById<View>(R.id.resolveHistoryDate).performClick())
+                }
+                await(scenario) { historyResult(it)?.contains("Ignis") == true }
+            }
+            val history = repo.history(characterId)
+            val basis = history.flatMap { it.entries }.map { it.basis }.distinct().single()
+            assertEquals(calendar, basis.calendarCode)
+            assertEquals(0, basis.year)
+            assertEquals(13, basis.month)
+            assertEquals(32, basis.day)
+            assertEquals(Value.Text("Flame"), (repo.resolve(Target(characterId, formField),
+                Time.Occurrence(basis.code, Phase.BEFORE)) as Result.Determined).value)
+            assertEquals(Value.Text("Ignis"), (repo.resolve(Target(characterId, formField),
+                Time.Occurrence(basis.code, Phase.AFTER)) as Result.Determined).value)
+            assertEquals(Value.Text("Mage"), history.single { it.definition?.id == title }.entries.single().value)
+            assertEquals("Profile", db.characterFieldValueDao().getValuesByCharacterList(characterId).single().value)
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
     fun workCalendarDialogRestoresTheDraftAndRequiresReviewBeforeChangingTheDefault() = runBlocking {
         val suffix = UUID.randomUUID().toString()
         val original = "work-calendar-$suffix"
@@ -235,6 +353,7 @@ class CharacterTimeViewTest {
                     assertTrue(calendarDialog(it)!!.findViewById<View>(R.id.selectCalendar)!!.performClick())
                 }
                 clickAccessibilityText(instrumentation.targetContext.getString(R.string.novel_temporal_calendar_create))
+                await(scenario) { calendarDialog(it)?.findViewById<View>(R.id.calendarName)?.isShown == true }
                 scenario.onActivity {
                     calendarDialog(it)!!.findViewById<EditText>(R.id.calendarName)!!.setText(name)
                 }
@@ -405,6 +524,11 @@ class CharacterTimeViewTest {
 
     private fun clickAccessibilityText(text: String) {
         val node = awaitAccessibilityText(text)
+        val clickable = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+        if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+            instrumentation.waitForIdleSync()
+            return
+        }
         val bounds = Rect().also(node::getBoundsInScreen)
         val time = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -412,15 +536,21 @@ class CharacterTimeViewTest {
                 bounds.exactCenterX(), bounds.exactCenterY(), 0)
             try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
         }
+        instrumentation.waitForIdleSync()
     }
 
-    private fun awaitAccessibilityText(text: String): AccessibilityNodeInfo {
+    private fun awaitAccessibilityText(text: String, matchWhole: Boolean = true): AccessibilityNodeInfo {
         val deadline = SystemClock.elapsedRealtime() + 5_000
         while (SystemClock.elapsedRealtime() < deadline) {
             instrumentation.uiAutomation.windows.asSequence()
                 .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedWith(compareByDescending<AccessibilityWindowInfo> { it.isActive }.thenByDescending { it.layer })
                 .flatMap { it.root?.findAccessibilityNodeInfosByText(text).orEmpty().asSequence() }
-                .firstOrNull { it.isVisibleToUser && it.text?.toString() == text }
+                .firstOrNull {
+                    it.isVisibleToUser && it.text?.toString()?.let { value ->
+                        if (matchWhole) value == text else text in value
+                    } == true
+                }
                 ?.let { return it }
             Thread.sleep(40)
         }
