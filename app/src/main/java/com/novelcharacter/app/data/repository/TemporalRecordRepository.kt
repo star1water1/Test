@@ -180,7 +180,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class TimelineEntry(val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String)
 
     data class TimelineFilter(
-        val novelId: Long?, val characterId: Long?, val kind: Kind?, val years: IntRange, val search: String = ""
+        val novelId: Long?, val characterId: Long?, val kind: Kind?, val years: IntRange, val search: String = "",
+        val calendarCode: String? = null, val includeUndated: Boolean = true
     )
 
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
@@ -799,7 +800,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     ).map { historyTimeEvidence(characterId) }
 
     fun observeTimelineRecords(filter: TimelineFilter) = dao.observeTimelineRows(
-        filter.novelId, filter.characterId, filter.kind?.name, filter.years.first, filter.years.last
+        filter.novelId, filter.characterId, filter.kind?.name, filter.years.first, filter.years.last,
+        filter.calendarCode, filter.includeUndated
     ).map { rows ->
         val query = filter.search.trim()
         rows.asSequence().filter {

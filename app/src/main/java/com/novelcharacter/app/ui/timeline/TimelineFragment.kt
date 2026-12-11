@@ -63,6 +63,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         const val ZOOM_INDIVIDUAL_EVENTS = 4
         const val DEFAULT_ZOOM = 4
         const val SAVED_CONTENT = "timelineContent"
+        const val SAVED_RECORD_WINDOW = "timelineRecordWindow"
     }
     private var pendingScrollToYear = false
 
@@ -93,6 +94,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         savedInstanceState?.getString(SAVED_CONTENT)?.let { name ->
             Content.entries.firstOrNull { it.name == name }?.let(viewModel::selectContent)
         }
+        savedInstanceState?.getBundle(SAVED_RECORD_WINDOW)?.let { viewModel.setRecordWindow(TimelineRecordDateDialog.readWindow(it)) }
 
         // 푸시 목적지(대시보드·검색·딥링크 진입) — 업 버튼은 디스패처 경유로 뒤로가기와 동일 동작
         binding.toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
@@ -105,6 +107,13 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             when (item.itemId) {
                 R.id.action_timeline_content -> {
                     chooseTimelineContent()
+                    true
+                }
+                R.id.action_timeline_record_dates -> {
+                    if (showingRecords && !childFragmentManager.isStateSaved &&
+                        childFragmentManager.findFragmentByTag(TimelineRecordDateDialog.TAG) == null
+                    ) TimelineRecordDateDialog.newInstance(viewModel.recordWindow.value)
+                        .showNow(childFragmentManager, TimelineRecordDateDialog.TAG)
                     true
                 }
                 R.id.action_reorder -> {
@@ -131,6 +140,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
             findNavController().navigateSafe(R.id.timelineFragment, R.id.temporalChangeFragment, result)
         }
+        childFragmentManager.setFragmentResultListener(TimelineRecordDateDialog.RESULT, viewLifecycleOwner) { _, result ->
+            viewModel.setRecordWindow(TimelineRecordDateDialog.readWindow(result))
+        }
 
         // 간편 사건 추가 결과 수신 (DialogFragment — 회전/재생성에도 안전)
         childFragmentManager.setFragmentResultListener(
@@ -153,6 +165,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(SAVED_CONTENT, viewModel.content.value?.name)
+        viewModel.recordWindow.value?.let { outState.putBundle(SAVED_RECORD_WINDOW, TimelineRecordDateDialog.bundle(it)) }
     }
 
     /**
@@ -279,6 +292,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.toolbar.title = if (records) getString(R.string.timeline_content_heading, getString(content.title))
             else getString(R.string.tab_timeline)
         binding.toolbar.menu.findItem(R.id.action_reorder)?.isVisible = !records
+        binding.toolbar.menu.findItem(R.id.action_timeline_record_dates)?.isVisible = records
+        renderRecordWindow()
         binding.zoomControlLayout.isVisible = !records
         binding.eventDensityBar.isVisible = !records
         binding.yearSlider.isVisible = !records
@@ -300,7 +315,15 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             result.isFailure -> R.string.temporal_history_error
             else -> R.string.timeline_temporal_empty
         })
-        binding.emptyHint.text = if (result?.isSuccess == true) getString(R.string.timeline_temporal_empty_hint) else ""
+        binding.emptyHint.text = if (result?.isSuccess == true) getString(
+            if (viewModel.recordWindow.value != null) R.string.timeline_records_window_empty_hint else R.string.timeline_temporal_empty_hint
+        ) else ""
+    }
+
+    private fun renderRecordWindow() {
+        binding.toolbar.subtitle = viewModel.recordWindow.value?.takeIf { showingRecords }?.let {
+            getString(R.string.timeline_records_date_window, it.calendar.name, it.years.first, it.years.last)
+        }
     }
 
     private fun renderEvents(events: List<TimelineEvent>) {
@@ -675,6 +698,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
 
         viewModel.content.observe(viewLifecycleOwner, ::renderTimelineContent)
+        viewModel.recordWindow.observe(viewLifecycleOwner) { renderRecordWindow() }
         viewModel.recordRows.observe(viewLifecycleOwner) { renderTimelineRecords() }
 
         // Observe display list (검색 결과에 표시 순서를 입힌 것 — B-47)

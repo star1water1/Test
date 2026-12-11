@@ -145,13 +145,15 @@ abstract class TemporalRecordDao {
           AND (:novelId IS NULL OR c.novelId = :novelId)
           AND (:characterId IS NULL OR r.characterId = :characterId)
           AND (:kind IS NULL OR r.kind = :kind)
-          AND (b.year IS NULL OR b.year BETWEEN :startYear AND :endYear)
+          AND (:calendarCode IS NULL OR b.calendarCode = :calendarCode)
+          AND ((:includeUndated AND b.year IS NULL) OR b.year BETWEEN :startYear AND :endYear)
         ORDER BY calendar.name, b.calendarCode, b.year IS NULL, b.year,
                  (b.kind = 'PERIOD_END' AND b.month IS NULL), b.month,
                  (b.kind = 'PERIOD_END' AND b.day IS NULL), b.day, b.kind = 'PERIOD_END', r.code
     """)
     abstract fun observeTimelineRows(
-        novelId: Long?, characterId: Long?, kind: String?, startYear: Int, endYear: Int
+        novelId: Long?, characterId: Long?, kind: String?, startYear: Int, endYear: Int,
+        calendarCode: String?, includeUndated: Boolean
     ): Flow<List<TemporalTimelineRow>>
 
     @Query("SELECT code FROM temporal_attribute_records WHERE code IN (:codes)")

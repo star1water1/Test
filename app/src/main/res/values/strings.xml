@@ -246,6 +246,15 @@
     <string name="timeline_temporal_search">캐릭터, 속성, 값 또는 메모 검색</string>
     <string name="timeline_temporal_empty">표시할 시점 기록이 없습니다.</string>
     <string name="timeline_temporal_empty_hint">선택한 작품이나 캐릭터, 기록 종류와 검색어를 확인하세요.</string>
+    <string name="timeline_records_dates">시점 기록 날짜 범위</string>
+    <string name="timeline_records_start_year">시작 연도</string>
+    <string name="timeline_records_end_year">끝 연도</string>
+    <string name="timeline_records_include_undated">선택한 달력의 날짜 미정 기록도 보기</string>
+    <string name="timeline_records_clear_dates">전체 달력과 날짜 보기</string>
+    <string name="timeline_records_no_calendars">등록된 달력이 없습니다.</string>
+    <string name="timeline_records_year_order">끝 연도는 시작 연도와 같거나 이후여야 합니다.</string>
+    <string name="timeline_records_date_window">%1$s · %2$d~%3$d년</string>
+    <string name="timeline_records_window_empty_hint">선택한 달력이나 연도 범위에 기록이 있는지 확인하세요.</string>
     <string name="temporal_history_selected_record">선택한 기록\n%1$s</string>
     <string name="temporal_change_add">변화 기록 추가</string>
     <string name="temporal_change_add_field">속성 추가</string>

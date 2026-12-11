@@ -7,6 +7,7 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineEvent
 import android.util.Log
 import androidx.room.withTransaction
@@ -37,9 +38,12 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION)
     }
 
+    internal data class RecordWindow(val calendar: TemporalCalendar, val years: IntRange, val includeUndated: Boolean)
+
     private val app = application as NovelCharacterApp
     private val db = app.database
     private val timelineRepository = app.timelineRepository
+    private val temporalRecords = TemporalRecordRepository(db)
     private val novelRepository = app.novelRepository
     private val characterRepository = app.characterRepository
     private val universeRepository = app.universeRepository
@@ -301,23 +305,30 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     internal val content: LiveData<Content> = _content
     internal fun selectContent(value: Content) { _content.value = value }
 
+    private val _recordWindow = MutableLiveData<RecordWindow?>(null)
+    internal val recordWindow: LiveData<RecordWindow?> = _recordWindow
+    internal fun setRecordWindow(window: RecordWindow?) { _recordWindow.value = window }
+
     private val recordFilter = MediatorLiveData<TimelineFilter?>().apply {
         fun refresh() {
             val content = _content.value ?: Content.EVENTS
+            val window = _recordWindow.value
             value = if (content == Content.EVENTS) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
-                content.kind, Int.MIN_VALUE..Int.MAX_VALUE, _searchQuery.value.orEmpty())
+                content.kind, window?.years ?: (Int.MIN_VALUE..Int.MAX_VALUE), _searchQuery.value.orEmpty(),
+                window?.calendar?.code, window?.includeUndated ?: true)
         }
         addSource(_content) { refresh() }
         addSource(_filterNovelId) { refresh() }
         addSource(_filterCharacterId) { refresh() }
         addSource(_searchQuery) { refresh() }
+        addSource(_recordWindow) { refresh() }
     }.distinctUntilChanged()
 
     internal val recordRows: LiveData<Result<List<TimelineEntry>>?> = recordFilter.switchMap { filter ->
         liveData {
             val state = this
             emit(null)
-            if (filter != null) TemporalRecordRepository(db).observeTimelineRecords(filter)
+            if (filter != null) temporalRecords.observeTimelineRecords(filter)
                 .catch { error ->
                     Log.w("TimelineViewModel", "Reading timeline records", error)
                     state.emit(Result.failure(error))

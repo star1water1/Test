@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
@@ -42,6 +43,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
 import com.novelcharacter.app.ui.novel.NovelCalendarDialog
+import com.novelcharacter.app.ui.timeline.TimelineRecordDateDialog
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -625,6 +627,16 @@ class CharacterTimeViewTest {
                         timeline(activity)?.findViewById<MaterialToolbar>(R.id.toolbar)?.title == title
                     }
                 }
+                fun dateFilter(activity: MainActivity): AlertDialog? = (navHost(activity).childFragmentManager
+                    .primaryNavigationFragment?.childFragmentManager?.findFragmentByTag(TimelineRecordDateDialog.TAG)
+                    as? DialogFragment)?.dialog as? AlertDialog
+                fun openDateFilter() {
+                    scenario.onActivity {
+                        val menu = checkNotNull(timeline(it)?.findViewById<MaterialToolbar>(R.id.toolbar)).menu
+                        assertTrue(menu.performIdentifierAction(R.id.action_timeline_record_dates, 0))
+                    }
+                    await(scenario) { dateFilter(it)?.findViewById<View>(R.id.recordWindowCalendar)?.isEnabled == true }
+                }
                 scenario.onActivity { navHost(it).navController.navigate(R.id.timelineFragment) }
                 await(scenario) { timeline(it)?.findViewById<View>(R.id.searchEdit)?.isShown == true }
                 scenario.onActivity { activity ->
@@ -635,7 +647,24 @@ class CharacterTimeViewTest {
                 selectRecords(R.string.temporal_history_observation)
                 scenario.onActivity { timeline(it)!!.findViewById<EditText>(R.id.searchEdit).setText(memo) }
                 await(scenario) { confirmationRow(it)?.isShown == true }
+                openDateFilter()
+                scenario.onActivity { assertTrue(dateFilter(it)!!.findViewById<View>(R.id.recordWindowCalendar)!!.performClick()) }
+                clickAccessibilityText("Timeline clock")
+                scenario.onActivity {
+                    val dialog = checkNotNull(dateFilter(it))
+                    dialog.findViewById<EditText>(R.id.recordWindowStart)!!.setText("-1")
+                    dialog.findViewById<EditText>(R.id.recordWindowEnd)!!.setText("0")
+                    dialog.findViewById<CheckBox>(R.id.recordWindowUndated)!!.isChecked = false
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
                 scenario.recreate()
+                await(scenario) { activity ->
+                    timeline(activity)?.findViewById<MaterialToolbar>(R.id.toolbar)?.subtitle ==
+                        activity.getString(R.string.timeline_records_date_window, "Timeline clock", -1, 0) &&
+                        timeline(activity)?.findViewById<TextView>(R.id.emptyTitle)?.text == activity.getString(R.string.timeline_temporal_empty)
+                }
+                openDateFilter()
+                scenario.onActivity { assertTrue(dateFilter(it)!!.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()) }
                 await(scenario) { confirmationRow(it)?.isShown == true }
                 scenario.onActivity {
                     val row = checkNotNull(confirmationRow(it))
