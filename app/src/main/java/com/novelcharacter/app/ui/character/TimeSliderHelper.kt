@@ -11,7 +11,7 @@ import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.ui.common.applyRange
 import com.novelcharacter.app.util.SliderRange
-import com.novelcharacter.app.util.StateChangeDisplay
+import com.novelcharacter.app.util.LegacyStateChangeTime
 import com.novelcharacter.app.util.TimeStateResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,7 +74,7 @@ class TimeSliderHelper(
 
     fun bindChanges(records: List<CharacterStateChange>) {
         changes = records
-        val years = records.mapNotNull(StateChangeDisplay::timelineYear)
+        val years = records.mapNotNull(LegacyStateChangeTime::timelineYear)
         val min = years.minOrNull()
         val max = years.maxOrNull()
         recordedYears = if (min != null && max != null) min..max else null

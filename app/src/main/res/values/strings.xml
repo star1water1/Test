@@ -141,6 +141,9 @@
     <string name="state_changes">상태 변화</string>
     <string name="add_state_change">상태 변화 추가</string>
     <string name="state_change_choose_field">변화한 항목 선택</string>
+    <string name="state_change_fields_loading">변화 항목을 불러오는 중</string>
+    <string name="state_change_fields_unavailable">캐릭터의 변화 항목을 불러올 수 없습니다.</string>
+    <string name="state_change_value_choices">값 선택지 보기</string>
     <string name="edit_state_change">상태 변화 편집</string>
     <string name="no_state_changes">등록된 상태 변화가 없습니다</string>
     <string name="time_view">시점 보기</string>

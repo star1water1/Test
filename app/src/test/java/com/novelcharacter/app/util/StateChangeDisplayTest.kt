@@ -75,11 +75,20 @@ class StateChangeDisplayTest {
 
     @Test
     fun `timeline range uses the role of a zero year record`() {
-        assertEquals(0, StateChangeDisplay.timelineYear(row("status", 0, "knight")))
-        assertEquals(-42, StateChangeDisplay.timelineYear(row("status", -42, "squire")))
-        assertNull(StateChangeDisplay.timelineYear(row(CharacterStateChange.KEY_BIRTH, 0, "0", 12, 7)))
-        assertNull(StateChangeDisplay.timelineYear(row(CharacterStateChange.KEY_ALIVE, 0, "alive")))
-        assertNull(StateChangeDisplay.timelineYear(row(StandardYearLink.KEY, 0, "off")))
-        assertNull(StateChangeDisplay.timelineYear(row(DeathWhileAliveLink.KEY, 42, "auto")))
+        assertEquals(0, LegacyStateChangeTime.timelineYear(row("status", 0, "knight")))
+        assertEquals(-42, LegacyStateChangeTime.timelineYear(row("status", -42, "squire")))
+        val birthday = row(CharacterStateChange.KEY_BIRTH, 0, "0", 12, 7)
+        val baseline = row(CharacterStateChange.KEY_ALIVE, 0, "alive")
+        val setting = row(DeathWhileAliveLink.KEY, 42, "auto")
+        val unknown = row("__unknown", 42, "raw")
+        assertNull(LegacyStateChangeTime.timelineYear(birthday))
+        assertNull(LegacyStateChangeTime.timelineYear(baseline))
+        assertNull(LegacyStateChangeTime.timelineYear(row(StandardYearLink.KEY, 0, "off")))
+        assertNull(LegacyStateChangeTime.timelineYear(setting))
+        assertNull(LegacyStateChangeTime.timelineYear(unknown))
+        assertEquals(LegacyStateChangeTime.DateKind.LEGACY_UNKNOWN_YEAR, LegacyStateChangeTime.dateKind(birthday))
+        assertEquals(LegacyStateChangeTime.Role.BASELINE_ALIVE, LegacyStateChangeTime.role(baseline))
+        assertEquals(LegacyStateChangeTime.Role.SETTING, LegacyStateChangeTime.role(setting))
+        assertEquals(LegacyStateChangeTime.DateKind.UNRESOLVED, LegacyStateChangeTime.dateKind(unknown))
     }
 }

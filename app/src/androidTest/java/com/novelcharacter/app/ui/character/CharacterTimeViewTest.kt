@@ -1,9 +1,13 @@
 package com.novelcharacter.app.ui.character
 
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
@@ -102,6 +106,136 @@ class CharacterTimeViewTest {
                 db.universeDao().delete(universe.copy(id = universeId))
             }
         }
+    }
+
+    @Test
+    fun changeEditorOffersConfiguredValuesAndRestoresDraftBeforeSaving() = runBlocking {
+        val universe = Universe(name = "Change editor ${UUID.randomUUID()}")
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Change editor", universeId = universeId))
+        val characterId = db.characterDao().insert(Character(name = "Change editor", novelId = novelId))
+        try {
+            db.fieldDefinitionDao().insert(
+                FieldDefinition(
+                    universeId = universeId, key = "title", name = "Change test title",
+                    type = FieldType.SELECT.name, config = """{"options":["Squire","Knight"]}"""
+                )
+            )
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    navHost(activity).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId))
+                }
+                await(scenario) { it.findViewById<View>(R.id.btnAddStateChange) != null }
+                scenario.onActivity { it.findViewById<View>(R.id.btnAddStateChange).performClick() }
+                await(scenario) { editor(it)?.findViewById<Spinner>(R.id.spinnerFieldKey)?.isEnabled == true }
+                scenario.onActivity { activity ->
+                    val dialog = editor(activity)!!
+                    val fields = dialog.findViewById<Spinner>(R.id.spinnerFieldKey)!!
+                    fields.setSelection((0 until fields.count).single { fields.getItemAtPosition(it) == "Change test title" })
+                    dialog.findViewById<EditText>(R.id.editYear)!!.setText("1284")
+                }
+                await(scenario) { editor(it)?.findViewById<View>(R.id.layoutNewValue)?.isShown == true }
+                scenario.onActivity { activity ->
+                    val layout = editor(activity)!!.findViewById<View>(R.id.layoutNewValue)!!
+                    val icon = layout.findViewById<View>(com.google.android.material.R.id.text_input_end_icon)
+                    assertTrue(icon.isShown && icon.performClick())
+                }
+                val knight = awaitAccessibilityText("Knight")
+                val bounds = Rect().also(knight::getBoundsInScreen)
+                val time = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
+                        bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                }
+                await(scenario) { editor(it)?.findViewById<EditText>(R.id.editNewValue)?.text?.toString() == "Knight" }
+
+                scenario.recreate()
+                await(scenario) {
+                    val dialog = editor(it)
+                    dialog?.findViewById<Spinner>(R.id.spinnerFieldKey)?.selectedItem == "Change test title" &&
+                        dialog.findViewById<EditText>(R.id.editNewValue)?.text?.toString() == "Knight"
+                }
+                scenario.onActivity { activity ->
+                    val dialog = editor(activity)!!
+                    assertEquals("1284", dialog.findViewById<EditText>(R.id.editYear)!!.text.toString())
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) { activity ->
+                    val list = activity.findViewById<View>(R.id.stateChangesRecyclerView)
+                    list != null && list.visibility == View.VISIBLE
+                }
+                val record = db.characterStateChangeDao().getChangesByCharacterList(characterId).single()
+                assertEquals("title", record.fieldKey)
+                assertEquals(1284, record.year)
+                assertEquals("Knight", record.newValue)
+            }
+        } finally {
+            db.withTransaction {
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+            }
+        }
+    }
+
+    @Test
+    fun correctingTheDateOfAnOrphanRecordPreservesItsIdentityAndRawValue() = runBlocking {
+        val characterId = db.characterDao().insert(Character(name = "Time test ${UUID.randomUUID()}"))
+        val source = CharacterStateChange(
+            characterId = characterId, year = 1200, fieldKey = "missing_${UUID.randomUUID()}",
+            newValue = "  legacy value  ", description = "  original note  "
+        )
+        val id = db.characterStateChangeDao().insert(source)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    navHost(activity).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId))
+                }
+                await(scenario) {
+                    it.findViewById<ViewGroup>(R.id.stateChangesRecyclerView)?.childCount?.let { count -> count > 0 } == true
+                }
+                scenario.onActivity { activity ->
+                    val detail = navHost(activity).childFragmentManager.primaryNavigationFragment!!
+                    StateChangeEditDialog.newInstance(characterId, source.copy(id = id), "Removed field")
+                        .showNow(detail.childFragmentManager, StateChangeEditDialog.TAG)
+                }
+                await(scenario) { editor(it)?.findViewById<Spinner>(R.id.spinnerFieldKey)?.isEnabled == true }
+                scenario.onActivity { activity ->
+                    val dialog = editor(activity)!!
+                    assertEquals(source.newValue, dialog.findViewById<EditText>(R.id.editNewValue)!!.text.toString())
+                    dialog.findViewById<EditText>(R.id.editYear)!!.setText("1250")
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                val deadline = SystemClock.elapsedRealtime() + 5_000
+                var record = db.characterStateChangeDao().getChangesByCharacterList(characterId).single()
+                while (record.year != 1250 && SystemClock.elapsedRealtime() < deadline) {
+                    kotlinx.coroutines.delay(30)
+                    record = db.characterStateChangeDao().getChangesByCharacterList(characterId).single()
+                }
+                assertEquals(source.copy(id = id, year = 1250), record)
+            }
+        } finally {
+            db.characterDao().deleteById(characterId)
+        }
+    }
+
+    private fun editor(activity: MainActivity): AlertDialog? {
+        val detail = navHost(activity).childFragmentManager.primaryNavigationFragment
+        val fragment = detail?.childFragmentManager?.findFragmentByTag(StateChangeEditDialog.TAG) as? StateChangeEditDialog
+        return fragment?.dialog as? AlertDialog
+    }
+
+    private fun awaitAccessibilityText(text: String): AccessibilityNodeInfo {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            instrumentation.uiAutomation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { it.text?.toString() == text }
+                ?.let { return it }
+            Thread.sleep(40)
+        }
+        error("The dialog option was not available: $text")
     }
 
     private fun navHost(activity: MainActivity) =

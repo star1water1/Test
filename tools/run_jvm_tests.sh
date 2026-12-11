@@ -376,6 +376,7 @@ $MAIN/util/FieldDeleteScope.kt
 $MAIN/util/SpinnerChoice.kt
 $MAIN/util/SpinnerChangeGate.kt
 $MAIN/util/StateChangeFieldNames.kt
+$MAIN/util/LegacyStateChangeTime.kt
 $MAIN/util/StateChangeDisplay.kt
 $MAIN/util/TimelineViewport.kt
 $MAIN/util/SilhouetteRebindRule.kt

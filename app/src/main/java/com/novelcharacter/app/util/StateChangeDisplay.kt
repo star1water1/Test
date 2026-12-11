@@ -20,25 +20,18 @@ object StateChangeDisplay {
 
     /** 연도 없는 생존 표식 행인가 — 목록의 연도 칸에 0 대신 '기본'을 적을 자리. */
     fun isAliveBaseline(change: CharacterStateChange): Boolean =
-        change.fieldKey == CharacterStateChange.KEY_ALIVE &&
-            change.year == 0 && change.month == null && change.day == null
+        LegacyStateChangeTime.role(change) == LegacyStateChangeTime.Role.BASELINE_ALIVE
 
     /**
      * **해를 모르는 탄생·사망 행**인가 (실기기 2026.12.04 — 노트20의 실제 데이터 42명).
      *
      * 출생연도 없이 생일만 적으면 `__birth` 행이 `year = 0`·값 `"0"`으로 저장된다
      * (`SemanticFieldSyncHelper`의 BIRTH_DATE 갈래 — 이 앱에서 탄생·사망 행의 0은 '해 미상'이다:
-     * `TimeSliderHelper`·관계도가 `year != 0`으로 거르고, 동기화도 0을 해로 쓰지 않는다).
+     * 조회 범위는 [LegacyStateChangeTime]에서 이 역할을 먼저 구별하고, 동기화도 0을 해로 쓰지 않는다).
      * 목록은 그것을 그대로 적어 **`0.12.7 · 탄생→0`**이 보였다 — 0년에 태어나 값이 0인 것처럼.
      */
     fun isUndatedLife(change: CharacterStateChange): Boolean =
-        (change.fieldKey == CharacterStateChange.KEY_BIRTH || change.fieldKey == CharacterStateChange.KEY_DEATH) &&
-            change.year == 0
-
-    fun timelineYear(change: CharacterStateChange): Int? =
-        if (StateChangeFieldNames.isInternalFlag(change.fieldKey) ||
-            isAliveBaseline(change) || isUndatedLife(change)
-        ) null else change.year
+        LegacyStateChangeTime.dateKind(change) == LegacyStateChangeTime.DateKind.LEGACY_UNKNOWN_YEAR
 
     /**
      * 목록의 연도 칸. 번역 글자는 호출부가 리소스에서 넘긴다.

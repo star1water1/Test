@@ -239,6 +239,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             binding = binding.stateChangesSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
+            fragmentManager = childFragmentManager,
             characterId = characterId,
             contextGetter = { requireContext() },
             getString = { id -> getString(id) },
