@@ -6,8 +6,10 @@ import androidx.room.withTransaction
 import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.data.model.DuelGradeRef
+import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.GradeSystemRef
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.ImagePathMatch
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.SqlInChunks
@@ -87,7 +89,9 @@ class WorldPackageImporter(context: Context) {
                                 copyWithLimit(input, bos, MAX_JSON_ENTRY_SIZE)
                             }
                             if (copied > MAX_JSON_ENTRY_SIZE) return ReadResult.TooLarge
-                            jsonEntries[name] = bos.toString(Charsets.UTF_8.name())
+                            if (jsonEntries.put(name, bos.toString(Charsets.UTF_8.name())) != null) {
+                                return ReadResult.Failed(WorldPackageParseResult.Malformed(name))
+                            }
                         }
                         name.startsWith(WorldPackageEntries.IMAGES_PREFIX) -> {
                             if (imageCount >= MAX_IMAGE_ENTRY_COUNT) return ReadResult.ImagesTooLarge
@@ -194,7 +198,8 @@ class WorldPackageImporter(context: Context) {
         val nameBankLinked: Int,
         val restoredImages: Int,
         val reissuedCodes: Int,
-        val warnings: List<String>
+        val warnings: List<String>,
+        val temporal: WorldPackageTemporal.Summary? = null
     )
 
     /**
@@ -211,6 +216,9 @@ class WorldPackageImporter(context: Context) {
     ): Outcome {
         val warnings = mutableListOf<String>()
         val version = contents.manifest.schemaVersion
+        require(version in 1..WorldPackageEntries.CURRENT_SCHEMA_VERSION)
+        require((contents.temporal != null) == (version >= WorldPackageEntries.TEMPORAL_SCHEMA_VERSION))
+        contents.temporal?.requireScope(contents)
         if (version < 2) {
             warnings.add(appContext.getString(com.novelcharacter.app.R.string.world_package_legacy_v1))
         }
@@ -227,72 +235,7 @@ class WorldPackageImporter(context: Context) {
             warnings.add("형식 이탈 행 제외: $entry ${n}건")
         }
 
-        // 덮어쓰기: 기존 세계관을 휴지통 스냅샷과 함께 삭제 (deleteUniverse가 자체 트랜잭션 +
-        // 작업 단위 스냅샷을 만든다 — R-9). 이후의 코드 적재는 삭제가 끝난 상태를 봐야
-        // 지워진 코드가 '사용 중'으로 잡혀 불필요한 재발급이 나지 않는다.
-        if (mode == Mode.OVERWRITE) {
-            requireNotNull(overwriteTarget) { "OVERWRITE mode requires a target universe" }
-            app.universeRepository.deleteUniverse(overwriteTarget)
-        }
-
-        // 기존 코드·이름 적재 (전량 조회는 엑셀 임포트와 같은 규모 계급)
-        val existingUniverses = db.universeDao().getAllUniversesList()
-        val uniReg = WorldPackageCodes.Registry(existingUniverses.map { it.code })
-        val novelReg = WorldPackageCodes.Registry(db.novelDao().getAllNovelsList().map { it.code })
-        val charReg = WorldPackageCodes.Registry(db.characterDao().getAllCharactersList().map { it.code })
-        val eventReg = WorldPackageCodes.Registry(db.timelineDao().getAllEventsList().map { it.code })
-        val scReg = WorldPackageCodes.Registry(db.characterStateChangeDao().getAllChangesList().map { it.code })
-        // 명대사 (사용자 요청 2026.08.20) — 코드가 유니크라 겹치면 새로 발급해야 한다.
-        val quoteReg = WorldPackageCodes.Registry(db.characterQuoteDao().getAllQuotesList().map { it.code })
-        val relReg = WorldPackageCodes.Registry(db.characterRelationshipDao().getAllRelationships().map { it.code })
-        val relChangeReg = WorldPackageCodes.Registry(db.characterRelationshipChangeDao().getAllChanges().map { it.code })
-        val factionReg = WorldPackageCodes.Registry(db.factionDao().getAllFactionsList().map { it.code })
-        // 세력 간 관계도 코드를 갖는다(v58) — 유니크 열이라 겹치면 새로 발급해야 한다.
-        val factionRelReg = WorldPackageCodes.Registry(
-            db.factionRelationshipDao().getAllRelationshipsList().map { it.code }
-        )
-        // 은행 전량을 한 번만 읽어 코드 사전을 만든다 — v1·v2 패키지는 원 기기 은행 전체가
-        // 실려 있어, 행마다 점조회하면 트랜잭션 안에서 수천 쿼리가 된다(규모).
-        val existingNameBank = db.nameBankDao().getAllNamesList()
-        // 마이그레이션 잔재의 빈 code("")끼리 사전 키가 충돌하지 않도록 걸러낸다
-        val existingNameBankByCode = existingNameBank
-            .filter { it.code.isNotBlank() }
-            .associateBy { it.code }
-        val nameBankReg = WorldPackageCodes.Registry(existingNameBank.map { it.code })
-        val entryReg = WorldPackageCodes.Registry(db.fieldValueEntryDao().getAllList().map { it.code })
-        val gradeSystemReg = WorldPackageCodes.Registry(db.gradeSystemDao().getAllList().map { it.code })
-        // 대결 표 셋(v6 — B-118)은 **전량이 아니라 겹치는 것만** 읽는다. 판 표는 이 앱에서
-        // 가장 커질 수 있는 표라(수만 행) 전량 조회를 붙이면 가져오기 비용이 *기기에 쌓인 양*에
-        // 비례해 늘고, 알아야 하는 것은 *이 패키지가 원하는 코드가 겹치는가* 하나다.
-        // 세 벌로 적은 것은 일부러다 — `share/`는 로컬 컴파일 증명이 없는 계층이라
-        // (검증은 CI뿐) 여기서는 짧은 것보다 **읽으면 아는 것**을 고른다.
-        // IN 목록은 저장소 공통 통로([SqlInChunks] · R-54)를 지난다.
-        val wantedAxisCodes = codesToCheck(contents.duelAxes.map { it.code })
-        val duelAxisReg = WorldPackageCodes.Registry(
-            SqlInChunks.flat(wantedAxisCodes) { db.duelAxisDao().getExistingCodes(it) }
-        )
-        val wantedMatchCodes = codesToCheck(contents.duelMatches.map { it.code })
-        val duelMatchReg = WorldPackageCodes.Registry(
-            SqlInChunks.flat(wantedMatchCodes) { db.duelMatchDao().getExistingCodes(it) }
-        )
-        val wantedVerdictCodes = codesToCheck(contents.duelVerdicts.map { it.code })
-        val duelVerdictReg = WorldPackageCodes.Registry(
-            SqlInChunks.flat(wantedVerdictCodes) { db.duelCounterVerdictDao().getExistingCodes(it) }
-        )
-        // **`claim`하는 등록부는 전부 여기 있어야 한다** — `reissuedCodes`가 이 목록만 더하므로
-        // 빠진 등록부의 재발급은 *"코드를 재발급한 항목 N건"* 고지에서 조용히 사라진다.
-        // `quoteReg`가 그 자리였다(만들고 `claim`까지 하는데 집계만 안 왔다 — 명대사는
-        // 뒤늦게 더해진 축이고, 세 자리 중 둘만 따라온 모양이다).
-        val registries = listOf(
-            uniReg, novelReg, charReg, eventReg, scReg, quoteReg, relReg, relChangeReg,
-            factionReg, factionRelReg, nameBankReg, entryReg,
-            gradeSystemReg, duelAxisReg, duelMatchReg, duelVerdictReg
-        )
-
-        val pkgName: String = contents.universe.name
-        val finalName = if (mode == Mode.AS_NEW) {
-            WorldPackageCodes.uniqueName(existingUniverses.map { it.name }.toSet(), pkgName)
-        } else pkgName
+        val targetToReplace = if (mode == Mode.OVERWRITE) requireNotNull(overwriteTarget) else null
 
         // 이미지 복사 (트랜잭션 밖 — 새 경로를 먼저 확정해야 행에 실을 수 있다).
         // 트랜잭션이 실패하면 복사본을 삭제해 파일도 되돌린다.
@@ -408,8 +351,74 @@ class WorldPackageImporter(context: Context) {
         var insertedLibraryEntries = 0
 
         val outcome: Outcome
+        var replacement: UniverseRepository.PendingDeletion? = null
         try {
             outcome = db.withTransaction {
+                targetToReplace?.let { expected ->
+                    val live = checkNotNull(db.universeDao().getUniverseById(expected.id))
+                    check(live == expected) { "The world changed while the package was being reviewed" }
+                    replacement = app.universeRepository.deleteUniverseRows(live)
+                }
+
+                // 기존 코드·이름 적재 (전량 조회는 엑셀 임포트와 같은 규모 계급)
+                val existingUniverses = db.universeDao().getAllUniversesList()
+                val uniReg = WorldPackageCodes.Registry(existingUniverses.map { it.code })
+                val novelReg = WorldPackageCodes.Registry(db.novelDao().getAllNovelsList().map { it.code })
+                val charReg = WorldPackageCodes.Registry(db.characterDao().getAllCharactersList().map { it.code })
+                val eventReg = WorldPackageCodes.Registry(db.timelineDao().getAllEventsList().map { it.code })
+                val scReg = WorldPackageCodes.Registry(db.characterStateChangeDao().getAllChangesList().map { it.code })
+                // 명대사 (사용자 요청 2026.08.20) — 코드가 유니크라 겹치면 새로 발급해야 한다.
+                val quoteReg = WorldPackageCodes.Registry(db.characterQuoteDao().getAllQuotesList().map { it.code })
+                val relReg = WorldPackageCodes.Registry(db.characterRelationshipDao().getAllRelationships().map { it.code })
+                val relChangeReg = WorldPackageCodes.Registry(db.characterRelationshipChangeDao().getAllChanges().map { it.code })
+                val factionReg = WorldPackageCodes.Registry(db.factionDao().getAllFactionsList().map { it.code })
+                // 세력 간 관계도 코드를 갖는다(v58) — 유니크 열이라 겹치면 새로 발급해야 한다.
+                val factionRelReg = WorldPackageCodes.Registry(
+                    db.factionRelationshipDao().getAllRelationshipsList().map { it.code }
+                )
+                // 은행 전량을 한 번만 읽어 코드 사전을 만든다 — v1·v2 패키지는 원 기기 은행 전체가
+                // 실려 있어, 행마다 점조회하면 트랜잭션 안에서 수천 쿼리가 된다(규모).
+                val existingNameBank = db.nameBankDao().getAllNamesList()
+                // 마이그레이션 잔재의 빈 code("")끼리 사전 키가 충돌하지 않도록 걸러낸다
+                val existingNameBankByCode = existingNameBank
+                    .filter { it.code.isNotBlank() }
+                    .associateBy { it.code }
+                val nameBankReg = WorldPackageCodes.Registry(existingNameBank.map { it.code })
+                val entryReg = WorldPackageCodes.Registry(db.fieldValueEntryDao().getAllList().map { it.code })
+                val gradeSystemReg = WorldPackageCodes.Registry(db.gradeSystemDao().getAllList().map { it.code })
+                // 대결 표 셋(v6 — B-118)은 **전량이 아니라 겹치는 것만** 읽는다. 판 표는 이 앱에서
+                // 가장 커질 수 있는 표라(수만 행) 전량 조회를 붙이면 가져오기 비용이 *기기에 쌓인 양*에
+                // 비례해 늘고, 알아야 하는 것은 *이 패키지가 원하는 코드가 겹치는가* 하나다.
+                // 세 벌로 적은 것은 일부러다 — `share/`는 로컬 컴파일 증명이 없는 계층이라
+                // (검증은 CI뿐) 여기서는 짧은 것보다 **읽으면 아는 것**을 고른다.
+                // IN 목록은 저장소 공통 통로([SqlInChunks] · R-54)를 지난다.
+                val wantedAxisCodes = codesToCheck(contents.duelAxes.map { it.code })
+                val duelAxisReg = WorldPackageCodes.Registry(
+                    SqlInChunks.flat(wantedAxisCodes) { db.duelAxisDao().getExistingCodes(it) }
+                )
+                val wantedMatchCodes = codesToCheck(contents.duelMatches.map { it.code })
+                val duelMatchReg = WorldPackageCodes.Registry(
+                    SqlInChunks.flat(wantedMatchCodes) { db.duelMatchDao().getExistingCodes(it) }
+                )
+                val wantedVerdictCodes = codesToCheck(contents.duelVerdicts.map { it.code })
+                val duelVerdictReg = WorldPackageCodes.Registry(
+                    SqlInChunks.flat(wantedVerdictCodes) { db.duelCounterVerdictDao().getExistingCodes(it) }
+                )
+                // **`claim`하는 등록부는 전부 여기 있어야 한다** — `reissuedCodes`가 이 목록만 더하므로
+                // 빠진 등록부의 재발급은 *"코드를 재발급한 항목 N건"* 고지에서 조용히 사라진다.
+                // `quoteReg`가 그 자리였다(만들고 `claim`까지 하는데 집계만 안 왔다 — 명대사는
+                // 뒤늦게 더해진 축이고, 세 자리 중 둘만 따라온 모양이다).
+                val registries = listOf(
+                    uniReg, novelReg, charReg, eventReg, scReg, quoteReg, relReg, relChangeReg,
+                    factionReg, factionRelReg, nameBankReg, entryReg,
+                    gradeSystemReg, duelAxisReg, duelMatchReg, duelVerdictReg
+                )
+
+                val pkgName: String = contents.universe.name
+                val finalName = if (mode == Mode.AS_NEW) {
+                    WorldPackageCodes.uniqueName(existingUniverses.map { it.name }.toSet(), pkgName)
+                } else pkgName
+
                 // 1. 세계관 — 이미지 연동 참조(캐릭터/작품)는 대상이 아직 없으므로 비워 넣고
                 //    마지막에 재배선한다 (FK SET_NULL 제약)
                 val universeRow = oldUniverse.copy(
@@ -819,6 +828,23 @@ class WorldPackageImporter(context: Context) {
                 val duelVerdictRows = duelResult.verdicts.map { it.copy(code = duelVerdictReg.claim(it.code)) }
                 duelVerdictRows.chunked(CHUNK).forEach { db.duelCounterVerdictDao().insertAll(it) }
 
+                val temporalReissued = contents.temporal?.let { temporal ->
+                    val characterTargets = contents.characters.mapNotNull { character ->
+                        charCodeRemap[character.code]?.let { code ->
+                            character.code to WorldPackageTemporalTransfer.ImportedIdentity(charIdMap.getValue(character.id), code)
+                        }
+                    }.toMap()
+                    val novelTargets = contents.novels.associate { novel ->
+                        val imported = insertedNovelRows.getValue(novel.id)
+                        novel.code to WorldPackageTemporalTransfer.ImportedIdentity(imported.id, imported.code)
+                    }
+                    val temporalFields = contents.fieldDefinitions.filter { it.entityType == FieldDefinition.ENTITY_CHARACTER }
+                        .mapNotNull { definition -> defIdMap[definition.id]?.let { definition.key to it } }.toMap()
+                    WorldPackageTemporalTransfer.restore(
+                        db, temporal, oldUniverse.code, universeRow.code, characterTargets, novelTargets, temporalFields
+                    )
+                } ?: 0
+
                 // 18. 이미지 연동 참조 재배선 (세계관·작품의 select_character/select_novel 모드)
                 val uniImageChar = oldUniverse.imageCharacterId?.let { charIdMap[it] }
                 val uniImageNovel = oldUniverse.imageNovelId?.let { novelIdMap[it] }
@@ -863,14 +889,20 @@ class WorldPackageImporter(context: Context) {
                     nameBankNew = nameBankNew,
                     nameBankLinked = nameBankLinked,
                     restoredImages = restoredImages,
-                    reissuedCodes = registries.sumOf { it.reissuedCount },
-                    warnings = warnings
+                    reissuedCodes = registries.sumOf { it.reissuedCount } + temporalReissued,
+                    warnings = warnings,
+                    temporal = contents.temporal?.summary()
                 )
             }
         } catch (e: Exception) {
             // 트랜잭션이 실패했으면 미리 복사한 이미지 파일도 되돌린다 — DB와 파일이 함께 원자적이어야 한다
             copiedFiles.forEach { runCatching { it.delete() } }
             throw e
+        }
+
+        replacement?.let { deletion ->
+            runCatching { app.universeRepository.finishUniverseDeletion(deletion) }
+                .onFailure { Log.w(TAG, "Cleaning up a replaced world", it) }
         }
 
         if (missingImages > 0) warnings.add("이미지 ${missingImages}개를 패키지에서 찾지 못해 제외했습니다")
@@ -910,6 +942,14 @@ class WorldPackageImporter(context: Context) {
         if (nameBankSkippedUnrelated > 0) warnings.add("패키지 캐릭터와 무관한 이름 은행 항목 ${nameBankSkippedUnrelated}건 제외")
         if (nameBankLinkConflicts > 0) warnings.add("이름 은행 사용 표시 ${nameBankLinkConflicts}건은 다른 캐릭터가 사용 중이라 잇지 않았습니다")
         if (unresolvedFactionRels > 0) warnings.add("세력을 찾지 못한 세력 간 관계 ${unresolvedFactionRels}건 제외")
+        outcome.temporal?.let { temporal ->
+            if (temporal.referenceOnlyBases > 0) warnings.add(appContext.getString(
+                com.novelcharacter.app.R.string.world_package_temporal_reference_only, temporal.referenceOnlyBases
+            ))
+            if (temporal.detachedFieldLinks > 0) warnings.add(appContext.getString(
+                com.novelcharacter.app.R.string.world_package_temporal_detached_fields, temporal.detachedFieldLinks
+            ))
+        }
         val totalReissued = outcome.reissuedCodes
         if (totalReissued > 0) warnings.add("기존 항목과 겹쳐 코드를 재발급한 항목 ${totalReissued}건")
 
@@ -923,7 +963,7 @@ class WorldPackageImporter(context: Context) {
         app.operationLogRepository.logAsync(
             OpResult.success(
                 OpResult.CAT_SHARE,
-                "월드패키지 가져오기 — 세계관 '$finalName' (캐릭터 ${outcome.characters}명)",
+                "월드패키지 가져오기 — 세계관 '${outcome.universeName}' (캐릭터 ${outcome.characters}명)",
                 detail = warnings.takeIf { it.isNotEmpty() }?.joinToString("\n")
             )
         )

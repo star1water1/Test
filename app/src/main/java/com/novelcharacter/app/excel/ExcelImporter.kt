@@ -716,7 +716,7 @@ class ExcelImporter(context: Context) {
                 if (mode == com.novelcharacter.app.share.WorldPackageImporter.Mode.OVERWRITE) {
                     val target = conflict.target ?: return endRound()
                     // 파괴적 동작은 실행 전에 결과를 알리고 취소 경로를 남긴다 (R-4)
-                    if (!confirmWorldOverwrite(target)) return endRound()
+                    if (!confirmWorldOverwrite(target, contents.temporal == null)) return endRound()
                     overwriteTarget = target
                 }
             }
@@ -730,8 +730,7 @@ class ExcelImporter(context: Context) {
             }
 
             // **화면이 사라져도 이 반영은 끝까지 간다** (B-228 · [TransferPhase.IMPORT_APPLY]).
-            // 덮어쓰기 갈래가 특히 그렇다 — 기존 세계관을 먼저 휴지통으로 보내고 새로 세우므로,
-            // 그 사이에서 끊기면 **세계관이 사라진 채로 아무 말도 없는** 상태가 남는다.
+            // 교체와 시점 자료를 포함한 세계관 저장은 같은 트랜잭션에서 적용된다.
             enterPhase(TransferPhase.IMPORT_APPLY)
             val outcome = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -744,16 +743,11 @@ class ExcelImporter(context: Context) {
                 // 그 고지가 **정작 화면이 사라진 경우에만 통째로 사라졌다.**
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                     dismissDialogSafely(progressDialog)
-                    // 덮어쓰기 경로의 실패는 기존 세계관이 이미 휴지통으로 간 뒤다 —
-                    // 그 행방을 알리지 않으면 "실패했는데 세계관이 사라진" 것으로 보인다(R-4)
                     val messageRes = if (mode == com.novelcharacter.app.share.WorldPackageImporter.Mode.OVERWRITE) {
                         com.novelcharacter.app.R.string.world_package_import_failed_after_overwrite
                     } else {
                         com.novelcharacter.app.R.string.world_package_import_failed
                     }
-                    // **이 자리가 이 판에서 가장 값진 전환이다** — 덮어쓰기 경로의 실패는
-                    // 기존 세계관이 **이미 휴지통으로 간 뒤**라, 고지가 막히면 사용자는
-                    // 세계관이 그냥 사라진 것으로 본다. 토스트는 앱이 앞에 없으면 안 뜬다.
                     deliverTerminal(
                         appContext.getString(com.novelcharacter.app.R.string.world_package_import_title),
                         appContext.getString(messageRes)
@@ -874,8 +868,9 @@ class ExcelImporter(context: Context) {
         }
     }
 
-    private suspend fun confirmWorldOverwrite(target: com.novelcharacter.app.data.model.Universe): Boolean {
+    private suspend fun confirmWorldOverwrite(target: com.novelcharacter.app.data.model.Universe, withoutTime: Boolean): Boolean {
         val characterCount = db.characterDao().getCharactersByUniverseList(target.id).size
+        val replacedTime = withoutTime && db.temporalRecordDao().hasWorldTime(target.id)
         val activity = currentActivityRef?.get()
         if (activity == null || activity.isFinishing || activity.isDestroyed) return false
         return withContext(Dispatchers.Main) {
@@ -894,12 +889,16 @@ class ExcelImporter(context: Context) {
                 }
                 MaterialAlertDialogBuilder(act)
                     .setTitle(com.novelcharacter.app.R.string.share_world_conflict_overwrite)
-                    .setMessage(
-                        appContext.getString(
+                    .setMessage(buildString {
+                        append(appContext.getString(
                             com.novelcharacter.app.R.string.world_package_overwrite_confirm,
                             target.name, characterCount
-                        )
-                    )
+                        ))
+                        if (replacedTime) {
+                            append("\n\n")
+                            append(appContext.getString(com.novelcharacter.app.R.string.world_package_overwrite_time_missing))
+                        }
+                    })
                     .setPositiveButton(com.novelcharacter.app.R.string.confirm) { _, _ -> finish(true) }
                     .setNegativeButton(com.novelcharacter.app.R.string.cancel) { _, _ -> finish(false) }
                     .setOnCancelListener { finish(false) }
@@ -941,6 +940,10 @@ class ExcelImporter(context: Context) {
         if (outcome.novelFieldValues > 0) parts.add("작품 필드값 ${outcome.novelFieldValues}")
         if (outcome.tags > 0) parts.add("태그 ${outcome.tags}")
         if (outcome.stateChanges > 0) parts.add("상태변화 ${outcome.stateChanges}")
+        outcome.temporal?.let {
+            if (it.records > 0) parts.add(appContext.getString(com.novelcharacter.app.R.string.world_package_temporal_records, it.records))
+            if (it.orderLinks > 0) parts.add(appContext.getString(com.novelcharacter.app.R.string.world_package_temporal_order, it.orderLinks))
+        }
         if (outcome.quotes > 0) parts.add("명대사 ${outcome.quotes}")
         if (outcome.relationships > 0) parts.add("관계 ${outcome.relationships}")
         if (outcome.relationshipChanges > 0) parts.add("관계변화 ${outcome.relationshipChanges}")

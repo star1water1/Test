@@ -9,6 +9,8 @@ object TemporalFieldResolver {
             require(month == null || month > 0)
             require(day == null || (month != null && day > 0))
         }
+
+        internal fun periodKey(): String = listOf(year, month, day).joinToString("/") { it?.toString().orEmpty() }
     }
 
     /** Null date is an accepted occurrence with unknown placement. Null calendar is an unresolved context. */

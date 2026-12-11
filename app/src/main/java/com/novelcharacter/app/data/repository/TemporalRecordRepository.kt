@@ -505,7 +505,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private suspend fun plannedPeriodEnd(calendar: String, date: Date, code: String): TemporalBasis {
-        val key = date.key()
+        val key = date.periodKey()
         dao.periodEnd(calendar, key)?.let { return it }
         if (dao.basis(code) != null) throw ConcurrentEdit(code)
         return TemporalBasis(code, calendar, TemporalBasisKind.PERIOD_END, date.year, date.month, date.day, key)
@@ -586,7 +586,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val workBoundary = source.workYearBoundary()
         val roots = records.mapTo(linkedSetOf(original.basisCode)) { it.basisCode }
         destination?.let { roots.add(it.code) }
-        workBoundary?.let { dao.periodEnd(it.calendar, it.date.key())?.let { basis -> roots.add(basis.code) } }
+        workBoundary?.let { dao.periodEnd(it.calendar, it.date.periodKey())?.let { basis -> roots.add(basis.code) } }
         val storedGraph = loadGraph(roots)
         val graph = destination?.let(storedGraph::withBasis) ?: storedGraph
         val compare = TemporalValueComparison(source.field)::key
@@ -727,7 +727,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val target = record.target()
         val facts = dao.activeRecords(target.characterId, target.fieldId)
         val roots = facts.mapTo(linkedSetOf(revised.code)) { it.basisCode }
-        dao.periodEnd(workBoundary.calendar, workBoundary.date.key())?.let { roots.add(it.code) }
+        dao.periodEnd(workBoundary.calendar, workBoundary.date.periodKey())?.let { roots.add(it.code) }
         val graph = loadGraph(roots)
         val compare = TemporalValueComparison(source.field)::key
         val values = RecordValueChange(graph.resolve(workBoundary, facts, compare),
@@ -811,7 +811,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 basis.boundary(time.phase)
             }
             is Time.PeriodEnd -> {
-                dao.periodEnd(time.calendar, time.date.key())?.let { codes.add(it.code) }
+                dao.periodEnd(time.calendar, time.date.periodKey())?.let { codes.add(it.code) }
                 Boundary.PeriodEnd(time.calendar, time.date)
             }
             is Time.NewOccurrence -> error("An occurrence must exist before it can be queried")
@@ -841,6 +841,35 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     suspend fun backupSnapshot(): TemporalBackupSnapshot = db.withTransaction { readBackupSnapshot() }
 
+    data class ScopedSnapshot(val snapshot: TemporalBackupSnapshot, val detachedFieldLinks: Int)
+
+    suspend fun worldSnapshot(
+        characterIds: List<Long>, novelIds: List<Long>, fieldIds: Set<Long>, universeCode: String
+    ): ScopedSnapshot = db.withTransaction {
+        val records = SqlInChunks.flat(characterIds, query = dao::recordsForCharacters).sortedBy { it.code }
+        val bindings = SqlInChunks.flat(novelIds, query = dao::novelCalendarReferencesFor).sortedBy { it.novelCode }
+        val roots = records.mapTo(linkedSetOf()) { it.basisCode }
+        val graph = loadGraph(roots, includeWithdrawn = true)
+        val calendarCodes = graph.bases.values.mapNotNullTo(linkedSetOf()) { it.calendarCode }
+        bindings.mapNotNullTo(calendarCodes) { it.calendarCode }
+        val calendars = SqlInChunks.flat(calendarCodes, query = dao::calendars).sortedBy { it.code }
+        val usedFieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct().filter { it in fieldIds }
+        val includedFields = SqlInChunks.flat(usedFieldIds, query = db.fieldDefinitionDao()::getFieldsByIds)
+            .associate { it.id to TemporalBackupSnapshot.FieldReference(universeCode, it.key) }
+        val portable = records.map { it.toSnapshotRecord(includedFields[it.fieldDefinitionId]) }
+        ScopedSnapshot(
+            TemporalBackupSnapshot(calendars, graph.bases.values.sortedBy { it.code }, graph.links.sortedBy { it.code },
+                portable, bindings.takeIf { it.isNotEmpty() }),
+            records.count { it.fieldDefinitionId != null && it.fieldDefinitionId !in includedFields }
+        )
+    }
+
+    data class SnapshotTargets(
+        val characters: Map<String, Long>,
+        val fields: Map<TemporalBackupSnapshot.FieldReference, Long>,
+        val novels: Map<String, Long>
+    )
+
     /** Whole-snapshot restore for an empty temporal store. An identical retry does not mutate the store. */
     suspend fun restoreBackup(snapshot: TemporalBackupSnapshot) = db.withTransaction {
         val incoming = snapshot.copy(
@@ -857,53 +886,40 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val characters = SqlInChunks.flat(
             incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode }.distinct(),
             query = db.characterDao()::getCharactersByCodes
-        ).associateBy { it.code }
+        ).associate { it.code to it.id }
         val universes = db.universeDao().getAllUniversesList().associate { it.id to it.code }
         val fields = db.fieldDefinitionDao().getAllFieldsList().groupBy { it.reference(universes) }
-        val bases = incoming.bases.associateBy { it.code }
-        for (calendar in incoming.calendars) {
-            require(calendar.code.isNotBlank() && calendar.name.isNotBlank())
-            dao.insertCalendar(calendar)
-        }
-        val bindings = incoming.novelCalendars.orEmpty()
-        require(bindings.map { it.novelCode }.distinct().size == bindings.size)
-        val novels = SqlInChunks.flat(bindings.map { it.novelCode }, query = db.novelDao()::getNovelsByCodes)
-            .associateBy { it.code }
+            .mapNotNull { (reference, matches) -> matches.singleOrNull()?.let { reference to it.id } }.toMap()
+        val novels = SqlInChunks.flat(incoming.novelCalendars.orEmpty().map { it.novelCode }.distinct(),
+            query = db.novelDao()::getNovelsByCodes).associate { it.code to it.id }
+        writeTemporalSnapshot(incoming, SnapshotTargets(characters, fields, novels))
+    }
+
+    internal suspend fun restoreWorldSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) =
+        db.withTransaction { writeTemporalSnapshot(snapshot, targets) }
+
+    private suspend fun writeTemporalSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) {
+        snapshot.requireValid()
+        val bases = snapshot.bases.associateBy { it.code }
+        for (calendar in snapshot.calendars) dao.insertCalendar(calendar)
+        val bindings = snapshot.novelCalendars.orEmpty()
         for (binding in bindings) {
-            require(binding.revision >= 0)
-            val novel = requireNotNull(novels[binding.novelCode])
-            dao.putNovelCalendar(TemporalNovelCalendar(novel.id, binding.calendarCode, binding.revision))
+            val novelId = requireNotNull(targets.novels[binding.novelCode])
+            dao.putNovelCalendar(TemporalNovelCalendar(novelId, binding.calendarCode, binding.revision))
         }
-        for (basis in incoming.bases) {
-            require(basis.code.isNotBlank() && basis.revision >= 0)
-            require(basis.year != null || (basis.month == null && basis.day == null))
-            val date = basis.date()
-            when (basis.kind) {
-                TemporalBasisKind.OCCURRENCE -> require(basis.periodKey == null)
-                TemporalBasisKind.PERIOD_END -> require(basis.calendarCode != null && date != null && basis.periodKey == date.key())
-            }
-            dao.insertBasis(basis)
-        }
-        for (link in incoming.order) {
-            require(link.code.isNotBlank() && link.revision >= 0)
-            requirePhase(bases[link.earlierBasisCode], link.earlierPhase)
-            requirePhase(bases[link.laterBasisCode], link.laterPhase)
-            dao.insertOrder(link)
-        }
+        for (basis in snapshot.bases) dao.insertBasis(basis)
+        for (link in snapshot.order) dao.insertOrder(link)
         val checkedBases = hashSetOf<String>()
-        for (link in incoming.order) {
+        for (link in snapshot.order) {
             if (link.withdrawn || link.earlierBasisCode in checkedBases) continue
             val graph = loadGraph(setOf(link.earlierBasisCode))
             val boundary = bases.getValue(link.earlierBasisCode).boundary(link.earlierPhase)
             graph.orderProblem(boundary)?.let { throw InvalidOrder(it) }
             checkedBases.addAll(graph.basisCodes)
         }
-        for ((record, hasCharacterReference, fieldReference) in incoming.records) {
-            require(record.code.isNotBlank() && record.characterCode.isNotBlank() && record.fieldKeyAtCreation.isNotBlank())
-            require(record.revision >= 0 && (record.rawText != null) == (record.valueKind == TemporalValueKind.TEXT))
-            requirePhase(bases[record.basisCode], record.phase)
-            val characterId = if (hasCharacterReference) requireNotNull(characters[record.characterCode]).id else null
-            val fieldId = fieldReference?.let { requireNotNull(fields[it]?.singleOrNull()).id }
+        for ((record, hasCharacterReference, fieldReference) in snapshot.records) {
+            val characterId = if (hasCharacterReference) requireNotNull(targets.characters[record.characterCode]) else null
+            val fieldId = fieldReference?.let { requireNotNull(targets.fields[it]) }
             dao.insertRecord(record.copy(characterId = characterId, fieldDefinitionId = fieldId))
         }
     }
@@ -917,16 +933,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         } else emptyMap()
         return TemporalBackupSnapshot(
             dao.allCalendars(), dao.allBases(), dao.allOrderLinks(),
-            records.map { record ->
-                TemporalBackupSnapshot.Record(
-                    record.copy(characterId = null, fieldDefinitionId = null),
-                    record.characterId != null,
-                    record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }
-                )
-            },
+            records.map { record -> record.toSnapshotRecord(record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }) },
             dao.novelCalendarReferences().takeIf { it.isNotEmpty() }
         )
     }
+
+    private fun TemporalAttributeRecord.toSnapshotRecord(field: TemporalBackupSnapshot.FieldReference?) =
+        TemporalBackupSnapshot.Record(copy(characterId = null, fieldDefinitionId = null), characterId != null, field)
 
     private fun requirePhase(basis: TemporalBasis?, phase: Phase) {
         requireNotNull(basis)
@@ -999,7 +1012,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         }
         is Time.PeriodEnd -> {
             requireCalendar(time.calendar)
-            val key = time.date.key()
+            val key = time.date.periodKey()
             val basis = dao.periodEnd(time.calendar, key) ?: TemporalBasis(
                 UUID.randomUUID().toString(), time.calendar, TemporalBasisKind.PERIOD_END,
                 time.date.year, time.date.month, time.date.day, key
@@ -1008,14 +1021,19 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         }
     }
 
-    private suspend fun loadGraph(roots: Set<String>): Graph {
+    private suspend fun loadGraph(roots: Set<String>, includeWithdrawn: Boolean = false): Graph {
         val visited = linkedSetOf<String>()
         val links = linkedSetOf<TemporalOrderLink>()
         var frontier = roots
         while (frontier.isNotEmpty()) {
             visited.addAll(frontier)
-            val found = SqlInChunks.flat(frontier, query = dao::linksFrom) +
-                SqlInChunks.flat(frontier, query = dao::linksTo)
+            val found = if (includeWithdrawn) {
+                SqlInChunks.flat(frontier, query = dao::retainedLinksFrom) +
+                    SqlInChunks.flat(frontier, query = dao::retainedLinksTo)
+            } else {
+                SqlInChunks.flat(frontier, query = dao::linksFrom) +
+                    SqlInChunks.flat(frontier, query = dao::linksTo)
+            }
             links.addAll(found)
             frontier = found.flatMap { listOf(it.earlierBasisCode, it.laterBasisCode) }
                 .filterTo(linkedSetOf()) { it !in visited }
@@ -1058,8 +1076,6 @@ private fun FieldDefinition.isTemporalFieldIn(universeId: Long?): Boolean =
     this.universeId == universeId && entityType == FieldDefinition.ENTITY_CHARACTER &&
         fieldType != null && fieldType != FieldType.CALCULATED && !key.startsWith("__") &&
         SemanticRole.fromConfig(config)?.linkedKey.isNullOrEmpty()
-
-private fun Date.key(): String = listOf(year, month, day).joinToString("/") { it?.toString().orEmpty() }
 
 private fun TemporalBasis.date(): Date? = year?.let { Date(it, month, day) }
 

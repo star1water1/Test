@@ -50,6 +50,7 @@ import com.novelcharacter.app.data.model.Universe
  *   사라진 채 도착했다. 판·상성은 참가자를 코드로 가리키므로 재발급 표를 따라가야 하며,
  *   그 매핑은 [WorldPackageDuels]가 단일 소스다. **v1~v5 패키지는 그대로 읽히고**
  *   임포터가 "대결이 없는 형식"임을 고지한다(그 고지가 B-118 ⓐ의 재사용이다).
+ * - 7: temporal_history.json 필수. 시점 기록이나 작품 달력 연결이 있는 패키지에 사용한다.
  *
  * **v6 유지 (2026.08.25): `faction_relationships.json`의 `code` 칸도 판올림이 아니다.**
  * 세력 간 관계가 안정 식별자를 갖게 되면서(스키마 v58) 그 칸을 DTO에 더했는데, **옛 규칙으로
@@ -64,7 +65,7 @@ import com.novelcharacter.app.data.model.Universe
  * **옛 규칙으로 읽으면 틀리는가**다(R-64).
  */
 data class WorldPackageManifest(
-    val schemaVersion: Int = WorldPackageEntries.CURRENT_SCHEMA_VERSION,
+    val schemaVersion: Int = WorldPackageEntries.BASE_SCHEMA_VERSION,
     val appVersion: String = "1.0",
     val createdAt: Long = System.currentTimeMillis(),
     val universeName: String,
@@ -77,7 +78,9 @@ data class WorldPackageManifest(
  * 한쪽만 바뀌어 왕복이 조용히 깨지는 일이 없다.
  */
 object WorldPackageEntries {
-    const val CURRENT_SCHEMA_VERSION = 6
+    const val BASE_SCHEMA_VERSION = 6
+    const val TEMPORAL_SCHEMA_VERSION = 7
+    const val CURRENT_SCHEMA_VERSION = TEMPORAL_SCHEMA_VERSION
 
     const val MANIFEST = "manifest.json"
     const val UNIVERSE = "universe.json"
@@ -105,6 +108,7 @@ object WorldPackageEntries {
     const val DUEL_AXES = "duel_axes.json"
     const val DUEL_MATCHES = "duel_matches.json"
     const val DUEL_VERDICTS = "duel_counter_verdicts.json"
+    const val TEMPORAL_HISTORY = "temporal_history.json"
 
     /**
      * 잘린 이미지 엔트리의 이름 목록(B-234) — 내보내는 중 `copyTo`가 중간에 실패해
@@ -163,7 +167,8 @@ data class WorldPackageContents(
      * 임포터는 이 이름들을 **결번처럼** 다룬다([WorldPackageImages.isRestorable]).
      * 없는 엔트리(v6 이전 · 이 판 이전의 v6)는 빈 집합이고, 그때 동작은 종전과 같다.
      */
-    val truncatedImages: Set<String> = emptySet()
+    val truncatedImages: Set<String> = emptySet(),
+    val temporal: WorldPackageTemporal? = null
 )
 
 /** 파싱 실패의 원인별 분류 — UI는 이것으로 일반 오류 대신 원인별 메시지를 만든다(S-5). */
@@ -242,6 +247,17 @@ object WorldPackageParser {
         fun malformed(name: String) = WorldPackageParseResult.Malformed(name)
 
         val e = WorldPackageEntries
+        val temporal = if (manifest.schemaVersion >= e.TEMPORAL_SCHEMA_VERSION) {
+            val json = entries[e.TEMPORAL_HISTORY] ?: return WorldPackageParseResult.MissingEntry(e.TEMPORAL_HISTORY)
+            try {
+                gson.fromJson(json, WorldPackageTemporal::class.java) ?: return malformed(e.TEMPORAL_HISTORY)
+            } catch (_: Exception) {
+                return malformed(e.TEMPORAL_HISTORY)
+            }
+        } else {
+            if (e.TEMPORAL_HISTORY in entries) return malformed(e.TEMPORAL_HISTORY)
+            null
+        }
         val fieldDefs = read(e.FIELD_DEFINITIONS, object : TypeToken<List<FieldDefinition?>>() {})
             ?: return malformed(e.FIELD_DEFINITIONS)
         val novels = read(e.NOVELS, object : TypeToken<List<Novel?>>() {})
@@ -304,8 +320,7 @@ object WorldPackageParser {
         val truncatedImages = read(e.IMAGE_FAILURES, object : TypeToken<List<String?>>() {})
             ?: return malformed(e.IMAGE_FAILURES)
 
-        return WorldPackageParseResult.Success(
-            WorldPackageContents(
+        val contents = WorldPackageContents(
                 manifest = manifest,
                 universe = universe,
                 fieldDefinitions = scrub(e.FIELD_DEFINITIONS, fieldDefs) {
@@ -384,9 +399,15 @@ object WorldPackageParser {
                 droppedRows = dropped,
                 // 이름 목록이라 `scrub`의 대상이 아니다 — 버릴 '행'이 없고, 공란은
                 // 어떤 엔트리도 가리키지 않으므로 단일 소스가 걸러 낸다.
-                truncatedImages = WorldPackageImages.truncatedSet(truncatedImages)
-            )
+                truncatedImages = WorldPackageImages.truncatedSet(truncatedImages),
+                temporal = temporal
         )
+        try {
+            temporal?.requireScope(contents)
+        } catch (_: Exception) {
+            return malformed(e.TEMPORAL_HISTORY)
+        }
+        return WorldPackageParseResult.Success(contents)
     }
 
     private fun universeValid(universe: Universe): Boolean = allPresent(

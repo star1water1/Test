@@ -8,6 +8,7 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import androidx.room.Upsert
@@ -15,8 +16,6 @@ import androidx.room.Upsert
 @Dao
 abstract class TemporalRecordDao {
     data class AttachmentState(val code: String, val revision: Long, val characterId: Long?, val characterCode: String, val fieldDefinitionId: Long?)
-
-    data class NovelCalendarReference(val novelCode: String, val calendarCode: String?, val revision: Long)
 
     @Query("SELECT * FROM temporal_calendars ORDER BY code")
     abstract suspend fun allCalendars(): List<TemporalCalendar>
@@ -46,7 +45,28 @@ abstract class TemporalRecordDao {
         FROM temporal_novel_calendars INNER JOIN novels ON novels.id = temporal_novel_calendars.novelId
         ORDER BY novels.code
     """)
-    abstract suspend fun novelCalendarReferences(): List<NovelCalendarReference>
+    abstract suspend fun novelCalendarReferences(): List<TemporalNovelCalendarReference>
+
+    @Query("""
+        SELECT novels.code AS novelCode, temporal_novel_calendars.calendarCode, temporal_novel_calendars.revision
+        FROM temporal_novel_calendars INNER JOIN novels ON novels.id = temporal_novel_calendars.novelId
+        WHERE novelId IN (:novelIds)
+        ORDER BY novels.code
+    """)
+    abstract suspend fun novelCalendarReferencesFor(novelIds: List<Long>): List<TemporalNovelCalendarReference>
+
+    @Query("""
+        SELECT EXISTS(
+            SELECT 1 FROM novels WHERE universeId = :universeId AND (
+                EXISTS(SELECT 1 FROM temporal_novel_calendars WHERE novelId = novels.id) OR
+                EXISTS(
+                    SELECT 1 FROM characters INNER JOIN temporal_attribute_records ON characterId = characters.id
+                    WHERE characters.novelId = novels.id
+                )
+            )
+        )
+    """)
+    abstract suspend fun hasWorldTime(universeId: Long): Boolean
 
     @Upsert abstract suspend fun putNovelCalendar(binding: TemporalNovelCalendar)
 
@@ -79,6 +99,15 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_order_links WHERE withdrawn = 0 AND laterBasisCode IN (:codes)")
     abstract suspend fun linksTo(codes: List<String>): List<TemporalOrderLink>
 
+    @Query("SELECT * FROM temporal_order_links WHERE earlierBasisCode IN (:codes)")
+    abstract suspend fun retainedLinksFrom(codes: List<String>): List<TemporalOrderLink>
+
+    @Query("SELECT * FROM temporal_order_links WHERE laterBasisCode IN (:codes)")
+    abstract suspend fun retainedLinksTo(codes: List<String>): List<TemporalOrderLink>
+
+    @Query("SELECT code FROM temporal_order_links WHERE code IN (:codes)")
+    abstract suspend fun existingOrderCodes(codes: List<String>): List<String>
+
     @Insert abstract suspend fun insertOrder(link: TemporalOrderLink)
     @Update abstract suspend fun updateOrder(link: TemporalOrderLink)
 
@@ -94,6 +123,12 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId ORDER BY code")
     abstract suspend fun characterRecords(characterId: Long): List<TemporalAttributeRecord>
+
+    @Query("SELECT * FROM temporal_attribute_records WHERE characterId IN (:characterIds) ORDER BY code")
+    abstract suspend fun recordsForCharacters(characterIds: List<Long>): List<TemporalAttributeRecord>
+
+    @Query("SELECT code FROM temporal_attribute_records WHERE code IN (:codes)")
+    abstract suspend fun existingRecordCodes(codes: List<String>): List<String>
 
     @Query("SELECT code, revision, characterId, characterCode, fieldDefinitionId FROM temporal_attribute_records WHERE code IN (:codes)")
     abstract suspend fun attachmentStates(codes: List<String>): List<AttachmentState>

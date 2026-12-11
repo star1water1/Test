@@ -714,9 +714,6 @@ class SettingsFragment : Fragment() {
                         add(getString(R.string.export_images_refs_unreadable, images.unreadableRefCount))
                     }
                 }
-                if (dropNotices.isNotEmpty()) {
-                    Toast.makeText(requireContext(), dropNotices.joinToString("\n"), Toast.LENGTH_LONG).show()
-                }
                 val uri = FileProvider.getUriForFile(
                     requireContext(),
                     "${requireContext().packageName}.fileprovider",
@@ -727,7 +724,31 @@ class SettingsFragment : Fragment() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, getString(R.string.share_world_package)))
+                val share = { startActivity(Intent.createChooser(shareIntent, getString(R.string.share_world_package))) }
+                val temporal = result.temporal
+                if (temporal != null && (temporal.referenceOnlyBases > 0 || temporal.detachedFieldLinks > 0)) {
+                    val review = dropNotices + buildList {
+                        add(getString(R.string.world_package_temporal_records, temporal.records))
+                        if (temporal.referenceOnlyBases > 0) {
+                            add(getString(R.string.world_package_temporal_reference_only, temporal.referenceOnlyBases))
+                        }
+                        if (temporal.detachedFieldLinks > 0) {
+                            add(getString(R.string.world_package_temporal_detached_fields, temporal.detachedFieldLinks))
+                        }
+                    }
+                    progress?.dismiss()
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.share_world_package)
+                        .setMessage(review.joinToString("\n"))
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.share_world_package) { _, _ -> share() }
+                        .show()
+                } else {
+                    if (dropNotices.isNotEmpty()) {
+                        Toast.makeText(requireContext(), dropNotices.joinToString("\n"), Toast.LENGTH_LONG).show()
+                    }
+                    share()
+                }
             } catch (e: ExportCancelledException) {
                 // 실패가 아니다 — 내보내는 쪽이 파일을 이미 지웠으므로 알리기만 한다.
                 if (isAdded) {

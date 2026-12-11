@@ -8,6 +8,7 @@ import android.util.Log
 import com.google.gson.GsonBuilder
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.data.model.*
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
 // 취소 예외는 엑셀 내보내기(D5)가 정의한 것을 그대로 쓴다 — "취소했다"가 두 가지 뜻을
 // 갖지 않게 하려는 것이다. 두 작업의 취소 의미가 같다(산출물을 만들지 않고 멈춘다).
 import com.novelcharacter.app.excel.ExportCancelledException
@@ -50,7 +51,8 @@ class WorldPackageExporter(private val context: Context,
         val droppedFactionRelationships: Int,
         val droppedDuelMatches: Int,
         val droppedDuelVerdicts: Int,
-        val images: ImageZipReport = ImageZipReport.NOT_REQUESTED
+        val images: ImageZipReport = ImageZipReport.NOT_REQUESTED,
+        val temporal: WorldPackageTemporal.Summary? = null
     )
 
     /**
@@ -261,6 +263,13 @@ class WorldPackageExporter(private val context: Context,
             characterCodesInScope = characters.map { it.code }.filter { it.isNotBlank() }.toSet(),
             imagePathsInScope = characters.flatMap { imagePathsOf(it.imagePaths) }.toSet()
         )
+        val scopedTime = TemporalRecordRepository(db).worldSnapshot(
+            characters.map { it.id }, novels.map { it.id },
+            fieldDefinitions.filter { it.entityType == FieldDefinition.ENTITY_CHARACTER }.mapTo(hashSetOf()) { it.id },
+            universe.code
+        )
+        val temporal = scopedTime.snapshot.takeUnless { it.isEmpty }
+            ?.let { WorldPackageTemporal(it, scopedTime.detachedFieldLinks) }
 
         // Create ZIP
         val fileName = "${universe.name.replace(Regex("[^${RegexCharClasses.FILENAME_KEEP}]"), "_")}.ncworld"
@@ -272,6 +281,8 @@ class WorldPackageExporter(private val context: Context,
 
         try {
             val manifest = WorldPackageManifest(
+                schemaVersion = if (temporal == null) WorldPackageEntries.BASE_SCHEMA_VERSION
+                    else WorldPackageEntries.TEMPORAL_SCHEMA_VERSION,
                 universeName = universe.name,
                 includesImages = config.includeImages
             )
@@ -305,7 +316,7 @@ class WorldPackageExporter(private val context: Context,
                 WorldPackageEntries.DUEL_AXES to duelResult.axes,
                 WorldPackageEntries.DUEL_MATCHES to duelResult.matches,
                 WorldPackageEntries.DUEL_VERDICTS to duelResult.verdicts
-            )
+            ) + listOfNotNull(temporal?.let { WorldPackageEntries.TEMPORAL_HISTORY to it })
 
             // 이미지 구간도 같은 원칙 — 도는 목록과 총량이 한 값에서 나온다.
             // v3: 세계관·작품 직접 등록 이미지도 같은 규약으로 싣는다(임포터와 공유).
@@ -364,7 +375,8 @@ class WorldPackageExporter(private val context: Context,
             droppedFactionRelationships = factionRelResult.droppedCount,
             droppedDuelMatches = duelResult.droppedMatches,
             droppedDuelVerdicts = duelResult.droppedVerdicts,
-            images = imageTally.toReport(requested = config.includeImages)
+            images = imageTally.toReport(requested = config.includeImages),
+            temporal = temporal?.summary()
         )
     }
 

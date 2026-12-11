@@ -440,6 +440,13 @@ $MAIN/util/CompanionPlacement.kt
 $MAIN/data/repository/FieldValueRules.kt
 $MAIN/share/WorldPackageFactionRelationships.kt
 $MAIN/share/WorldPackageContents.kt
+$MAIN/share/WorldPackageTemporal.kt
+$MAIN/data/repository/TemporalBackupSnapshot.kt
+$MAIN/data/model/TemporalAttributeRecord.kt
+$MAIN/data/model/TemporalBasis.kt
+$MAIN/data/model/TemporalCalendar.kt
+$MAIN/data/model/TemporalNovelCalendarReference.kt
+$MAIN/data/model/TemporalOrderLink.kt
 $MAIN/share/WorldPackageImages.kt
 $MAIN/share/WorldPackageCodes.kt
 $MAIN/share/WorldPackageDuels.kt

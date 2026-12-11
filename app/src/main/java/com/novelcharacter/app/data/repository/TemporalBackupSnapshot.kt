@@ -1,18 +1,23 @@
 package com.novelcharacter.app.data.repository
 
-import com.novelcharacter.app.data.dao.TemporalRecordDao.NovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalValueKind
+import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 
 /** Local row IDs are stripped before this snapshot leaves the database. */
-internal data class TemporalBackupSnapshot(
+data class TemporalBackupSnapshot(
     val calendars: List<TemporalCalendar>,
     val bases: List<TemporalBasis>,
     val order: List<TemporalOrderLink>,
     val records: List<Record>,
-    val novelCalendars: List<NovelCalendarReference>? = null
+    val novelCalendars: List<TemporalNovelCalendarReference>? = null
 ) {
     data class FieldReference(val universeCode: String?, val key: String)
 
@@ -28,4 +33,62 @@ internal data class TemporalBackupSnapshot(
 
     val isEmpty: Boolean
         get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() && novelCalendars.isNullOrEmpty()
+
+    internal fun requireValid() {
+        val calendarCodes = calendars.mapTo(hashSetOf()) {
+            require(it.code.isNotBlank() && it.name.isNotBlank())
+            it.code
+        }
+        require(calendarCodes.size == calendars.size)
+        fun requireCalendar(code: String?) = require(code == null || code in calendarCodes)
+
+        val basesByCode = bases.associateBy { it.code }
+        val periods = hashSetOf<Pair<String, String>>()
+        require(basesByCode.size == bases.size)
+        for (basis in bases) {
+            require(basis.code.isNotBlank() && basis.revision >= 0)
+            requireCalendar(basis.calendarCode)
+            require(basis.year != null || (basis.month == null && basis.day == null))
+            val date = basis.year?.let { Date(it, basis.month, basis.day) }
+            require(basis.kind in TemporalBasisKind.entries)
+            when (basis.kind) {
+                TemporalBasisKind.OCCURRENCE -> require(basis.periodKey == null)
+                TemporalBasisKind.PERIOD_END -> {
+                    val calendar = requireNotNull(basis.calendarCode)
+                    val key = requireNotNull(date).periodKey()
+                    require(basis.periodKey == key && periods.add(calendar to key))
+                }
+            }
+        }
+        fun requireBoundary(code: String, phase: Phase) {
+            val basis = requireNotNull(basesByCode[code])
+            require(phase in Phase.entries && (basis.kind == TemporalBasisKind.OCCURRENCE || phase == Phase.AT))
+        }
+        require(order.map { it.code }.distinct().size == order.size)
+        for (link in order) {
+            require(link.code.isNotBlank() && link.revision >= 0)
+            requireBoundary(link.earlierBasisCode, link.earlierPhase)
+            requireBoundary(link.laterBasisCode, link.laterPhase)
+        }
+        require(records.map { it.fact.code }.distinct().size == records.size)
+        for ((fact, _, field) in records) {
+            require(fact.characterId == null && fact.fieldDefinitionId == null)
+            require(fact.code.isNotBlank() && fact.characterCode.isNotBlank() && fact.fieldKeyAtCreation.isNotBlank())
+            require(fact.revision >= 0 && fact.kind in Kind.entries && fact.valueKind in TemporalValueKind.entries)
+            require((fact.rawText != null) == (fact.valueKind == TemporalValueKind.TEXT))
+            requirePresent(fact.note)
+            requireBoundary(fact.basisCode, fact.phase)
+            require(field == null || field.key.isNotBlank())
+        }
+        val bindings = novelCalendars.orEmpty()
+        require(bindings.map { it.novelCode }.distinct().size == bindings.size)
+        for (binding in bindings) {
+            require(binding.novelCode.isNotBlank() && binding.revision >= 0)
+            requireCalendar(binding.calendarCode)
+        }
+    }
+
+    private fun requirePresent(value: Any?) {
+        requireNotNull(value)
+    }
 }
