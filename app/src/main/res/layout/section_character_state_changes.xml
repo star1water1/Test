@@ -51,6 +51,14 @@
 
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTemporalHistory"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_history_open"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/textNoStateChanges"
             android:layout_width="match_parent"

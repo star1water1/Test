@@ -29,7 +29,16 @@ import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -134,6 +143,73 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun savedFactsCanBeReadAtDateEndAndAroundTheirOccurrence() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val calendar = "calendar-$suffix"
+        val occurrence = "occurrence-$suffix"
+        val observed = "observed-$suffix"
+        val changed = "changed-$suffix"
+        val universe = Universe(name = "Recorded time $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Recorded time", universeId = universeId))
+        val characterId = db.characterDao().insert(Character(name = "Record test", novelId = novelId))
+        val fieldId = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "display-name", name = "Activity name", type = FieldType.TEXT.name)
+        )
+        db.characterFieldValueDao().insert(CharacterFieldValue(characterId = characterId, fieldDefinitionId = fieldId, value = "Profile"))
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.registerCalendar(TemporalCalendar(calendar, "Fixture calendar"))
+            val target = Target(characterId, fieldId)
+            repo.create(observed, target, Kind.OBSERVATION,
+                Content(Time.NewOccurrence(occurrence, calendar, Date(0, 3, 2), Phase.BEFORE), Value.Text("Flame")))
+            repo.create(changed, target, Kind.CHANGE,
+                Content(Time.Occurrence(occurrence, Phase.AFTER), Value.Text("Ignis")))
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    navHost(activity).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId))
+                }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { activity -> historyView(activity)?.findViewById<View>(R.id.resolveHistoryDate)?.isEnabled == true }
+                scenario.onActivity { activity ->
+                    val sheet = checkNotNull(historyView(activity))
+                    sheet.findViewById<EditText>(R.id.historyYear).setText("0")
+                    sheet.findViewById<EditText>(R.id.historyMonth).setText("3")
+                    sheet.findViewById<EditText>(R.id.historyDay).setText("2")
+                    assertTrue(sheet.findViewById<View>(R.id.resolveHistoryDate).performClick())
+                }
+                await(scenario) { activity -> historyResult(activity)?.contains("Ignis") == true }
+                scenario.recreate()
+                await(scenario) { activity -> historyResult(activity)?.contains("Fixture calendar") == true }
+                scenario.onActivity { activity ->
+                    val sheet = checkNotNull(historyView(activity))
+                    assertEquals("2", sheet.findViewById<EditText>(R.id.historyDay).text.toString())
+                    val entries = sheet.findViewById<ViewGroup>(R.id.historyEntries)
+                    val row = descendants(entries).filterIsInstance<TextView>().first { it.text.contains("Flame") }
+                    assertTrue(row.performClick())
+                }
+                val before = instrumentation.targetContext.getString(R.string.temporal_history_before_action)
+                clickAccessibilityText(before)
+                await(scenario) { activity -> historyResult(activity)?.let { "Flame" in it && "Ignis" !in it } == true }
+            }
+            assertEquals("Profile", db.characterFieldValueDao().getValuesByCharacterList(characterId).single().value)
+            assertEquals(setOf(observed, changed), repo.history(characterId).single().entries.map { it.record.code }.toSet())
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE code IN (?, ?)", arrayOf(observed, changed))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE code = ?", arrayOf(occurrence))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+            }
+        }
+    }
+
+    @Test
     fun changeEditorOffersConfiguredValuesAndRestoresDraftBeforeSaving() = runBlocking {
         val universe = Universe(name = "Change editor ${UUID.randomUUID()}")
         val universeId = db.universeDao().insert(universe)
@@ -168,14 +244,7 @@ class CharacterTimeViewTest {
                     val icon = layout.findViewById<View>(com.google.android.material.R.id.text_input_end_icon)
                     assertTrue(icon.isShown && icon.performClick())
                 }
-                val knight = awaitAccessibilityText("Knight")
-                val bounds = Rect().also(knight::getBoundsInScreen)
-                val time = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
-                        bounds.exactCenterX(), bounds.exactCenterY(), 0)
-                    try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
-                }
+                clickAccessibilityText("Knight")
                 await(scenario) { editor(it)?.findViewById<EditText>(R.id.editNewValue)?.text?.toString() == "Knight" }
 
                 scenario.recreate()
@@ -252,6 +321,23 @@ class CharacterTimeViewTest {
         val detail = navHost(activity).childFragmentManager.primaryNavigationFragment
         val fragment = detail?.childFragmentManager?.findFragmentByTag(StateChangeEditDialog.TAG) as? StateChangeEditDialog
         return fragment?.dialog as? AlertDialog
+    }
+
+    private fun historyView(activity: MainActivity): View? = navHost(activity).childFragmentManager
+        .primaryNavigationFragment?.childFragmentManager?.findFragmentByTag(TemporalHistorySheet.TAG)?.view
+
+    private fun historyResult(activity: MainActivity): String? = historyView(activity)
+        ?.findViewById<TextView>(R.id.historyResult)?.text?.toString()
+
+    private fun clickAccessibilityText(text: String) {
+        val node = awaitAccessibilityText(text)
+        val bounds = Rect().also(node::getBoundsInScreen)
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
+                bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+        }
     }
 
     private fun awaitAccessibilityText(text: String): AccessibilityNodeInfo {

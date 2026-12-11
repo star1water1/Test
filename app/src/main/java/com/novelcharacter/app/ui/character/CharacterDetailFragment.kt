@@ -15,6 +15,7 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
@@ -36,6 +37,7 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.repository.FactionRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.share.CardTheme
 import com.novelcharacter.app.share.CharacterCardRenderer
@@ -180,6 +182,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             }
         )
         stateChangeHelper.setup()
+        bindTemporalHistory()
         relationshipHelper.setup()
         quoteHelper.setup()
         observeCharacter()
@@ -189,6 +192,19 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         quoteHelper.observe()
         factionSection.setupAndObserve()
         loadCharacterStats()
+    }
+
+    private fun bindTemporalHistory() {
+        val button = binding.stateChangesSection.btnTemporalHistory
+        val app = requireActivity().application as NovelCharacterApp
+        TemporalRecordRepository(app.database).hasHistory(characterId).asLiveData().observe(viewLifecycleOwner) {
+            button.isVisible = it
+        }
+        button.setOnClickListener {
+            if (!childFragmentManager.isStateSaved &&
+                childFragmentManager.findFragmentByTag(TemporalHistorySheet.TAG) == null
+            ) TemporalHistorySheet.newInstance(characterId).showNow(childFragmentManager, TemporalHistorySheet.TAG)
+        }
     }
 
     private fun initHelpers() {

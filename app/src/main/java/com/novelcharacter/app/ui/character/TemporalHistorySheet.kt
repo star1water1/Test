@@ -1,0 +1,373 @@
+package com.novelcharacter.app.ui.character
+
+import android.os.Bundle
+import android.util.Log
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.os.bundleOf
+import androidx.core.view.isVisible
+import androidx.core.widget.TextViewCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.novelcharacter.app.NovelCharacterApp
+import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalBasisKind
+import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryField
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryRead
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.databinding.BottomSheetTemporalHistoryBinding
+import com.novelcharacter.app.util.TemporalFieldResolver
+import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Result
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+
+/** Displays saved facts and explicitly selected boundaries without changing the profile. */
+internal class TemporalHistorySheet : BottomSheetDialogFragment() {
+    private var _binding: BottomSheetTemporalHistoryBinding? = null
+    private val binding get() = checkNotNull(_binding)
+    private val characterId get() = requireArguments().getLong(CHARACTER)
+    private val repository by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
+
+    private var fields = emptyList<HistoryField>()
+    private var selectedField: Bundle? = null
+    private var calendarCode: String? = null
+    private var query: Time? = null
+    private var pageSize = ENTRY_PAGE_SIZE
+    private var queryJob: Job? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        selectedField = savedInstanceState?.getBundle(FIELD)
+        calendarCode = savedInstanceState?.getString(CALENDAR)
+        query = savedInstanceState?.getBundle(QUERY)?.readTime()
+        pageSize = savedInstanceState?.getInt(PAGE_SIZE, ENTRY_PAGE_SIZE) ?: ENTRY_PAGE_SIZE
+    }
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        _binding = BottomSheetTemporalHistoryBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.state = BottomSheetBehavior.STATE_EXPANDED
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        binding.closeHistory.setOnClickListener { dismiss() }
+        binding.chooseHistoryField.setOnClickListener { chooseField() }
+        binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
+        binding.resolveHistoryDate.setOnClickListener { resolveDate() }
+        binding.moreHistory.setOnClickListener { pageSize += ENTRY_PAGE_SIZE; renderEntries() }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                repository.observeHistory(characterId).catch { error ->
+                    Log.e(TAG, "Loading character history", error)
+                    fields = emptyList()
+                    renderSelection()
+                    showStatus(R.string.temporal_history_error)
+                }.collect {
+                    fields = it
+                    if (selectedField == null) selectedField = it.firstOrNull()?.selection()
+                    renderSelection()
+                }
+            }
+        }
+    }
+
+    private fun chooseField() {
+        val choices = fields
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.temporal_history_choose_field)
+            .setItems(choices.map(::fieldLabel).toTypedArray()) { _, index ->
+                selectedField = choices[index].selection()
+                calendarCode = null
+                query = null
+                pageSize = ENTRY_PAGE_SIZE
+                renderSelection()
+            }.show()
+    }
+
+    private fun chooseCalendar(choices: List<TemporalCalendar>) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.temporal_history_choose_calendar)
+            .setItems(choices.map { calendarLabel(it, choices) }.toTypedArray()) { _, index ->
+                calendarCode = choices[index].code
+                renderSelection()
+            }.show()
+    }
+
+    private fun renderSelection() {
+        val field = currentField()
+        binding.chooseHistoryField.isVisible = fields.isNotEmpty()
+        binding.chooseHistoryField.text = if (field == null) getString(R.string.temporal_history_choose_field)
+            else getString(R.string.temporal_history_field, fieldLabel(field))
+        binding.historyStatus.isVisible = false
+        if (fields.isEmpty()) showStatus(R.string.temporal_history_empty)
+        else if (field?.canResolve == false) showStatus(R.string.temporal_history_unavailable_field)
+
+        val calendars = field?.let(::calendars).orEmpty()
+        if (calendarCode == null) calendarCode = calendars.singleOrNull()?.code
+        val currentCalendar = calendars.firstOrNull { it.code == calendarCode }
+        binding.dateQueryControls.isVisible = field?.canResolve == true && calendars.isNotEmpty()
+        binding.chooseHistoryCalendar.text = if (currentCalendar == null) getString(R.string.temporal_history_choose_calendar)
+            else getString(R.string.temporal_history_calendar, calendarLabel(currentCalendar, calendars))
+        binding.resolveHistoryDate.isEnabled = currentCalendar != null
+        renderEntries()
+        renderQuery()
+    }
+
+    private fun resolveDate() {
+        val year = binding.historyYear.text.toString().trim().toIntOrNull()
+        val monthText = binding.historyMonth.text.toString().trim()
+        val dayText = binding.historyDay.text.toString().trim()
+        val month = monthText.toIntOrNull()
+        val day = dayText.toIntOrNull()
+        val invalidMonth = monthText.isNotEmpty() && (month == null || month <= 0)
+        val invalidDay = dayText.isNotEmpty() && (day == null || day <= 0 || month == null)
+        binding.historyYearLayout.error = if (year == null) getString(R.string.enter_valid_year) else null
+        val dateError = getString(R.string.temporal_history_invalid_date)
+        binding.historyMonthLayout.error = if (invalidMonth) dateError else null
+        binding.historyDayLayout.error = if (invalidDay) dateError else null
+        if (year == null || invalidMonth || invalidDay) return
+        val calendar = calendarCode ?: return
+        query = Time.PeriodEnd(calendar, Date(year, month, day))
+        renderQuery()
+    }
+
+    private fun renderEntries() {
+        val field = currentField()
+        val entries = field?.entries.orEmpty()
+        binding.historyEntries.removeAllViews()
+        for (entry in entries.take(pageSize)) {
+            val row = if (field?.canResolve == true) MaterialButton(
+                requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = entryLabel(entry)
+                isAllCaps = false
+                setOnClickListener { openBoundary(entry) }
+            } else TextView(requireContext()).apply {
+                text = entryLabel(entry)
+                TextViewCompat.setTextAppearance(this, R.style.TextAppearance_App_Body)
+            }
+            binding.historyEntries.addView(row, ViewGroup.LayoutParams(-1, -2))
+        }
+        binding.moreHistory.isVisible = entries.size > pageSize
+    }
+
+    private fun openBoundary(entry: HistoryEntry) {
+        val basis = entry.basis
+        if (basis.kind == TemporalBasisKind.PERIOD_END) {
+            query = Time.PeriodEnd(requireNotNull(basis.calendarCode), Date(requireNotNull(basis.year), basis.month, basis.day))
+            renderQuery()
+            return
+        }
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(boundaryLabel(basis, entry.record.phase, entry.calendar?.name))
+            .setItems(arrayOf(getString(R.string.temporal_history_before_action), getString(R.string.temporal_history_after_action))) { _, index ->
+                val phase = if (index == 0) Phase.BEFORE else Phase.AFTER
+                query = Time.Occurrence(basis.code, phase)
+                renderQuery()
+            }.show()
+    }
+
+    private fun renderQuery() {
+        queryJob?.cancel()
+        binding.historyResult.isVisible = false
+        val time = query ?: return
+        val field = currentField()?.takeIf { it.canResolve } ?: return
+        val fieldId = field.definition?.id ?: return
+        binding.historyResult.isVisible = true
+        binding.historyResult.setText(R.string.temporal_history_loading)
+        queryJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val read = repository.resolveHistory(Target(characterId, fieldId), time)
+                binding.historyResult.text = describeRead(time, read)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalArgumentException) {
+                binding.historyResult.setText(R.string.temporal_history_unavailable_boundary)
+            } catch (error: Exception) {
+                Log.e(TAG, "Reading temporal evidence", error)
+                binding.historyResult.setText(R.string.temporal_history_error)
+            }
+        }
+    }
+
+    private fun describeRead(time: Time, read: HistoryRead): String = buildString {
+        val knownCalendars = read.calendars.values.toList()
+        val names = knownCalendars.associate { it.code to calendarLabel(it, knownCalendars) }
+        val bases = read.evidence.bases
+        val title = when (time) {
+            is Time.PeriodEnd -> getString(R.string.temporal_history_end,
+                getString(R.string.temporal_history_with_calendar, names[time.calendar] ?: time.calendar,
+                    dateLabel(time.date.year, time.date.month, time.date.day)))
+            is Time.Occurrence -> bases.getValue(time.code).let { boundaryLabel(it, time.phase, names[it.calendarCode]) }
+            is Time.NewOccurrence -> error("Cannot display an unsaved boundary")
+        }
+        appendLine(title)
+        when (val result = read.result) {
+            is Result.Determined -> appendLine(valueLabel(result.value))
+            is Result.OrderUnknown -> {
+                appendLine(getString(R.string.temporal_history_order_unknown))
+                result.alternatives.forEach { appendLine(valueLabel(it.value)) }
+            }
+            is Result.Conflict -> {
+                appendLine(getString(R.string.temporal_history_conflict))
+                result.possibleValues.forEach { appendLine(getString(R.string.temporal_history_alternative, valueLabel(it.value))) }
+            }
+            is Result.Unsupported -> appendLine(getString(when (result.reason) {
+                TemporalFieldResolver.Reason.UNRESOLVED_CONTEXT -> R.string.temporal_history_unresolved
+                TemporalFieldResolver.Reason.DIFFERENT_CALENDAR -> R.string.temporal_history_different_calendar
+                TemporalFieldResolver.Reason.CONTRADICTORY_ORDER -> R.string.temporal_history_contradiction
+            }))
+        }
+        if (read.evidence.records.isNotEmpty()) {
+            appendLine()
+            appendLine(getString(R.string.temporal_history_evidence))
+            for (record in read.evidence.records.sortedBy { it.code }) {
+                val basis = bases.getValue(record.basisCode)
+                appendLine(entryLabel(HistoryEntry(record, basis, read.calendars[basis.calendarCode])))
+            }
+        }
+        if (read.evidence.links.isNotEmpty()) {
+            appendLine()
+            appendLine(getString(R.string.temporal_history_constraints))
+            for (link in read.evidence.links.sortedBy { it.code }) {
+                val from = bases.getValue(link.earlierBasisCode)
+                val to = bases.getValue(link.laterBasisCode)
+                appendLine(getString(R.string.temporal_history_constraint,
+                    boundaryLabel(from, link.earlierPhase, names[from.calendarCode]),
+                    boundaryLabel(to, link.laterPhase, names[to.calendarCode])))
+            }
+        }
+    }.trimEnd()
+
+    private fun showStatus(resource: Int) {
+        binding.historyStatus.setText(resource)
+        binding.historyStatus.isVisible = true
+    }
+
+    private fun currentField() = fields.firstOrNull { field ->
+        val selected = selectedField ?: return@firstOrNull false
+        val id = field.definition?.id
+        if (id != null) selected.containsKey(FIELD_ID) && selected.getLong(FIELD_ID) == id
+        else !selected.containsKey(FIELD_ID) && selected.getString(FIELD_KEY) == field.keyAtCreation &&
+            selected.getString(FIELD_UNIVERSE) == field.universeCodeAtCreation
+    }
+
+    private fun HistoryField.selection() = definition?.let { bundleOf(FIELD_ID to it.id) }
+        ?: bundleOf(FIELD_KEY to keyAtCreation, FIELD_UNIVERSE to universeCodeAtCreation)
+
+    private fun fieldLabel(field: HistoryField): String = field.definition?.name ?: field.keyAtCreation
+
+    private fun calendars(field: HistoryField) = field.entries.mapNotNull { it.calendar }.distinctBy { it.code }
+
+    private fun calendarLabel(calendar: TemporalCalendar, calendars: List<TemporalCalendar>): String =
+        if (calendars.count { it.name == calendar.name } > 1) {
+            getString(R.string.temporal_history_calendar_duplicate, calendar.name, calendar.code)
+        } else calendar.name
+
+    private fun entryLabel(entry: HistoryEntry): String {
+        val record = entry.record
+        val kind = getString(if (record.kind == TemporalFieldResolver.Kind.CHANGE) R.string.temporal_history_change
+            else R.string.temporal_history_observation)
+        val state = if (record.withdrawn) getString(R.string.temporal_history_withdrawn, kind) else kind
+        val label = getString(R.string.temporal_history_entry, state, boundaryLabel(entry.basis, record.phase, entry.calendar?.name),
+            valueLabel(entry.value))
+        return if (record.note.isBlank()) label else getString(R.string.temporal_history_entry_note, label, record.note)
+    }
+
+    private fun boundaryLabel(basis: TemporalBasis, phase: Phase, calendarName: String?): String {
+        val label = getString(R.string.temporal_history_with_calendar,
+            calendarName ?: basis.calendarCode ?: getString(R.string.temporal_history_calendar_unknown),
+            dateLabel(basis.year, basis.month, basis.day))
+        val resource = if (basis.kind == TemporalBasisKind.PERIOD_END) R.string.temporal_history_end else when (phase) {
+            Phase.BEFORE -> R.string.temporal_history_before
+            Phase.AT -> R.string.temporal_history_at
+            Phase.AFTER -> R.string.temporal_history_after
+        }
+        return getString(resource, label)
+    }
+
+    private fun dateLabel(year: Int?, month: Int?, day: Int?): String = when {
+        year == null -> getString(R.string.temporal_history_date_unknown)
+        month == null -> getString(R.string.year_label_format, year)
+        day == null -> getString(R.string.temporal_history_year_month, year, month)
+        else -> getString(R.string.temporal_history_year_month_day, year, month, day)
+    }
+
+    private fun valueLabel(value: Value): String = when (value) {
+        is Value.Text -> value.raw.ifEmpty { getString(R.string.temporal_history_value_empty_text) }
+        Value.Unknown -> getString(R.string.temporal_history_value_unknown)
+        Value.Clear -> getString(R.string.temporal_history_value_clear)
+        Value.NoRecord -> getString(R.string.temporal_history_value_no_record)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBundle(FIELD, selectedField)
+        outState.putString(CALENDAR, calendarCode)
+        outState.putInt(PAGE_SIZE, pageSize)
+        val saved = when (val time = query) {
+            is Time.PeriodEnd -> bundleOf(CALENDAR to time.calendar, YEAR to time.date.year,
+                MONTH to time.date.month, DAY to time.date.day)
+            is Time.Occurrence -> bundleOf(BASIS to time.code, PHASE to time.phase.name)
+            else -> null
+        }
+        outState.putBundle(QUERY, saved)
+    }
+
+    private fun Bundle.readTime(): Time? {
+        getString(BASIS)?.let { return Time.Occurrence(it, Phase.valueOf(getString(PHASE) ?: Phase.AT.name)) }
+        val calendar = getString(CALENDAR) ?: return null
+        val month = getInt(MONTH).takeIf { it > 0 }
+        val day = getInt(DAY).takeIf { it > 0 }
+        return Time.PeriodEnd(calendar, Date(getInt(YEAR), month, day))
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
+    }
+
+    companion object {
+        const val TAG = "TemporalHistorySheet"
+        private const val CHARACTER = "character"
+        private const val FIELD = "field"
+        private const val FIELD_ID = "fieldId"
+        private const val FIELD_KEY = "fieldKey"
+        private const val FIELD_UNIVERSE = "fieldUniverse"
+        private const val CALENDAR = "calendar"
+        private const val QUERY = "query"
+        private const val BASIS = "basis"
+        private const val PHASE = "phase"
+        private const val YEAR = "year"
+        private const val MONTH = "month"
+        private const val DAY = "day"
+        private const val PAGE_SIZE = "pageSize"
+        private const val ENTRY_PAGE_SIZE = 20
+
+        fun newInstance(characterId: Long) = TemporalHistorySheet().apply {
+            arguments = bundleOf(CHARACTER to characterId)
+        }
+    }
+}

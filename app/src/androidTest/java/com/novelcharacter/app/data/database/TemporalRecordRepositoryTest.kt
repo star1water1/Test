@@ -13,6 +13,8 @@ import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDraft
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeField
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConcurrentEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConflictReview
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
@@ -29,6 +31,7 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.TemporalValueComparison
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,6 +62,36 @@ class TemporalRecordRepositoryTest {
     }
 
     @After fun close() = db.close()
+
+    @Test fun authoredChangeSavesOnlyTheSuppliedBeforeValuesAndCanBeRetried() = runBlocking {
+        val first = checkNotNull(db.fieldDefinitionDao().getFieldById(target.fieldId))
+        val extraId = db.fieldDefinitionDao().insert(field.copy(key = "title", name = "Title"))
+        val extra = checkNotNull(db.fieldDefinitionDao().getFieldById(extraId))
+        val operation = UUID.randomUUID()
+        val draft = ChangeDraft(operation, target.characterId, "flame", null, "local", null, listOf(
+            ChangeField(first, after = Value.Text("Ignis"), before = Value.Text("Flame")),
+            ChangeField(extra, after = Value.Clear)
+        ))
+        val saved = repo.createChange(draft)
+        assertEquals(3, saved.size)
+        assertEquals(setOf(operation.toString()), saved.mapTo(linkedSetOf()) { it.basisCode })
+        assertEquals(saved, repo.createChange(draft))
+        assertEquals(Value.Text("Flame"), (repo.resolve(target,
+            Time.Occurrence(operation.toString(), Phase.BEFORE)) as Result.Determined).value)
+        assertEquals(Value.Text("Ignis"), (repo.resolve(target,
+            Time.Occurrence(operation.toString(), Phase.AFTER)) as Result.Determined).value)
+        assertEquals(Value.NoRecord, (repo.resolve(Target(target.characterId, extraId),
+            Time.Occurrence(operation.toString(), Phase.BEFORE)) as Result.Determined).value)
+        failure<ConcurrentEdit> { repo.createChange(draft.copy(fields = draft.fields.take(1))) }
+
+        val failed = UUID.randomUUID()
+        failure<IllegalStateException> {
+            repo.createChange(draft.copy(operationId = failed, fields = listOf(draft.fields.first(),
+                ChangeField(extra, after = Value.NoRecord))))
+        }
+        assertNull(db.temporalRecordDao().basis(failed.toString()))
+        assertEquals(3, db.temporalRecordDao().characterRecords(target.characterId).size)
+    }
 
     @Test fun conflictReviewTracksTheSubmissionAndSourceRevisions() = runBlocking {
         val boundary = Time.PeriodEnd("local", Date(0))

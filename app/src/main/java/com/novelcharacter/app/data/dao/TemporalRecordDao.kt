@@ -9,6 +9,7 @@ import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class TemporalRecordDao {
@@ -28,6 +29,9 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_calendars WHERE code = :code")
     abstract suspend fun calendar(code: String): TemporalCalendar?
+
+    @Query("SELECT * FROM temporal_calendars WHERE code IN (:codes)")
+    abstract suspend fun calendars(codes: List<String>): List<TemporalCalendar>
 
     @Insert abstract suspend fun insertCalendar(calendar: TemporalCalendar)
 
@@ -64,6 +68,12 @@ abstract class TemporalRecordDao {
         ORDER BY code
     """)
     abstract suspend fun activeRecords(characterId: Long, fieldId: Long): List<TemporalAttributeRecord>
+
+    @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId ORDER BY code")
+    abstract suspend fun characterRecords(characterId: Long): List<TemporalAttributeRecord>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM temporal_attribute_records WHERE characterId = :characterId)")
+    abstract fun hasCharacterRecords(characterId: Long): Flow<Boolean>
 
     @Query("SELECT code, revision, characterId, characterCode, fieldDefinitionId FROM temporal_attribute_records WHERE code IN (:codes)")
     abstract suspend fun attachmentStates(codes: List<String>): List<AttachmentState>
