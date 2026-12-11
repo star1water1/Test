@@ -187,6 +187,8 @@ const val ALL_CHARACTERS_SHEET_NAME = "전체 캐릭터"
  */
 const val DROPDOWN_LIST_SHEET_NAME = "목록 데이터"
 
+internal val HIDDEN_APP_SHEET_NAMES = setOf(DROPDOWN_LIST_SHEET_NAME, TemporalBackupSheet.NAME)
+
 /** All reserved (non-universe) sheet names used by the app. */
 val RESERVED_SHEET_NAMES = setOf(
     GUIDE_SHEET_NAME,
@@ -220,10 +222,8 @@ val RESERVED_SHEET_NAMES = setOf(
     duelAxisSpec().sheetName,
     duelMatchSpec().sheetName,
     duelVerdictSpec().sheetName,
-    ALL_CHARACTERS_SHEET_NAME,
-    TemporalBackupSheet.NAME,
-    DROPDOWN_LIST_SHEET_NAME
-)
+    ALL_CHARACTERS_SHEET_NAME
+) + HIDDEN_APP_SHEET_NAMES
 
 /**
  * **엑셀 자신이 예약한** 시트 이름 — 대소문자 무시. 앱의 예약명([RESERVED_SHEET_NAMES])과 달리
@@ -784,7 +784,7 @@ object SheetTabColors {
         relationshipSpec().sheetName, ColorOverrideSheet.SHEET_NAME,
         relationshipChangeSpec().sheetName, factionSpec().sheetName, factionMembershipSpec().sheetName,
         factionRelationshipSpec().sheetName, duelAxisSpec().sheetName, duelMatchSpec().sheetName,
-        duelVerdictSpec().sheetName
+        duelVerdictSpec().sheetName, TemporalBackupSheet.NAME
     )
 
     /** 도구·설정 — 프리셋·이름 은행·앱 설정·이미지 메타. */
