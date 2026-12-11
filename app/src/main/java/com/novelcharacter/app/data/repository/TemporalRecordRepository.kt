@@ -43,6 +43,35 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
     class BackupConflict : IllegalStateException()
 
+    data class BasisDatePlan(
+        val original: TemporalBasis,
+        val date: Date?,
+        val evidence: TimeEvidence,
+        val problem: TemporalFieldResolver.Result.Unsupported?
+    )
+
+    data class TimeEvidence(
+        val bases: Map<String, TemporalBasis>,
+        val links: Set<TemporalOrderLink>,
+        val records: Set<TemporalAttributeRecord>
+    )
+
+    data class BoundaryReference(val basisCode: String, val phase: Phase)
+
+    sealed interface OrderEdit {
+        data class ChangeBoundaries(val earlier: BoundaryReference, val later: BoundaryReference) : OrderEdit
+        data object Withdraw : OrderEdit
+        data object Restore : OrderEdit
+    }
+
+    data class OrderPlan(
+        val original: TemporalOrderLink,
+        val edit: OrderEdit,
+        val revised: TemporalOrderLink,
+        val evidence: TimeEvidence,
+        val problem: TemporalFieldResolver.Result.Unsupported?
+    )
+
     private val dao = db.temporalRecordDao()
 
     suspend fun registerCalendar(calendar: TemporalCalendar) = db.withTransaction {
@@ -126,17 +155,71 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             return@withTransaction current
         }
         dao.insertOrder(link)
-        val result = loadGraph(setOf(from.code)).resolve(from.boundary(fromPhase), emptyList())
-        if (result is TemporalFieldResolver.Result.Unsupported) throw InvalidOrder(result)
+        loadGraph(setOf(from.code)).orderProblem(from.boundary(fromPhase))?.let { throw InvalidOrder(it) }
         link
     }
 
-    suspend fun withdrawOrder(code: String, expectedRevision: Long): TemporalOrderLink = db.withTransaction {
-        val current = dao.orderLink(code)
-        if (current?.revision != expectedRevision) throw ConcurrentEdit(code)
-        require(!current.withdrawn)
-        current.copy(withdrawn = true, revision = current.revision + 1).also { dao.updateOrder(it) }
+    suspend fun planOrder(code: String, edit: OrderEdit): OrderPlan = db.withTransaction {
+        orderPlan(requireNotNull(dao.orderLink(code)), edit)
     }
+
+    suspend fun applyOrder(plan: OrderPlan): TemporalOrderLink = db.withTransaction {
+        if (dao.orderLink(plan.original.code) != plan.original) throw ConcurrentEdit(plan.original.code)
+        val current = orderPlan(plan.original, plan.edit)
+        if (current != plan) throw ConcurrentEdit(plan.original.code)
+        current.problem?.let { throw InvalidOrder(it) }
+        if (current.revised == current.original) return@withTransaction current.original
+        current.revised.copy(revision = current.original.revision + 1).also { dao.updateOrder(it) }
+    }
+
+    private suspend fun orderPlan(link: TemporalOrderLink, edit: OrderEdit): OrderPlan {
+        val revised = when (edit) {
+            OrderEdit.Withdraw -> link.copy(withdrawn = true)
+            OrderEdit.Restore -> link.copy(withdrawn = false)
+            is OrderEdit.ChangeBoundaries -> {
+                require(!link.withdrawn)
+                link.copy(
+                    earlierBasisCode = edit.earlier.basisCode, earlierPhase = edit.earlier.phase,
+                    laterBasisCode = edit.later.basisCode, laterPhase = edit.later.phase
+                )
+            }
+        }
+        val graph = loadGraph(setOf(link.earlierBasisCode, link.laterBasisCode, revised.earlierBasisCode, revised.laterBasisCode))
+        val earlier = graph.bases[revised.earlierBasisCode]
+        requirePhase(earlier, revised.earlierPhase)
+        requirePhase(graph.bases[revised.laterBasisCode], revised.laterPhase)
+        val problem = if (revised.withdrawn) null else {
+            graph.withLink(revised).orderProblem(checkNotNull(earlier).boundary(revised.earlierPhase))
+        }
+        return OrderPlan(link, edit, revised, timeEvidence(graph), problem)
+    }
+
+    /** An occurrence can keep its identity even after every record on it has been withdrawn. */
+    suspend fun planBasisDate(code: String, date: Date?): BasisDatePlan = db.withTransaction {
+        basisDatePlan(code, date)
+    }
+
+    suspend fun correctBasisDate(plan: BasisDatePlan): TemporalBasis = db.withTransaction {
+        val current = basisDatePlan(plan.original.code, plan.date)
+        if (current != plan) throw ConcurrentEdit(plan.original.code)
+        current.problem?.let { throw InvalidOrder(it) }
+        val revised = current.original.withDate(current.date)
+        if (revised == current.original) return@withTransaction current.original
+        revised.copy(revision = revised.revision + 1).also { dao.updateBasis(it) }
+    }
+
+    private suspend fun basisDatePlan(code: String, date: Date?): BasisDatePlan {
+        val basis = requireNotNull(dao.basis(code))
+        require(basis.kind == TemporalBasisKind.OCCURRENCE)
+        val graph = loadGraph(setOf(code))
+        val revised = basis.withDate(date)
+        val problem = graph.withBasis(revised).orderProblem(revised.boundary(Phase.AT))
+        return BasisDatePlan(basis, date, timeEvidence(graph), problem)
+    }
+
+    private suspend fun timeEvidence(graph: Graph): TimeEvidence = TimeEvidence(
+        graph.bases, graph.links, SqlInChunks.flat(graph.basisCodes, query = dao::recordsOn).toSet()
+    )
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = db.withTransaction {
         val (_, field) = requireTarget(target)
@@ -204,8 +287,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         for (link in incoming.order) {
             if (link.withdrawn || link.earlierBasisCode in checkedBases) continue
             val graph = loadGraph(setOf(link.earlierBasisCode))
-            val result = graph.resolve(bases.getValue(link.earlierBasisCode).boundary(link.earlierPhase), emptyList())
-            if (result is TemporalFieldResolver.Result.Unsupported) throw InvalidOrder(result)
+            val boundary = bases.getValue(link.earlierBasisCode).boundary(link.earlierPhase)
+            graph.orderProblem(boundary)?.let { throw InvalidOrder(it) }
             checkedBases.addAll(graph.basisCodes)
         }
         for ((record, hasCharacterReference, fieldReference) in incoming.records) {
@@ -328,8 +411,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         return Graph(SqlInChunks.flat(visited, query = dao::bases).associateBy { it.code }, links)
     }
 
-    private class Graph(private val bases: Map<String, TemporalBasis>, private val links: Set<TemporalOrderLink>) {
+    private class Graph(val bases: Map<String, TemporalBasis>, val links: Set<TemporalOrderLink>) {
         val basisCodes: Set<String> get() = bases.keys
+
+        fun withBasis(basis: TemporalBasis) = Graph(bases + (basis.code to basis), links)
+
+        fun withLink(link: TemporalOrderLink) = Graph(bases, links.filterTo(linkedSetOf()) { it.code != link.code } + link)
+
+        fun orderProblem(query: Boundary): TemporalFieldResolver.Result.Unsupported? =
+            resolve(query, emptyList()) as? TemporalFieldResolver.Result.Unsupported
 
         fun resolve(
             query: Boundary,
@@ -355,6 +445,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 private fun Date.key(): String = listOf(year, month, day).joinToString("/") { it?.toString().orEmpty() }
 
 private fun TemporalBasis.date(): Date? = year?.let { Date(it, month, day) }
+
+private fun TemporalBasis.withDate(date: Date?) = copy(year = date?.year, month = date?.month, day = date?.day)
 
 private fun TemporalBasis.boundary(phase: Phase): Boundary = when (kind) {
     TemporalBasisKind.OCCURRENCE -> Boundary.Around(code, phase)

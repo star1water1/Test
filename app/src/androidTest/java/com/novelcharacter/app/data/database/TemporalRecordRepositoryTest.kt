@@ -9,10 +9,12 @@ import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConcurrentEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConflictReview
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.InvalidOrder
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
@@ -103,7 +105,7 @@ class TemporalRecordRepositoryTest {
 
         repo.withdraw("change", 0)
         assertEquals(setOf(order.code), repo.resolve(target, boundary).constraints)
-        repo.withdrawOrder(order.code, 0)
+        repo.applyOrder(repo.planOrder(order.code, OrderEdit.Withdraw))
         assertTrue(repo.resolve(target, boundary).constraints.isEmpty())
         repo.restore("change", 1)
         assertEquals(Value.Clear, (repo.resolve(target, Time.Occurrence(occurrence.code)) as Result.Determined).value)
@@ -135,6 +137,60 @@ class TemporalRecordRepositoryTest {
         assertEquals(color.key(Value.Text("Hair: #Fa0")), color.key(Value.Text("Hair: #FFAA00")))
         assertNotEquals(color.key(Value.Text("Hair: #FA0")), color.key(Value.Text("Eyes: #FA0")))
         assertNotEquals(color.key(Value.Text("Hair: amber")), color.key(Value.Text("Hair: #FA0")))
+    }
+
+    @Test fun aRetainedBasisCanBeCorrectedWithoutRestoringTheWithdrawnFact() = runBlocking {
+        val occurrence = Time.NewOccurrence("retained", "local", null)
+        repo.create("withdrawn", target, Kind.CHANGE, Content(occurrence, Value.Text("Flame")))
+        val record = repo.withdraw("withdrawn", 0)
+        val boundary = Time.PeriodEnd("local", Date(5))
+        val order = repo.createOrder("earlier", Time.Occurrence(occurrence.code), boundary)
+
+        val impossible = repo.planBasisDate(occurrence.code, Date(7))
+        assertEquals(Reason.CONTRADICTORY_ORDER, impossible.problem?.reason)
+        failure<InvalidOrder> { repo.correctBasisDate(impossible) }
+        assertNull(db.temporalRecordDao().basis(occurrence.code)?.year)
+
+        val preview = repo.planBasisDate(occurrence.code, Date(3))
+        assertEquals(setOf(record), preview.evidence.records)
+        assertEquals(setOf(order), preview.evidence.links)
+        val observation = repo.create(
+            "new-use", target, Kind.OBSERVATION, Content(Time.Occurrence(occurrence.code), Value.Text("Ignis"))
+        )
+        failure<ConcurrentEdit> { repo.correctBasisDate(preview) }
+        val newPreview = repo.planBasisDate(occurrence.code, Date(3))
+        assertEquals(setOf(record, observation), newPreview.evidence.records)
+        val corrected = repo.correctBasisDate(newPreview)
+        assertEquals(occurrence.code, corrected.code)
+        assertEquals(3, corrected.year)
+        assertEquals(1L, corrected.revision)
+        assertEquals(record, db.temporalRecordDao().record(record.code))
+        assertEquals(order, db.temporalRecordDao().orderLink(order.code))
+        val result = repo.resolve(target, Time.PeriodEnd("local", Date(4))) as Result.Determined
+        assertEquals(Value.Text("Ignis"), result.value)
+    }
+
+    @Test fun correctingAndRestoringDirectOrderUsesTheReviewedDependencies() = runBlocking {
+        val origin = Time.NewOccurrence("origin", "local", null)
+        val middle = Time.NewOccurrence("middle", "local", null)
+        val end = Time.NewOccurrence("end", "local", null)
+        val edge = repo.createOrder("edge", origin, middle)
+        val tail = repo.createOrder("tail", Time.Occurrence(middle.code), end)
+        val edit = OrderEdit.ChangeBoundaries(BoundaryReference(origin.code, Phase.AT), BoundaryReference(end.code, Phase.AT))
+        val preview = repo.planOrder(edge.code, edit)
+        assertEquals(setOf(edge, tail), preview.evidence.links)
+        repo.applyOrder(repo.planOrder(tail.code, OrderEdit.Withdraw))
+        failure<ConcurrentEdit> { repo.applyOrder(preview) }
+
+        val corrected = repo.applyOrder(repo.planOrder(edge.code, edit))
+        assertEquals(edge.code, corrected.code)
+        assertEquals(end.code, corrected.laterBasisCode)
+        val retired = repo.applyOrder(repo.planOrder(edge.code, OrderEdit.Withdraw))
+        repo.createOrder("opposite", Time.Occurrence(end.code), Time.Occurrence(origin.code))
+        val restore = repo.planOrder(edge.code, OrderEdit.Restore)
+        assertEquals(Reason.CONTRADICTORY_ORDER, restore.problem?.reason)
+        failure<InvalidOrder> { repo.applyOrder(restore) }
+        assertEquals(retired, db.temporalRecordDao().orderLink(edge.code))
     }
 
     @Test fun removingOwnersRetainsTheRawFactWithoutAttachingToReplacementField() = runBlocking {

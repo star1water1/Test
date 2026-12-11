@@ -38,6 +38,7 @@ abstract class TemporalRecordDao {
     abstract suspend fun bases(codes: List<String>): List<TemporalBasis>
 
     @Insert abstract suspend fun insertBasis(basis: TemporalBasis)
+    @Update abstract suspend fun updateBasis(basis: TemporalBasis)
 
     @Query("SELECT * FROM temporal_order_links WHERE code = :code")
     abstract suspend fun orderLink(code: String): TemporalOrderLink?
@@ -60,6 +61,9 @@ abstract class TemporalRecordDao {
         ORDER BY code
     """)
     abstract suspend fun activeRecords(characterId: Long, fieldId: Long): List<TemporalAttributeRecord>
+
+    @Query("SELECT * FROM temporal_attribute_records WHERE basisCode IN (:basisCodes)")
+    abstract suspend fun recordsOn(basisCodes: List<String>): List<TemporalAttributeRecord>
 
     @Insert abstract suspend fun insertRecord(record: TemporalAttributeRecord)
     @Update abstract suspend fun updateRecord(record: TemporalAttributeRecord)
