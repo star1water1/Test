@@ -27,6 +27,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineFilter
 import com.novelcharacter.app.data.repository.TrashRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
@@ -557,6 +558,41 @@ class TemporalRecordRepositoryTest {
         assertEquals("flame", detached.characterCode)
         assertEquals("form", detached.fieldKeyAtCreation)
         assertEquals("original", detached.rawText)
+    }
+
+    @Test fun timelineReadsOriginalRecordsWithinWorkCharacterKindAndCalendarCoordinates() = runBlocking {
+        val novel = db.novelDao().insert(Novel(title = "Flame"))
+        val otherNovel = db.novelDao().insert(Novel(title = "Elsewhere"))
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        db.characterDao().update(character.copy(novelId = novel))
+        val otherCharacter = db.characterDao().insert(Character(name = "Other person", novelId = otherNovel))
+        val dated = repo.create("dated", target, Kind.CHANGE,
+            Content(Time.NewOccurrence("local-date", "local", Date(0, 2, 3)), Value.Text("  Ignis  ")))
+        val confirmed = repo.create("confirmed", target, Kind.OBSERVATION,
+            Content(Time.PeriodEnd("local", Date(0)), Value.Text("Confirmed")))
+        val foreignCalendar = repo.create("different-clock", target, Kind.OBSERVATION,
+            Content(Time.PeriodEnd("other", Date(0)), Value.Text("Another axis")))
+        val undated = repo.create("undated", target, Kind.OBSERVATION,
+            Content(Time.NewOccurrence("unknown", "local", null), Value.Unknown, "Uncertain memo"))
+        val retired = repo.create("retired", target, Kind.OBSERVATION,
+            Content(Time.PeriodEnd("local", Date(0, 2)), Value.Clear))
+        repo.withdraw(retired.code, retired.revision)
+        repo.create("outside", Target(otherCharacter, target.fieldId), Kind.CHANGE,
+            Content(Time.PeriodEnd("local", Date(0)), Value.Text("Outside")))
+        repo.create("outside-window", target, Kind.CHANGE, Content(Time.PeriodEnd("local", Date(1)), Value.Text("Later")))
+
+        val scope = TimelineFilter(novel, target.characterId, null, 0..0)
+        val rows = repo.observeTimelineRecords(scope).first()
+        assertEquals(listOf(dated, confirmed, undated, foreignCalendar), rows.map { it.source.record })
+        assertEquals(Value.Text("  Ignis  "), rows.first().source.value)
+        assertEquals(3, rows.first().source.basis.day)
+        assertEquals(setOf("local", "other"), rows.mapNotNullTo(hashSetOf()) { it.source.calendar?.code })
+        assertEquals(listOf(undated), repo.observeTimelineRecords(scope.copy(kind = Kind.OBSERVATION, search = "MEMO")).first()
+            .map { it.source.record })
+        assertTrue(repo.observeTimelineRecords(scope.copy(novelId = otherNovel)).first().isEmpty())
+        db.characterDao().deleteById(target.characterId)
+        assertTrue(repo.observeTimelineRecords(scope).first().isEmpty())
+        assertEquals(dated.rawText, db.temporalRecordDao().record(dated.code)?.rawText)
     }
 
     @Test fun backupRestoresStableReferencesAndKeepsDetachedRecordsDetached() = runBlocking {

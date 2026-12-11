@@ -177,6 +177,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class HistoryTimeEvidence(val bases: List<HistoryTimeBasis>, val links: List<TemporalOrderLink>)
 
+    data class TimelineEntry(val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String)
+
+    data class TimelineFilter(
+        val novelId: Long?, val characterId: Long?, val kind: Kind?, val years: IntRange, val search: String = ""
+    )
+
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
 
     data class ObservationPoint(
@@ -791,6 +797,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     fun observeHistoryTimeEvidence(characterId: Long) = db.invalidationTracker.createFlow(
         "temporal_attribute_records", "temporal_bases", "temporal_order_links", "temporal_calendars"
     ).map { historyTimeEvidence(characterId) }
+
+    fun observeTimelineRecords(filter: TimelineFilter) = dao.observeTimelineRows(
+        filter.novelId, filter.characterId, filter.kind?.name, filter.years.first, filter.years.last
+    ).map { rows ->
+        val query = filter.search.trim()
+        rows.asSequence().filter {
+            query.isEmpty() || listOfNotNull(it.characterName, it.novelTitle, it.fieldName, it.record.rawText, it.record.note)
+                .any { value -> value.contains(query, ignoreCase = true) }
+        }.map {
+            TimelineEntry(HistoryEntry(it.record, it.basis, it.calendar), it.characterName, it.novelTitle, it.fieldName)
+        }.toList()
+    }
 
     suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
         val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }

@@ -238,6 +238,15 @@
     <string name="temporal_order_review_same_values">검토한 작품 기준연도의 값 판정은 같습니다.</string>
     <string name="temporal_order_review_calendar_proof">달력 날짜나 같은 발생의 경계로도 이전 선후가 유지됩니다.</string>
     <string name="temporal_order_review_remaining_path">이전 선후를 뒷받침하는 다른 경로</string>
+    <string name="timeline_content_menu">표시할 기록 종류</string>
+    <string name="timeline_content_events">사건</string>
+    <string name="timeline_content_records">시점 기록 전체</string>
+    <string name="timeline_content_heading">연표 · %1$s</string>
+    <string name="timeline_temporal_title">%1$s · %2$s · %3$s</string>
+    <string name="timeline_temporal_search">캐릭터, 속성, 값 또는 메모 검색</string>
+    <string name="timeline_temporal_empty">표시할 시점 기록이 없습니다.</string>
+    <string name="timeline_temporal_empty_hint">선택한 작품이나 캐릭터, 기록 종류와 검색어를 확인하세요.</string>
+    <string name="temporal_history_selected_record">선택한 기록\n%1$s</string>
     <string name="temporal_change_add">변화 기록 추가</string>
     <string name="temporal_change_add_field">속성 추가</string>
     <string name="temporal_change_remove_field">속성 빼기</string>

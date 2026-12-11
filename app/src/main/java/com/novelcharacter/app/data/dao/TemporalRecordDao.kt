@@ -10,8 +10,10 @@ import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalTimelineRow
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class TemporalRecordDao {
@@ -126,6 +128,31 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId IN (:characterIds) ORDER BY code")
     abstract suspend fun recordsForCharacters(characterIds: List<Long>): List<TemporalAttributeRecord>
+
+    @Query("""
+        SELECT r.*, b.code AS basis_code, b.calendarCode AS basis_calendarCode,
+               b.kind AS basis_kind, b.year AS basis_year, b.month AS basis_month, b.day AS basis_day,
+               b.periodKey AS basis_periodKey, b.revision AS basis_revision,
+               calendar.code AS calendar_code, calendar.name AS calendar_name,
+               c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName
+        FROM temporal_attribute_records r
+        JOIN characters c ON c.id = r.characterId
+        JOIN temporal_bases b ON b.code = r.basisCode
+        LEFT JOIN temporal_calendars calendar ON calendar.code = b.calendarCode
+        LEFT JOIN novels n ON n.id = c.novelId
+        LEFT JOIN field_definitions f ON f.id = r.fieldDefinitionId
+        WHERE r.withdrawn = 0
+          AND (:novelId IS NULL OR c.novelId = :novelId)
+          AND (:characterId IS NULL OR r.characterId = :characterId)
+          AND (:kind IS NULL OR r.kind = :kind)
+          AND (b.year IS NULL OR b.year BETWEEN :startYear AND :endYear)
+        ORDER BY calendar.name, b.calendarCode, b.year IS NULL, b.year,
+                 (b.kind = 'PERIOD_END' AND b.month IS NULL), b.month,
+                 (b.kind = 'PERIOD_END' AND b.day IS NULL), b.day, b.kind = 'PERIOD_END', r.code
+    """)
+    abstract fun observeTimelineRows(
+        novelId: Long?, characterId: Long?, kind: String?, startYear: Int, endYear: Int
+    ): Flow<List<TemporalTimelineRow>>
 
     @Query("SELECT code FROM temporal_attribute_records WHERE code IN (:codes)")
     abstract suspend fun existingRecordCodes(codes: List<String>): List<String>

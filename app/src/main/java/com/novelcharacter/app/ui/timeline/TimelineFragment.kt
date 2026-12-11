@@ -1,6 +1,7 @@
 package com.novelcharacter.app.ui.timeline
 
 import android.os.Bundle
+import android.os.Parcelable
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.text.Editable
 import android.text.TextWatcher
@@ -12,9 +13,11 @@ import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -26,10 +29,14 @@ import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
+import com.novelcharacter.app.ui.character.TemporalHistorySheet
+import com.novelcharacter.app.ui.timeline.TimelineViewModel.Content
 import com.novelcharacter.app.util.FieldValueFixRoute
 import com.novelcharacter.app.util.notifyResult
+import com.novelcharacter.app.util.navigateSafe
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -41,6 +48,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     private val viewModel: TimelineViewModel by viewModels()
 
     private lateinit var adapter: TimelineAdapter
+    private lateinit var recordAdapter: TimelineRecordAdapter
+    private val showingRecords get() = (viewModel.content.value ?: Content.EVENTS) != Content.EVENTS
+    private var eventListPosition: Parcelable? = null
     private lateinit var scaleGestureDetector: ScaleGestureDetector
     private var itemTouchHelper: ItemTouchHelper? = null
     private var isReorderMode = false
@@ -52,6 +62,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
          */
         const val ZOOM_INDIVIDUAL_EVENTS = 4
         const val DEFAULT_ZOOM = 4
+        const val SAVED_CONTENT = "timelineContent"
     }
     private var pendingScrollToYear = false
 
@@ -79,6 +90,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        savedInstanceState?.getString(SAVED_CONTENT)?.let { name ->
+            Content.entries.firstOrNull { it.name == name }?.let(viewModel::selectContent)
+        }
 
         // 푸시 목적지(대시보드·검색·딥링크 진입) — 업 버튼은 디스패처 경유로 뒤로가기와 동일 동작
         binding.toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
@@ -89,6 +103,10 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.toolbar.inflateMenu(R.menu.menu_timeline)
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_timeline_content -> {
+                    chooseTimelineContent()
+                    true
+                }
                 R.id.action_reorder -> {
                     toggleReorderMode()
                     true
@@ -110,6 +128,10 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         setupFab()
         observeData()
 
+        childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
+            findNavController().navigateSafe(R.id.timelineFragment, R.id.temporalChangeFragment, result)
+        }
+
         // 간편 사건 추가 결과 수신 (DialogFragment — 회전/재생성에도 안전)
         childFragmentManager.setFragmentResultListener(
             QuickAddEventDialogFragment.RESULT_KEY, viewLifecycleOwner
@@ -126,6 +148,11 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
 
         consumeFixRequest()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(SAVED_CONTENT, viewModel.content.value?.name)
     }
 
     /**
@@ -214,8 +241,80 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             coroutineScope = viewLifecycleOwner.lifecycleScope,
             loadCharactersForEvent = { eventId -> viewModel.getCharactersForEvent(eventId) }
         )
+        recordAdapter = TimelineRecordAdapter(::openTimelineRecord)
         binding.timelineRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.timelineRecyclerView.adapter = adapter
+    }
+
+    private fun openTimelineRecord(entry: TimelineEntry) {
+        val record = entry.source.record
+        val characterId = record.characterId ?: return
+        if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag(TemporalHistorySheet.TAG) == null) {
+            TemporalHistorySheet.newInstance(characterId, record.code).showNow(childFragmentManager, TemporalHistorySheet.TAG)
+        }
+    }
+
+    private fun chooseTimelineContent() {
+        if (isReorderMode) return
+        val choices = Content.entries
+        val selected = viewModel.content.value ?: Content.EVENTS
+        MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.timeline_content_menu)
+            .setSingleChoiceItems(choices.map { getString(it.title) }.toTypedArray(), choices.indexOf(selected)) { dialog, index ->
+                viewModel.selectContent(choices[index])
+                dialog.dismiss()
+            }.setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun renderTimelineContent(content: Content) {
+        val records = content != Content.EVENTS
+        val list = binding.timelineRecyclerView
+        if (records && list.adapter !== recordAdapter) {
+            eventListPosition = list.layoutManager?.onSaveInstanceState()
+            list.adapter = recordAdapter
+        } else if (!records && list.adapter !== adapter) {
+            list.adapter = adapter
+            eventListPosition?.let { list.layoutManager?.onRestoreInstanceState(it) }
+            eventListPosition = null
+        }
+        binding.toolbar.title = if (records) getString(R.string.timeline_content_heading, getString(content.title))
+            else getString(R.string.tab_timeline)
+        binding.toolbar.menu.findItem(R.id.action_reorder)?.isVisible = !records
+        binding.zoomControlLayout.isVisible = !records
+        binding.eventDensityBar.isVisible = !records
+        binding.yearSlider.isVisible = !records
+        binding.yearRangeLayout.isVisible = !records
+        binding.fabAddEvent.isVisible = !records
+        binding.searchLayout.hint = getString(if (records) R.string.timeline_temporal_search else R.string.hint_search_event)
+        if (records) renderTimelineRecords() else viewModel.displayEvents.value?.let(::renderEvents)
+    }
+
+    private fun renderTimelineRecords() {
+        if (!showingRecords) return
+        val result = viewModel.recordRows.value
+        val entries = result?.getOrNull().orEmpty()
+        recordAdapter.show(entries, viewModel.sortDescending.value == true)
+        binding.timelineRecyclerView.isVisible = entries.isNotEmpty()
+        binding.emptyText.isVisible = entries.isEmpty()
+        binding.emptyTitle.setText(when {
+            result == null -> R.string.temporal_history_loading
+            result.isFailure -> R.string.temporal_history_error
+            else -> R.string.timeline_temporal_empty
+        })
+        binding.emptyHint.text = if (result?.isSuccess == true) getString(R.string.timeline_temporal_empty_hint) else ""
+    }
+
+    private fun renderEvents(events: List<TimelineEvent>) {
+        val isEmpty = events.isEmpty()
+        binding.emptyText.isVisible = isEmpty
+        binding.timelineRecyclerView.isVisible = !isEmpty
+        renderEmptyState()
+        adapter.novelNamesMap = cachedNovelNamesMap
+        loadEventFieldSummaries(events)
+        loadEventCharacters(events)
+        if (pendingScrollToYear) {
+            pendingScrollToYear = false
+            scrollToCurrentYear()
+        }
     }
 
     /**
@@ -276,12 +375,12 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
 
         binding.timelineRecyclerView.addOnItemTouchListener(object : RecyclerView.OnItemTouchListener {
             override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
-                scaleGestureDetector.onTouchEvent(e)
+                if (!showingRecords) scaleGestureDetector.onTouchEvent(e)
                 return false
             }
 
             override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
-                scaleGestureDetector.onTouchEvent(e)
+                if (!showingRecords) scaleGestureDetector.onTouchEvent(e)
             }
 
             override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {}
@@ -428,6 +527,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     }
 
     private fun toggleReorderMode() {
+        if (showingRecords) return
         // **묶음 보기에서는 끌 것이 없다**(콜드 검토 2026.08.21). 줌 1~3은 사건을 연대
         // 묶음으로 접어 그리므로 드래그 핸들이 하나도 서지 않는다 — 종전에는 모드가 켜지고
         // *"같은 날짜 안에서만 옮깁니다"*라는 안내까지 뜬 뒤 아무것도 할 수 없었다.
@@ -442,6 +542,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         // 방출돼 **끌어 옮기던 배치가 말없이 사라진다.** 막지 않으면 사용자는 저장 전에
         // 그것을 알 방법이 없다(비활성 버튼은 적어도 보인다).
         binding.toolbar.menu.findItem(R.id.action_sort_order)?.isEnabled = !isReorderMode
+        binding.toolbar.menu.findItem(R.id.action_timeline_content)?.isEnabled = !isReorderMode
 
         if (isReorderMode) {
             // 잠근 사실을 말한다 — 알려 주지 않으면 "왜 안 되지"가 남는다(원칙 04).
@@ -570,26 +671,16 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             binding.toolbar.menu.findItem(R.id.action_sort_order)?.setTitle(
                 if (descending == true) R.string.timeline_sort_ascending else R.string.timeline_sort_descending
             )
+            renderTimelineRecords()
         }
+
+        viewModel.content.observe(viewLifecycleOwner, ::renderTimelineContent)
+        viewModel.recordRows.observe(viewLifecycleOwner) { renderTimelineRecords() }
 
         // Observe display list (검색 결과에 표시 순서를 입힌 것 — B-47)
         viewModel.displayEvents.observe(viewLifecycleOwner) { events ->
             adapter.submitEventList(events)
-            val isEmpty = events.isEmpty()
-            binding.emptyText.visibility = if (isEmpty) View.VISIBLE else View.GONE
-            binding.timelineRecyclerView.visibility = if (isEmpty) View.GONE else View.VISIBLE
-            renderEmptyState()
-            // 캐시된 작품명 적용 (DB 재조회 없음)
-            adapter.novelNamesMap = cachedNovelNamesMap
-            // 카드에 얹을 사건 필드값 — 화면에 실린 사건만 조회
-            loadEventFieldSummaries(events)
-            // 등장 캐릭터도 같은 규약으로 한 번에 — 카드가 바인딩마다 묻던 자리다
-            loadEventCharacters(events)
-            // 이동 후 해당 연도의 사건으로 스크롤 (네비게이션으로 인한 변경일 때만)
-            if (pendingScrollToYear) {
-                pendingScrollToYear = false
-                scrollToCurrentYear()
-            }
+            if (!showingRecords) renderEvents(events)
         }
 
         // 사건 목록 변경 시 작품명 캐시 갱신 (삽입/수정/삭제 시에만 갱신)
@@ -690,7 +781,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
      * 먼저 도착해도 같은 답이 나오도록 두 관측자가 모두 이 함수를 부른다.
      */
     private fun renderEmptyState() {
-        if (_binding == null || binding.emptyText.visibility != View.VISIBLE) return
+        if (_binding == null || showingRecords || binding.emptyText.visibility != View.VISIBLE) return
         val reason = TimelineViewport.emptyReason(
             totalEvents = viewModel.allEvents.value?.size ?: 0,
             matchingEvents = viewModel.navState.value?.totalCount ?: 0

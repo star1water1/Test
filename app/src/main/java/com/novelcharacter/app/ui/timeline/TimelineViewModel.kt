@@ -12,6 +12,9 @@ import android.util.Log
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.repository.EventFieldValueMerge
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineFilter
 import com.novelcharacter.app.ui.timeline.EventEditDialogFragment.ShiftDirection
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
@@ -20,12 +23,19 @@ import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.StandardYearSyncHelper
 import com.novelcharacter.app.util.TimelineDisplayOrder
 import com.novelcharacter.app.util.TimelineViewport
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 class TimelineViewModel(application: Application) : AndroidViewModel(application) {
+
+    internal enum class Content(val title: Int, val kind: Kind? = null) {
+        EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
+        CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION)
+    }
 
     private val app = application as NovelCharacterApp
     private val db = app.database
@@ -287,6 +297,33 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     // ===== Search =====
     private val _searchQuery = MutableLiveData("")
+    private val _content = MutableLiveData(Content.EVENTS)
+    internal val content: LiveData<Content> = _content
+    internal fun selectContent(value: Content) { _content.value = value }
+
+    private val recordFilter = MediatorLiveData<TimelineFilter?>().apply {
+        fun refresh() {
+            val content = _content.value ?: Content.EVENTS
+            value = if (content == Content.EVENTS) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
+                content.kind, Int.MIN_VALUE..Int.MAX_VALUE, _searchQuery.value.orEmpty())
+        }
+        addSource(_content) { refresh() }
+        addSource(_filterNovelId) { refresh() }
+        addSource(_filterCharacterId) { refresh() }
+        addSource(_searchQuery) { refresh() }
+    }.distinctUntilChanged()
+
+    internal val recordRows: LiveData<Result<List<TimelineEntry>>?> = recordFilter.switchMap { filter ->
+        liveData {
+            val state = this
+            emit(null)
+            if (filter != null) TemporalRecordRepository(db).observeTimelineRecords(filter)
+                .catch { error ->
+                    Log.w("TimelineViewModel", "Reading timeline records", error)
+                    state.emit(Result.failure(error))
+                }.collect { emit(Result.success(it)) }
+        }
+    }
     private val _searchTrigger = MediatorLiveData<Unit>().apply {
         addSource(_searchQuery) { value = Unit }
         addSource(visibleRange) { value = Unit }

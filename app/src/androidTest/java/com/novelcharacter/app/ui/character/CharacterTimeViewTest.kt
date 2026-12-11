@@ -22,6 +22,7 @@ import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.appbar.MaterialToolbar
 import com.novelcharacter.app.MainActivity
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
@@ -32,6 +33,8 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
@@ -494,6 +497,16 @@ class CharacterTimeViewTest {
                     }
                     scenario.onActivity { assertTrue(editor(it)!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
                 }
+                fun clickOrderRow(state: Int, relation: String) {
+                    val label = "${context.getString(state)}\n$relation"
+                    fun position(activity: MainActivity): Int {
+                        val list = historyAlert(activity, TemporalEvidenceDialog.TAG)?.listView ?: return -1
+                        return (0 until list.count).firstOrNull { list.adapter.getItem(it).toString() == label } ?: -1
+                    }
+                    await(scenario) { position(it) >= 0 }
+                    scenario.onActivity { historyAlert(it, TemporalEvidenceDialog.TAG)!!.listView.setSelection(position(it)) }
+                    clickAccessibilityText(label)
+                }
                 scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
                 await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
                 scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
@@ -517,7 +530,7 @@ class CharacterTimeViewTest {
                 val link = repo.historyTimeEvidence(characterId).links.single()
                 assertEquals(Value.Text("Ignis"), (repo.resolve(target, year) as Result.Determined).value)
 
-                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n$edge")
+                clickOrderRow(R.string.temporal_evidence_order, edge)
                 clickAccessibilityText(context.getString(R.string.temporal_order_withdraw))
                 clickPositive(R.string.temporal_change_review)
                 clickPositive(R.string.temporal_order_withdraw)
@@ -525,14 +538,14 @@ class CharacterTimeViewTest {
                 assertEquals(link.copy(withdrawn = true, revision = 1), db.temporalRecordDao().orderLink(link.code))
                 assertTrue(repo.resolve(target, year) is Result.OrderUnknown)
 
-                clickAccessibilityText("${context.getString(R.string.temporal_evidence_withdrawn_order)}\n$edge")
+                clickOrderRow(R.string.temporal_evidence_withdrawn_order, edge)
                 clickAccessibilityText(context.getString(R.string.temporal_order_restore))
                 clickPositive(R.string.temporal_change_review)
                 clickPositive(R.string.temporal_order_restore)
                 await(scenario) { editor(it) == null }
                 assertEquals(link.copy(revision = 2), db.temporalRecordDao().orderLink(link.code))
 
-                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n$edge")
+                clickOrderRow(R.string.temporal_evidence_order, edge)
                 clickAccessibilityText(context.getString(R.string.temporal_order_change))
                 await(scenario) { editor(it)?.findViewById<View>(R.id.earlierBoundary)?.isEnabled == true }
                 scenario.onActivity { assertTrue(editor(it)!!.findViewById<View>(R.id.earlierBoundary)!!.performClick()) }
@@ -547,7 +560,7 @@ class CharacterTimeViewTest {
                 repo.createOrder("after-middle-$suffix", Time.Occurrence(middle.code), year)
                 val occurrences = TemporalEvidenceText(context, repo.historyTimeEvidence(characterId).bases)
                 val revised = checkNotNull(db.temporalRecordDao().orderLink(link.code))
-                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n${occurrences.order(revised)}")
+                clickOrderRow(R.string.temporal_evidence_order, occurrences.order(revised))
                 clickAccessibilityText(context.getString(R.string.temporal_order_withdraw))
                 clickPositive(R.string.temporal_change_review)
                 await(scenario) { editor(it)?.findViewById<TextView>(R.id.orderReview)?.text
@@ -569,6 +582,86 @@ class CharacterTimeViewTest {
                 db.novelDao().deleteById(novelId)
                 db.fieldDefinitionDao().getFieldById(formId)?.let { db.fieldDefinitionDao().delete(it) }
                 db.fieldDefinitionDao().getFieldById(titleId)?.let { db.fieldDefinitionDao().delete(it) }
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
+    fun timelineFindsAnUndatedConfirmationAndOpensItsOwnHistory() = runBlocking<Unit> {
+        val suffix = UUID.randomUUID().toString()
+        val name = "Flame $suffix"
+        val calendar = "timeline-clock-$suffix"
+        val novel = db.novelDao().insert(Novel(title = "Flame timeline $suffix"))
+        val character = db.characterDao().insert(Character(name = name, novelId = novel))
+        val form = db.fieldDefinitionDao().insert(FieldDefinition(universeId = null, key = "form-$suffix",
+            name = "Shown form", type = FieldType.TEXT.name, displayOrder = 0))
+        val title = db.fieldDefinitionDao().insert(FieldDefinition(universeId = null, key = "title-$suffix",
+            name = "Confirmed title", type = FieldType.TEXT.name, displayOrder = 1))
+        val eventLabel = "Existing event $suffix"
+        val event = db.timelineDao().insert(TimelineEvent(year = 0, description = eventLabel))
+        val repo = TemporalRecordRepository(db)
+        val memo = "Independent confirmation $suffix"
+        try {
+            db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(eventId = event, novelId = novel))
+            repo.registerCalendar(TemporalCalendar(calendar, "Timeline clock"))
+            repo.create("dated-$suffix", Target(character, form), Kind.CHANGE,
+                Content(Time.PeriodEnd(calendar, Date(0)), Value.Text("Flame")))
+            val confirmation = repo.create("confirmed-$suffix", Target(character, title), Kind.OBSERVATION,
+                Content(Time.NewOccurrence("unknown-$suffix", calendar, null), Value.Text("Ignis"), memo))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun timeline(activity: MainActivity): View? = navHost(activity).childFragmentManager.primaryNavigationFragment?.view
+                fun confirmationRow(activity: MainActivity): TextView? = timeline(activity)?.findViewById<View>(R.id.timelineRecyclerView)
+                    ?.let(::descendants)?.filterIsInstance<TextView>()?.firstOrNull { it.id == R.id.recordValue && memo in it.text }
+                fun selectRecords(choice: Int) {
+                    scenario.onActivity {
+                        val toolbar = checkNotNull(timeline(it)?.findViewById<MaterialToolbar>(R.id.toolbar))
+                        assertTrue(toolbar.menu.performIdentifierAction(R.id.action_timeline_content, 0))
+                    }
+                    clickAccessibilityText(instrumentation.targetContext.getString(choice))
+                    await(scenario) { activity ->
+                        val title = if (choice == R.string.timeline_content_events) activity.getString(R.string.tab_timeline)
+                        else activity.getString(R.string.timeline_content_heading, activity.getString(choice))
+                        timeline(activity)?.findViewById<MaterialToolbar>(R.id.toolbar)?.title == title
+                    }
+                }
+                scenario.onActivity { navHost(it).navController.navigate(R.id.timelineFragment) }
+                await(scenario) { timeline(it)?.findViewById<View>(R.id.searchEdit)?.isShown == true }
+                scenario.onActivity { activity ->
+                    timeline(activity)?.findViewById<View>(R.id.btnClearFilter)?.takeIf { it.isShown }?.performClick()
+                    timeline(activity)!!.findViewById<EditText>(R.id.searchEdit).setText(eventLabel)
+                }
+                awaitAccessibilityText(eventLabel)
+                selectRecords(R.string.temporal_history_observation)
+                scenario.onActivity { timeline(it)!!.findViewById<EditText>(R.id.searchEdit).setText(memo) }
+                await(scenario) { confirmationRow(it)?.isShown == true }
+                scenario.recreate()
+                await(scenario) { confirmationRow(it)?.isShown == true }
+                scenario.onActivity {
+                    val row = checkNotNull(confirmationRow(it))
+                    assertEquals("Ignis\n$memo", row.text.toString())
+                    assertTrue((row.parent as View).performClick())
+                }
+                await(scenario) { historyRow(it, memo) != null }
+                await(scenario) { historyView(it)?.findViewById<TextView>(R.id.chooseHistoryField)?.text
+                    ?.contains("Confirmed title") == true }
+                assertEquals(confirmation, db.temporalRecordDao().record(confirmation.code))
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.closeHistory).performClick()) }
+                await(scenario) { historySheet(it) == null }
+                selectRecords(R.string.timeline_content_events)
+                scenario.onActivity { timeline(it)!!.findViewById<EditText>(R.id.searchEdit).setText(eventLabel) }
+                awaitAccessibilityText(eventLabel)
+            }
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(character))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                sqlite.execSQL("DELETE FROM timeline_events WHERE id = ?", arrayOf(event))
+                db.characterDao().deleteById(character)
+                db.novelDao().deleteById(novel)
+                db.fieldDefinitionDao().getFieldById(form)?.let { db.fieldDefinitionDao().delete(it) }
+                db.fieldDefinitionDao().getFieldById(title)?.let { db.fieldDefinitionDao().delete(it) }
                 sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
             }
         }

@@ -1,5 +1,6 @@
 package com.novelcharacter.app.ui.character
 
+import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
 import android.view.LayoutInflater
@@ -63,6 +64,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private var observationSource: ObservationSource? = null
     private var pageSize = ENTRY_PAGE_SIZE
     private var queryJob: Job? = null
+    private var focusRecord: String? = null
+    private var scrollToRecord: String? = null
+    private var openedFromRecord: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +77,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             if (it.getBoolean(WORK_YEAR)) Query.WorkYear else it.readTime()?.let { time -> Query.Fixed(time) }
         }
         pageSize = savedInstanceState?.getInt(PAGE_SIZE, ENTRY_PAGE_SIZE) ?: ENTRY_PAGE_SIZE
+        focusRecord = if (savedInstanceState == null) requireArguments().getString(FOCUS_RECORD)
+            else savedInstanceState.getString(FOCUS_RECORD)
+        openedFromRecord = savedInstanceState?.getString(OPENED_FROM_RECORD)
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -95,7 +102,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.openTemporalChange.setOnClickListener {
             val fieldId = currentField()?.takeIf { it.canResolve && (selectedExplicitly || it.entries.isNotEmpty()) }
                 ?.definition?.id ?: 0L
-            parentFragmentManager.setFragmentResult(AUTHOR, bundleOf(TemporalChangeFragment.FIELD_ID to fieldId))
+            parentFragmentManager.setFragmentResult(AUTHOR, bundleOf("characterId" to characterId, TemporalChangeFragment.FIELD_ID to fieldId))
             dismiss()
         }
         binding.chooseHistoryField.setOnClickListener { chooseField() }
@@ -137,6 +144,17 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     workCalendar = it.workCalendar
                     workYear = it.workYear
                     availableCalendars = it.availableCalendars
+                    val requested = focusRecord
+                    if (requested != null) {
+                        val target = fields.firstOrNull { field -> field.entries.any { entry -> entry.record.code == requested } }
+                        if (target != null) {
+                            selectedField = target.selection()
+                            selectedExplicitly = true
+                            openedFromRecord = requested
+                            scrollToRecord = requested
+                        }
+                        focusRecord = null
+                    }
                     if (currentField() == null) {
                         selectedField = fields.firstOrNull()?.selection()
                         selectedExplicitly = false
@@ -211,19 +229,26 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private fun renderEntries() {
         val field = currentField()
         val entries = field?.entries.orEmpty()
+        val page = entries.take(pageSize)
+        val pinned = entries.firstOrNull { it.record.code == openedFromRecord }?.takeUnless { it in page }
         binding.historyEntries.removeAllViews()
-        for (entry in entries.take(pageSize)) {
+        for (entry in listOfNotNull(pinned) + page) {
+            val label = if (entry == pinned) getString(R.string.temporal_history_selected_record, entryLabel(entry)) else entryLabel(entry)
             val row = if (field?.canResolve == true) MaterialButton(
                 requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle
             ).apply {
-                text = entryLabel(entry)
+                text = label
                 isAllCaps = false
                 setOnClickListener { openRecord(entry) }
             } else TextView(requireContext()).apply {
-                text = entryLabel(entry)
+                text = label
                 TextViewCompat.setTextAppearance(this, R.style.TextAppearance_App_Body)
             }
             binding.historyEntries.addView(row, ViewGroup.LayoutParams(-1, -2))
+            if (entry.record.code == scrollToRecord) {
+                scrollToRecord = null
+                row.post { row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true) }
+            }
         }
         binding.moreHistory.isVisible = entries.size > pageSize
     }
@@ -414,6 +439,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         outState.putBoolean(FIELD_EXPLICIT, selectedExplicitly)
         outState.putString(CALENDAR, calendarCode)
         outState.putInt(PAGE_SIZE, pageSize)
+        outState.putString(FOCUS_RECORD, focusRecord)
+        outState.putString(OPENED_FROM_RECORD, openedFromRecord)
         val saved = if (query == Query.WorkYear) bundleOf(WORK_YEAR to true) else when (val time = (query as? Query.Fixed)?.time) {
             is Time.PeriodEnd -> bundleOf(CALENDAR to time.calendar, YEAR to time.date.year,
                 MONTH to time.date.month, DAY to time.date.day)
@@ -440,6 +467,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         const val AUTHOR = "temporalHistoryAuthor"
         const val TAG = "TemporalHistorySheet"
         private const val CHARACTER = "character"
+        private const val FOCUS_RECORD = "focusRecord"
+        private const val OPENED_FROM_RECORD = "openedFromRecord"
         private const val FIELD = "field"
         private const val FIELD_EXPLICIT = "fieldExplicit"
         private const val FIELD_ID = "fieldId"
@@ -456,8 +485,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         private const val PAGE_SIZE = "pageSize"
         private const val ENTRY_PAGE_SIZE = 20
 
-        fun newInstance(characterId: Long) = TemporalHistorySheet().apply {
-            arguments = bundleOf(CHARACTER to characterId)
+        fun newInstance(characterId: Long, recordCode: String? = null) = TemporalHistorySheet().apply {
+            arguments = bundleOf(CHARACTER to characterId, FOCUS_RECORD to recordCode)
         }
     }
 }
