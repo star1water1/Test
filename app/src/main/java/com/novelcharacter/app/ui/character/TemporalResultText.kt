@@ -2,6 +2,9 @@ package com.novelcharacter.app.ui.character
 
 import android.content.Context
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalBasisKind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
@@ -11,6 +14,25 @@ internal fun Context.temporalValueLabel(value: Value): String = when (value) {
     Value.Unknown -> getString(R.string.temporal_history_value_unknown)
     Value.Clear -> getString(R.string.temporal_history_value_clear)
     Value.NoRecord -> getString(R.string.temporal_history_value_no_record)
+}
+
+internal fun Context.temporalBoundaryLabel(basis: TemporalBasis, phase: Phase, calendarName: String?): String {
+    val label = getString(R.string.temporal_history_with_calendar,
+        calendarName ?: basis.calendarCode ?: getString(R.string.temporal_history_calendar_unknown),
+        temporalDateLabel(basis.year, basis.month, basis.day))
+    val resource = if (basis.kind == TemporalBasisKind.PERIOD_END) R.string.temporal_history_end else when (phase) {
+        Phase.BEFORE -> R.string.temporal_history_before
+        Phase.AT -> R.string.temporal_history_at
+        Phase.AFTER -> R.string.temporal_history_after
+    }
+    return getString(resource, label)
+}
+
+internal fun Context.temporalDateLabel(year: Int?, month: Int?, day: Int?): String = when {
+    year == null -> getString(R.string.temporal_history_date_unknown)
+    month == null -> getString(R.string.year_label_format, year)
+    day == null -> getString(R.string.temporal_history_year_month, year, month)
+    else -> getString(R.string.temporal_history_year_month_day, year, month, day)
 }
 
 internal fun Context.temporalResultLabel(result: Result): String = when (result) {

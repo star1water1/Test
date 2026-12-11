@@ -213,6 +213,16 @@
     <string name="temporal_history_evidence">판정에 사용한 기록</string>
     <string name="temporal_history_constraints">직접 선후 관계</string>
     <string name="temporal_history_constraint">%1$s → %2$s</string>
+    <string name="temporal_evidence_title">시간 근거</string>
+    <string name="temporal_evidence_empty">이 캐릭터의 기록에 연결된 시간 근거가 없습니다.</string>
+    <string name="temporal_evidence_same_time">%1$s · 발생 %2$d</string>
+    <string name="temporal_evidence_reference_only">이 캐릭터의 기록은 연결되어 있지 않습니다.</string>
+    <string name="temporal_evidence_own_usage">이 캐릭터의 기록 %1$d개 · 철회 %2$d개</string>
+    <string name="temporal_evidence_other_usage">이 캐릭터 밖에서 연결된 기록 %1$d개</string>
+    <string name="temporal_evidence_occurrence">이 날짜를 고치면 이 기준을 공유하는 기록과 선후 판정에 함께 적용됩니다.</string>
+    <string name="temporal_evidence_fixed_period">달력에서 정해지는 기간 끝입니다. 기록을 다른 날짜에 두려면 해당 기록을 옮겨 주세요.</string>
+    <string name="temporal_evidence_order">직접 선후</string>
+    <string name="temporal_evidence_withdrawn_order">철회된 직접 선후</string>
     <string name="temporal_change_add">변화 기록 추가</string>
     <string name="temporal_change_add_field">속성 추가</string>
     <string name="temporal_change_remove_field">속성 빼기</string>

@@ -334,6 +334,8 @@ class CharacterTimeViewTest {
         val suffix = UUID.randomUUID().toString()
         val calendar = "edit-$suffix"
         val basisCode = "basis-$suffix"
+        val anchorCode = "anchor-$suffix"
+        val linkCode = "direct-order-$suffix"
         val recordCode = "claim-$suffix"
         val characterName = "Flame $suffix"
         val universe = Universe(name = characterName)
@@ -356,6 +358,8 @@ class CharacterTimeViewTest {
                 Content(Time.Occurrence(basisCode, Phase.AFTER), Value.Text("Ingis"), "Wrong spelling"))
             val sibling = repo.create("sibling-$suffix", Target(characterId, titleField), Kind.CHANGE,
                 Content(Time.Occurrence(basisCode, Phase.AFTER), Value.Text("Mage")))
+            val directOrder = repo.createOrder(linkCode, Time.Occurrence(basisCode, Phase.AFTER),
+                Time.NewOccurrence(anchorCode, calendar, Date(7)))
 
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
@@ -398,7 +402,7 @@ class CharacterTimeViewTest {
                 await(scenario) {
                     val status = historyAlert(it, TemporalBasisEditDialog.TAG)
                         ?.findViewById<TextView>(R.id.editBasisStatus)?.text?.toString().orEmpty()
-                    it.getString(R.string.temporal_record_date_impact, 3, 1, 0) in status &&
+                    it.getString(R.string.temporal_record_date_impact, 3, 1, 1) in status &&
                         it.getString(R.string.temporal_record_date_impact_field, characterName, "Rank", 3) in status
                 }
                 commitHistoryAction(scenario, TemporalBasisEditDialog.TAG, R.string.save)
@@ -408,6 +412,33 @@ class CharacterTimeViewTest {
                 historyAction(scenario, "Spelling corrected", R.string.temporal_record_restore)
                 commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.temporal_record_restore)
                 await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG) == null }
+
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalEvidence).performClick()) }
+                val reference = instrumentation.targetContext.getString(R.string.temporal_evidence_reference_only)
+                val anchor = checkNotNull(db.temporalRecordDao().basis(anchorCode))
+                val anchorTitle = instrumentation.targetContext.temporalBoundaryLabel(anchor, Phase.AT, "Edit calendar")
+                awaitAccessibilityText("$anchorTitle\n$reference")
+                scenario.recreate()
+                clickAccessibilityText("$anchorTitle\n$reference")
+                clickAccessibilityText(instrumentation.targetContext.getString(R.string.temporal_record_correct_date))
+                fun anchorEdit(activity: MainActivity): AlertDialog? {
+                    val evidence = historySheet(activity)?.childFragmentManager?.findFragmentByTag(TemporalEvidenceDialog.TAG)
+                    return (evidence?.childFragmentManager?.findFragmentByTag(TemporalBasisEditDialog.TAG) as? DialogFragment)
+                        ?.dialog as? AlertDialog
+                }
+                await(scenario) { anchorEdit(it)?.findViewById<EditText>(R.id.changeYear)?.isShown == true }
+                scenario.onActivity {
+                    val editor = checkNotNull(anchorEdit(it))
+                    editor.findViewById<EditText>(R.id.changeYear)!!.setText("6")
+                    assertTrue(editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) { anchorEdit(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.text == it.getString(R.string.save) }
+                scenario.onActivity { assertTrue(anchorEdit(it)!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
+                val changedTitle = instrumentation.targetContext.temporalBoundaryLabel(anchor.copy(year = 6), Phase.AT, "Edit calendar")
+                awaitAccessibilityText("$changedTitle\n$reference")
+                assertEquals(6, db.temporalRecordDao().basis(anchorCode)?.year)
+                assertEquals(directOrder, db.temporalRecordDao().orderLink(linkCode))
+                assertEquals(setOf(basisCode, anchorCode), repo.historyTimeEvidence(characterId).bases.mapTo(hashSetOf()) { it.basis.code })
             }
             assertEquals(selected.copy(rawText = "Ignis", note = "Spelling corrected", revision = 3), db.temporalRecordDao().record(recordCode))
             assertEquals(4, db.temporalRecordDao().basis(basisCode)?.year)
@@ -417,7 +448,8 @@ class CharacterTimeViewTest {
             db.withTransaction {
                 val sqlite = db.openHelper.writableDatabase
                 sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
-                sqlite.execSQL("DELETE FROM temporal_bases WHERE code = ?", arrayOf(basisCode))
+                sqlite.execSQL("DELETE FROM temporal_order_links WHERE code = ?", arrayOf(linkCode))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE code IN (?, ?)", arrayOf(basisCode, anchorCode))
                 db.characterDao().deleteById(characterId)
                 db.novelDao().deleteById(novelId)
                 db.universeDao().delete(universe.copy(id = universeId))

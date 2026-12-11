@@ -48,6 +48,14 @@
             android:text="@string/temporal_change_add" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/openTemporalEvidence"
+            style="@style/Widget.App.Button.Text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_evidence_title"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/chooseHistoryField"
             style="@style/Widget.App.Button.Outlined"
             android:layout_width="match_parent"

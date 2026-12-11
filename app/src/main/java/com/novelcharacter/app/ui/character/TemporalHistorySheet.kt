@@ -99,6 +99,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             dismiss()
         }
         binding.chooseHistoryField.setOnClickListener { chooseField() }
+        binding.openTemporalEvidence.setOnClickListener { openTimeEvidence() }
         binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
         binding.resolveHistoryDate.setOnClickListener { resolveDate() }
         binding.resolveHistoryWorkYear.setOnClickListener {
@@ -175,6 +176,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.chooseHistoryField.text = if (field == null) getString(R.string.temporal_history_choose_field)
             else getString(R.string.temporal_history_field, fieldLabel(field))
         binding.historyStatus.isVisible = false
+        binding.openTemporalEvidence.isVisible = fields.any { it.entries.isNotEmpty() }
         if (field?.canResolve == false) showStatus(R.string.temporal_history_unavailable_field)
         else if (field == null || field.entries.isEmpty()) showStatus(R.string.temporal_history_empty)
 
@@ -264,12 +266,20 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     editor.showNow(manager, TemporalBasisEditDialog.TAG)
                 }
             })
+            add(R.string.temporal_evidence_title to { openTimeEvidence(basis.code) })
         }
         MaterialAlertDialogBuilder(requireContext())
             .setTitle(boundaryLabel(basis, entry.record.phase, entry.calendar?.name))
             .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun openTimeEvidence(basisCode: String? = null) {
+        val manager = childFragmentManager
+        if (!manager.isStateSaved && manager.findFragmentByTag(TemporalEvidenceDialog.TAG) == null) {
+            TemporalEvidenceDialog.newInstance(characterId, basisCode).showNow(manager, TemporalEvidenceDialog.TAG)
+        }
     }
 
     private fun openOccurrence(basis: TemporalBasis, phase: Phase) {
@@ -393,24 +403,10 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         return if (record.note.isBlank()) label else getString(R.string.temporal_history_entry_note, label, record.note)
     }
 
-    private fun boundaryLabel(basis: TemporalBasis, phase: Phase, calendarName: String?): String {
-        val label = getString(R.string.temporal_history_with_calendar,
-            calendarName ?: basis.calendarCode ?: getString(R.string.temporal_history_calendar_unknown),
-            dateLabel(basis.year, basis.month, basis.day))
-        val resource = if (basis.kind == TemporalBasisKind.PERIOD_END) R.string.temporal_history_end else when (phase) {
-            Phase.BEFORE -> R.string.temporal_history_before
-            Phase.AT -> R.string.temporal_history_at
-            Phase.AFTER -> R.string.temporal_history_after
-        }
-        return getString(resource, label)
-    }
+    private fun boundaryLabel(basis: TemporalBasis, phase: Phase, calendarName: String?): String =
+        requireContext().temporalBoundaryLabel(basis, phase, calendarName)
 
-    private fun dateLabel(year: Int?, month: Int?, day: Int?): String = when {
-        year == null -> getString(R.string.temporal_history_date_unknown)
-        month == null -> getString(R.string.year_label_format, year)
-        day == null -> getString(R.string.temporal_history_year_month, year, month)
-        else -> getString(R.string.temporal_history_year_month_day, year, month, day)
-    }
+    private fun dateLabel(year: Int?, month: Int?, day: Int?): String = requireContext().temporalDateLabel(year, month, day)
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)

@@ -167,6 +167,16 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val observation: ObservationSource
     )
 
+    data class HistoryTimeBasis(
+        val basis: TemporalBasis,
+        val calendar: TemporalCalendar?,
+        val activeRecords: Int,
+        val withdrawnRecords: Int,
+        val otherRecords: Int
+    )
+
+    data class HistoryTimeEvidence(val bases: List<HistoryTimeBasis>, val links: List<TemporalOrderLink>)
+
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
 
     data class ObservationPoint(
@@ -741,6 +751,26 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun timeEvidence(graph: Graph): TimeEvidence = TimeEvidence(
         graph.bases, graph.links, SqlInChunks.flat(graph.basisCodes, query = dao::recordsOn).toSet()
     )
+
+    fun observeHistoryTimeEvidence(characterId: Long) = db.invalidationTracker.createFlow(
+        "temporal_attribute_records", "temporal_bases", "temporal_order_links", "temporal_calendars"
+    ).map { historyTimeEvidence(characterId) }
+
+    suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
+        val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }
+        val graph = loadGraph(ownRecords.keys, includeWithdrawn = true)
+        val recordsByBasis = SqlInChunks.flat(graph.basisCodes, query = dao::basisUsage)
+            .associate { it.basisCode to it.recordCount }
+        val calendars = SqlInChunks.flat(graph.bases.values.mapNotNullTo(linkedSetOf()) { it.calendarCode }, query = dao::calendars)
+            .associateBy { it.code }
+        val bases = graph.bases.values.map { basis ->
+            val own = ownRecords[basis.code].orEmpty()
+            HistoryTimeBasis(basis, calendars[basis.calendarCode], own.count { !it.withdrawn },
+                own.count { it.withdrawn }, recordsByBasis.getOrDefault(basis.code, 0) - own.size)
+        }.sortedWith(compareBy<HistoryTimeBasis> { it.calendar?.name }.thenBy { it.basis.year == null }
+            .thenBy { it.basis.year }.thenBy { it.basis.month }.thenBy { it.basis.day }.thenBy { it.basis.code })
+        HistoryTimeEvidence(bases, graph.links.sortedWith(compareBy<TemporalOrderLink> { it.withdrawn }.thenBy { it.code }))
+    }
 
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",

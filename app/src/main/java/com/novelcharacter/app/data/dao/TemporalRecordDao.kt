@@ -171,6 +171,11 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_attribute_records WHERE basisCode IN (:basisCodes)")
     abstract suspend fun recordsOn(basisCodes: List<String>): List<TemporalAttributeRecord>
 
+    data class BasisUsage(val basisCode: String, val recordCount: Int)
+
+    @Query("SELECT basisCode, COUNT(*) AS recordCount FROM temporal_attribute_records WHERE basisCode IN (:basisCodes) GROUP BY basisCode")
+    abstract suspend fun basisUsage(basisCodes: List<String>): List<BasisUsage>
+
     @Insert abstract suspend fun insertRecord(record: TemporalAttributeRecord)
     @Update abstract suspend fun updateRecord(record: TemporalAttributeRecord)
 
