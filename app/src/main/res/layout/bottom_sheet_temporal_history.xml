@@ -54,6 +54,13 @@
             android:layout_height="wrap_content"
             android:visibility="gone" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/resolveHistoryWorkYear"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/dateQueryControls"
             android:layout_width="match_parent"

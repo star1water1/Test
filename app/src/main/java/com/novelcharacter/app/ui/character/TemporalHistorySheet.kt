@@ -33,6 +33,7 @@ import com.novelcharacter.app.databinding.BottomSheetTemporalHistoryBinding
 import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
@@ -40,6 +41,11 @@ import kotlinx.coroutines.launch
 
 /** Displays saved facts and explicitly selected boundaries without changing the profile. */
 internal class TemporalHistorySheet : BottomSheetDialogFragment() {
+    private sealed interface Query {
+        data object WorkYear : Query
+        data class Fixed(val time: Time) : Query
+    }
+
     private var _binding: BottomSheetTemporalHistoryBinding? = null
     private val binding get() = checkNotNull(_binding)
     private val characterId get() = requireArguments().getLong(CHARACTER)
@@ -47,9 +53,10 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
 
     private var fields = emptyList<HistoryField>()
     private var workCalendar: TemporalCalendar? = null
+    private var workYear: Int? = null
     private var selectedField: Bundle? = null
     private var calendarCode: String? = null
-    private var query: Time? = null
+    private var query: Query? = null
     private var pageSize = ENTRY_PAGE_SIZE
     private var queryJob: Job? = null
 
@@ -57,7 +64,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         super.onCreate(savedInstanceState)
         selectedField = savedInstanceState?.getBundle(FIELD)
         calendarCode = savedInstanceState?.getString(CALENDAR)
-        query = savedInstanceState?.getBundle(QUERY)?.readTime()
+        query = savedInstanceState?.getBundle(QUERY)?.let {
+            if (it.getBoolean(WORK_YEAR)) Query.WorkYear else it.readTime()?.let { time -> Query.Fixed(time) }
+        }
         pageSize = savedInstanceState?.getInt(PAGE_SIZE, ENTRY_PAGE_SIZE) ?: ENTRY_PAGE_SIZE
     }
 
@@ -86,17 +95,24 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.chooseHistoryField.setOnClickListener { chooseField() }
         binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
         binding.resolveHistoryDate.setOnClickListener { resolveDate() }
+        binding.resolveHistoryWorkYear.setOnClickListener {
+            query = Query.WorkYear
+            renderQuery()
+        }
         binding.moreHistory.setOnClickListener { pageSize += ENTRY_PAGE_SIZE; renderEntries() }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 repository.observeHistory(characterId).catch { error ->
                     Log.e(TAG, "Loading character history", error)
                     fields = emptyList()
+                    workCalendar = null
+                    workYear = null
                     renderSelection()
                     showStatus(R.string.temporal_history_error)
                 }.collect {
                     fields = it.fields
                     workCalendar = it.workCalendar
+                    workYear = it.workYear
                     if (selectedField == null) selectedField = fields.firstOrNull()?.selection()
                     renderSelection()
                 }
@@ -111,7 +127,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             .setItems(choices.map(::fieldLabel).toTypedArray()) { _, index ->
                 selectedField = choices[index].selection()
                 calendarCode = null
-                query = null
+                query = query?.takeIf { it == Query.WorkYear }
                 pageSize = ENTRY_PAGE_SIZE
                 renderSelection()
             }.show()
@@ -135,6 +151,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         if (fields.isEmpty()) showStatus(R.string.temporal_history_empty)
         else if (field?.canResolve == false) showStatus(R.string.temporal_history_unavailable_field)
 
+        val year = workYear
+        binding.resolveHistoryWorkYear.isVisible = field?.canResolve == true && year != null && workCalendar != null
+        year?.let { binding.resolveHistoryWorkYear.text = getString(R.string.temporal_history_work_year, it) }
         val calendars = field?.let(::calendars).orEmpty()
         if (calendarCode == null) calendarCode = workCalendar?.code ?: calendars.singleOrNull()?.code
         val currentCalendar = calendars.firstOrNull { it.code == calendarCode }
@@ -155,7 +174,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.historyDayLayout.error = if (input.invalidDay) dateError else null
         val date = input.date ?: return
         val calendar = calendarCode ?: return
-        query = Time.PeriodEnd(calendar, date)
+        query = Query.Fixed(Time.PeriodEnd(calendar, date))
         renderQuery()
     }
 
@@ -184,8 +203,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         val actions = buildList<Pair<Int, () -> Unit>> {
             if (basis.kind == TemporalBasisKind.PERIOD_END) {
                 add(R.string.temporal_history_resolve_date to {
-                    query = Time.PeriodEnd(requireNotNull(basis.calendarCode),
-                        Date(requireNotNull(basis.year), basis.month, basis.day))
+                    query = Query.Fixed(Time.PeriodEnd(requireNotNull(basis.calendarCode),
+                        Date(requireNotNull(basis.year), basis.month, basis.day)))
                     renderQuery()
                 })
             } else {
@@ -219,22 +238,37 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     }
 
     private fun openOccurrence(basis: TemporalBasis, phase: Phase) {
-        query = Time.Occurrence(basis.code, phase)
+        query = Query.Fixed(Time.Occurrence(basis.code, phase))
         renderQuery()
     }
 
     private fun renderQuery() {
         queryJob?.cancel()
         binding.historyResult.isVisible = false
-        val time = query ?: return
+        val selection = query ?: return
         val field = currentField()?.takeIf { it.canResolve } ?: return
         val fieldId = field.definition?.id ?: return
         binding.historyResult.isVisible = true
         binding.historyResult.setText(R.string.temporal_history_loading)
         queryJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val read = repository.resolveHistory(Target(characterId, fieldId), time)
-                binding.historyResult.text = describeRead(time, read)
+                val target = Target(characterId, fieldId)
+                binding.historyResult.text = when (selection) {
+                    is Query.Fixed -> describeRead(selection.time, repository.resolveHistory(target, selection.time))
+                    Query.WorkYear -> {
+                        val read = repository.readWorkYear(target)
+                        if (read == null) getString(R.string.temporal_history_work_year_unavailable)
+                        else buildString {
+                            val profileValue = read.profileValue?.let {
+                                getString(R.string.temporal_history_work_year_profile, requireContext().temporalValueLabel(Value.Text(it)))
+                            } ?: getString(R.string.temporal_history_work_year_profile_missing)
+                            appendLine(profileValue)
+                            appendLine()
+                            appendLine(getString(R.string.temporal_history_work_year_result))
+                            append(describeRead(read.time, read.history))
+                        }
+                    }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: IllegalArgumentException) {
@@ -340,7 +374,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         outState.putBundle(FIELD, selectedField)
         outState.putString(CALENDAR, calendarCode)
         outState.putInt(PAGE_SIZE, pageSize)
-        val saved = when (val time = query) {
+        val saved = if (query == Query.WorkYear) bundleOf(WORK_YEAR to true) else when (val time = (query as? Query.Fixed)?.time) {
             is Time.PeriodEnd -> bundleOf(CALENDAR to time.calendar, YEAR to time.date.year,
                 MONTH to time.date.month, DAY to time.date.day)
             is Time.Occurrence -> bundleOf(BASIS to time.code, PHASE to time.phase.name)
@@ -372,6 +406,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         private const val FIELD_UNIVERSE = "fieldUniverse"
         private const val CALENDAR = "calendar"
         private const val QUERY = "query"
+        private const val WORK_YEAR = "workYear"
         private const val BASIS = "basis"
         private const val PHASE = "phase"
         private const val YEAR = "year"

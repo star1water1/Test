@@ -151,13 +151,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val canResolve: Boolean
     )
 
-    data class CharacterHistory(val fields: List<HistoryField>, val workCalendar: TemporalCalendar?)
+    data class CharacterHistory(val fields: List<HistoryField>, val workCalendar: TemporalCalendar?, val workYear: Int?)
 
     data class HistoryRead(
         val result: TemporalFieldResolver.Result,
         val evidence: TimeEvidence,
         val calendars: Map<String, TemporalCalendar>
     )
+
+    data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
 
     sealed interface RecordEdit {
         data class CorrectValue(val value: Value, val note: String) : RecordEdit
@@ -603,15 +605,16 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
-        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars"
+        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars", "character_field_values"
     ).map { historyAndWorkCalendar(characterId) }
 
     suspend fun history(characterId: Long): List<HistoryField> = historyAndWorkCalendar(characterId).fields
 
     private suspend fun historyAndWorkCalendar(characterId: Long): CharacterHistory = db.withTransaction {
         val character = db.characterDao().getCharacterById(characterId)
-            ?: return@withTransaction CharacterHistory(emptyList(), null)
-        val universeId = character.novelId?.let { db.novelDao().getNovelById(it)?.universeId }
+            ?: return@withTransaction CharacterHistory(emptyList(), null, null)
+        val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
+        val universeId = novel?.universeId
         val workCalendar = character.novelId?.let { dao.novelCalendar(it) }?.calendarCode?.let { dao.calendar(it) }
         val records = dao.characterRecords(characterId)
         val fieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct()
@@ -642,13 +645,27 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 definition != null && definition.isTemporalFieldIn(universeId)
             )
         }.sortedBy { it.definition?.displayOrder ?: Int.MAX_VALUE }
-        CharacterHistory(fields, workCalendar)
+        CharacterHistory(fields, workCalendar, novel?.standardYear)
     }
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = resolveHistory(target, time).result
 
     suspend fun resolveHistory(target: Target, time: Time): HistoryRead = db.withTransaction {
         val (_, field) = requireTarget(target)
+        readHistory(target, field, time)
+    }
+
+    suspend fun readWorkYear(target: Target): WorkYearRead? = db.withTransaction {
+        val (character, field) = requireTarget(target)
+        val novelId = character.novelId ?: return@withTransaction null
+        val year = db.novelDao().getNovelById(novelId)?.standardYear ?: return@withTransaction null
+        val calendar = dao.novelCalendar(novelId)?.calendarCode ?: return@withTransaction null
+        val time = Time.PeriodEnd(calendar, Date(year))
+        val profileValue = db.characterFieldValueDao().getValue(target.characterId, target.fieldId)?.value
+        WorkYearRead(time, profileValue, readHistory(target, field, time))
+    }
+
+    private suspend fun readHistory(target: Target, field: FieldDefinition, time: Time): HistoryRead {
         val records = dao.activeRecords(target.characterId, target.fieldId)
         val codes = records.mapTo(linkedSetOf()) { it.basisCode }
         val query = when (time) {
@@ -676,7 +693,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         }
         val calendarCodes = graph.bases.values.mapNotNullTo(linkedSetOf()) { it.calendarCode }
         if (time is Time.PeriodEnd) calendarCodes.add(time.calendar)
-        HistoryRead(
+        return HistoryRead(
             result,
             TimeEvidence(
                 bases = graph.bases,

@@ -427,6 +427,72 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun workYearViewRefreshesTheRecordAndSavedProfileFromTheirOwnSources() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val calendar = "projected-$suffix"
+        val basis = "basis-$suffix"
+        val universe = Universe(name = "Projection $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val novel = Novel(title = "Flame", universeId = universeId, standardYear = 1)
+        val novelId = db.novelDao().insert(novel)
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId))
+        val fieldId = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "form", name = "Form", type = FieldType.TEXT.name)
+        )
+        val profile = CharacterFieldValue(characterId = characterId, fieldDefinitionId = fieldId, value = "Manual profile")
+        val profileId = db.characterFieldValueDao().insert(profile)
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId,
+                CalendarSelection.Create(TemporalCalendar(calendar, "Projection calendar"))))
+            repo.create("projection-$suffix", Target(characterId, fieldId), Kind.CHANGE,
+                Content(Time.NewOccurrence(basis, calendar, Date(1)), Value.Text("Ignis")))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.resolveHistoryWorkYear)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.resolveHistoryWorkYear).performClick()) }
+                val manualLabel = instrumentation.targetContext.getString(R.string.temporal_history_work_year_profile, "Manual profile")
+                await(scenario) { historyResult(it)?.let { manualLabel in it && "Ignis" in it } == true }
+                assertEquals("Manual profile", db.characterFieldValueDao().getValue(characterId, fieldId)?.value)
+
+                db.novelDao().update(novel.copy(id = novelId, standardYear = 0))
+                db.characterFieldValueDao().update(profile.copy(id = profileId, value = "Edited profile"))
+                val noRecord = instrumentation.targetContext.getString(R.string.temporal_history_value_no_record)
+                val editedLabel = instrumentation.targetContext.getString(R.string.temporal_history_work_year_profile, "Edited profile")
+                await(scenario) { historyResult(it)?.let { editedLabel in it && noRecord in it && "Ignis" !in it } == true }
+                scenario.recreate()
+                await(scenario) { historyResult(it)?.let { editedLabel in it && noRecord in it } == true }
+                scenario.onActivity {
+                    val history = checkNotNull(historyView(it))
+                    history.findViewById<EditText>(R.id.historyYear).setText("1")
+                    assertTrue(history.findViewById<View>(R.id.resolveHistoryDate).performClick())
+                }
+                await(scenario) { historyResult(it)?.let { "Ignis" in it && editedLabel !in it } == true }
+                db.novelDao().update(novel.copy(id = novelId, standardYear = -1))
+                await(scenario) {
+                    val workYear = historyView(it)?.findViewById<TextView>(R.id.resolveHistoryWorkYear)?.text
+                    workYear?.toString() == it.getString(R.string.temporal_history_work_year, -1) &&
+                        historyResult(it)?.contains("Ignis") == true
+                }
+            }
+            assertEquals("Edited profile", db.characterFieldValueDao().getValue(characterId, fieldId)?.value)
+            assertEquals(1, db.temporalRecordDao().basis(basis)?.year)
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE code = ?", arrayOf(basis))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
     fun workCalendarDialogRestoresTheDraftAndRequiresReviewBeforeChangingTheDefault() = runBlocking {
         val suffix = UUID.randomUUID().toString()
         val original = "work-calendar-$suffix"

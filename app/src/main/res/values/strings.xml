@@ -171,6 +171,11 @@
     <string name="temporal_history_calendar">달력 · %1$s</string>
     <string name="temporal_history_calendar_duplicate">%1$s (%2$s)</string>
     <string name="temporal_history_resolve_date">이 날짜까지 보기</string>
+    <string name="temporal_history_work_year">작품 기준연도 %1$d년 보기</string>
+    <string name="temporal_history_work_year_unavailable">작품의 기준연도와 달력을 지정하면 기준연도의 기록을 볼 수 있습니다.</string>
+    <string name="temporal_history_work_year_profile">프로필에 저장된 값 · %1$s</string>
+    <string name="temporal_history_work_year_profile_missing">프로필에 입력한 값 없음</string>
+    <string name="temporal_history_work_year_result">기준연도의 기록 판정</string>
     <string name="temporal_history_invalid_date">월과 일은 양수로 입력하고, 일을 입력할 때는 월도 지정해 주세요.</string>
     <string name="temporal_history_unavailable_field">이 속성의 기록은 보관 중입니다. 현재 속성에 적용할 수 없습니다.</string>
     <string name="temporal_history_unavailable_boundary">이 시점을 찾을 수 없습니다. 다른 날짜나 기록을 선택해 주세요.</string>
