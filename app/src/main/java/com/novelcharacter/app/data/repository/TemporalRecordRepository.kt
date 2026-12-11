@@ -119,10 +119,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val date: Date?,
         val evidence: TimeEvidence,
         val problem: TemporalFieldResolver.Result.Unsupported?,
-        val workYearImpacts: List<BasisDateImpact>
+        val workYearImpacts: List<WorkYearImpact>
     )
 
-    data class BasisDateImpact(
+    data class WorkYearImpact(
         val source: RecordEditSource,
         val values: RecordValueChange,
         val evidence: TimeEvidence
@@ -250,11 +250,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     data class OrderPlan(
-        val original: TemporalOrderLink,
-        val edit: OrderEdit,
+        val original: TemporalOrderLink?,
         val revised: TemporalOrderLink,
+        val characterId: Long?,
         val evidence: TimeEvidence,
-        val problem: TemporalFieldResolver.Result.Unsupported?
+        val problem: TemporalFieldResolver.Result.Unsupported?,
+        val workYearImpacts: List<WorkYearImpact>
     )
 
     private val dao = db.temporalRecordDao()
@@ -665,20 +666,20 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         link
     }
 
-    suspend fun planOrder(code: String, edit: OrderEdit): OrderPlan = db.withTransaction {
-        orderPlan(requireNotNull(dao.orderLink(code)), edit)
+    suspend fun planNewOrder(characterId: Long, code: String, endpoints: OrderEdit.ChangeBoundaries): OrderPlan = db.withTransaction {
+        require(code.isNotBlank())
+        val proposed = TemporalOrderLink(code, endpoints.earlier.basisCode, endpoints.earlier.phase,
+            endpoints.later.basisCode, endpoints.later.phase)
+        val live = dao.orderLink(code)
+        if (live != null && live != proposed) throw ConcurrentEdit(code)
+        orderPlan(live, proposed, characterId)
     }
 
-    suspend fun applyOrder(plan: OrderPlan): TemporalOrderLink = db.withTransaction {
-        if (dao.orderLink(plan.original.code) != plan.original) throw ConcurrentEdit(plan.original.code)
-        val current = orderPlan(plan.original, plan.edit)
-        if (current != plan) throw ConcurrentEdit(plan.original.code)
-        current.problem?.let { throw InvalidOrder(it) }
-        if (current.revised == current.original) return@withTransaction current.original
-        current.revised.copy(revision = current.original.revision + 1).also { dao.updateOrder(it) }
-    }
-
-    private suspend fun orderPlan(link: TemporalOrderLink, edit: OrderEdit): OrderPlan {
+    suspend fun planOrder(
+        code: String, edit: OrderEdit, expectedRevision: Long? = null, characterId: Long? = null
+    ): OrderPlan = db.withTransaction {
+        val link = dao.orderLink(code) ?: throw ConcurrentEdit(code)
+        if (expectedRevision != null && expectedRevision != link.revision) throw ConcurrentEdit(code)
         val revised = when (edit) {
             OrderEdit.Withdraw -> link.copy(withdrawn = true)
             OrderEdit.Restore -> link.copy(withdrawn = false)
@@ -690,14 +691,39 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 )
             }
         }
-        val graph = loadGraph(setOf(link.earlierBasisCode, link.laterBasisCode, revised.earlierBasisCode, revised.laterBasisCode))
-        val earlier = graph.bases[revised.earlierBasisCode]
+        orderPlan(link, revised, characterId)
+    }
+
+    suspend fun applyOrder(plan: OrderPlan): TemporalOrderLink = db.withTransaction {
+        val code = plan.revised.code
+        val live = dao.orderLink(code)
+        if (plan.original == null && live == plan.revised) return@withTransaction live
+        if (live != plan.original) throw ConcurrentEdit(code)
+        val current = orderPlan(plan.original, plan.revised, plan.characterId)
+        if (current != plan) throw ConcurrentEdit(code)
+        current.problem?.let { throw InvalidOrder(it) }
+        if (live == null) return@withTransaction plan.revised.also { dao.insertOrder(it) }
+        if (plan.revised == live) return@withTransaction live
+        plan.revised.copy(revision = live.revision + 1).also { dao.updateOrder(it) }
+    }
+
+    private suspend fun orderPlan(original: TemporalOrderLink?, revised: TemporalOrderLink, characterId: Long?): OrderPlan {
+        val roots = setOfNotNull(original?.earlierBasisCode, original?.laterBasisCode, revised.earlierBasisCode, revised.laterBasisCode)
+        if (characterId != null) {
+            val characterRoots = dao.characterRecords(characterId).mapTo(hashSetOf()) { it.basisCode }
+            if (!loadGraph(characterRoots, includeWithdrawn = true).basisCodes.containsAll(roots)) throw ConcurrentEdit(revised.code)
+        }
+        val graph = loadGraph(roots)
+        val earlier = graph.bases[revised.earlierBasisCode] ?: throw ConcurrentEdit(revised.code)
         requirePhase(earlier, revised.earlierPhase)
         requirePhase(graph.bases[revised.laterBasisCode], revised.laterPhase)
-        val problem = if (revised.withdrawn) null else {
-            graph.withLink(revised).orderProblem(checkNotNull(earlier).boundary(revised.earlierPhase))
-        }
-        return OrderPlan(link, edit, revised, timeEvidence(graph), problem)
+        val after = graph.withLink(revised)
+        val problem = if (revised.withdrawn) null else after.orderProblem(earlier.boundary(revised.earlierPhase))
+        val evidence = timeEvidence(graph)
+        val impacts = if (problem == null && original != revised) {
+            workYearImpacts(evidence.records, roots) { it.withLink(revised) }
+        } else emptyList()
+        return OrderPlan(original, revised, characterId, evidence, problem, impacts)
     }
 
     /** An occurrence can keep its identity even after every record on it has been withdrawn. */
@@ -723,26 +749,32 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val revised = basis.withDate(date)
         val problem = graph.withBasis(revised).orderProblem(revised.boundary(Phase.AT))
         val evidence = timeEvidence(graph)
-        val impacts = if (problem == null && revised != basis) evidence.records.asSequence()
-            .filter { !it.withdrawn && it.characterId != null && it.fieldDefinitionId != null }
-            .sortedBy { it.code }
-            .distinctBy { it.characterId to it.fieldDefinitionId }
-            .toList().mapNotNull { record -> readBasisDateImpact(record, revised) } else emptyList()
+        val impacts = if (problem == null && revised != basis) {
+            workYearImpacts(evidence.records, setOf(revised.code)) { it.withBasis(revised) }
+        } else emptyList()
         return BasisDatePlan(basis, date, evidence, problem, impacts)
     }
 
-    private suspend fun readBasisDateImpact(record: TemporalAttributeRecord, revised: TemporalBasis): BasisDateImpact? {
+    private suspend fun workYearImpacts(
+        records: Set<TemporalAttributeRecord>, editedRoots: Set<String>, revise: (Graph) -> Graph
+    ): List<WorkYearImpact> = records.asSequence().filter { !it.withdrawn && it.characterId != null && it.fieldDefinitionId != null }
+        .sortedBy { it.code }.distinctBy { it.characterId to it.fieldDefinitionId }.toList()
+        .mapNotNull { record -> readWorkYearImpact(record, editedRoots, revise) }
+
+    private suspend fun readWorkYearImpact(
+        record: TemporalAttributeRecord, editedRoots: Set<String>, revise: (Graph) -> Graph
+    ): WorkYearImpact? {
         val source = readAttachedRecordSource(record) ?: return null
         val workBoundary = source.workYearBoundary() ?: return null
         val target = record.target()
         val facts = dao.activeRecords(target.characterId, target.fieldId)
-        val roots = facts.mapTo(linkedSetOf(revised.code)) { it.basisCode }
+        val roots = facts.mapTo(editedRoots.toMutableSet()) { it.basisCode }
         dao.periodEnd(workBoundary.calendar, workBoundary.date.periodKey())?.let { roots.add(it.code) }
         val graph = loadGraph(roots)
         val compare = TemporalValueComparison(source.field)::key
         val values = RecordValueChange(graph.resolve(workBoundary, facts, compare),
-            graph.withBasis(revised).resolve(workBoundary, facts, compare))
-        return BasisDateImpact(source, values, TimeEvidence(graph.bases, graph.links, facts.toSet()))
+            revise(graph).resolve(workBoundary, facts, compare))
+        return WorkYearImpact(source, values, TimeEvidence(graph.bases, graph.links, facts.toSet()))
     }
 
     private fun RecordEditSource.workYearBoundary(): Boundary.PeriodEnd? =
@@ -1076,7 +1108,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
         fun withBasis(basis: TemporalBasis) = Graph(bases + (basis.code to basis), links)
 
-        fun withLink(link: TemporalOrderLink) = Graph(bases, links.filterTo(linkedSetOf()) { it.code != link.code } + link)
+        fun withLink(link: TemporalOrderLink) = Graph(bases, buildSet {
+            links.filterTo(this) { it.code != link.code }
+            if (!link.withdrawn) add(link)
+        })
 
         fun orderProblem(query: Boundary): TemporalFieldResolver.Result.Unsupported? =
             resolve(query, emptyList()) as? TemporalFieldResolver.Result.Unsupported

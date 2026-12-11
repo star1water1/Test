@@ -4,6 +4,9 @@ import android.content.Context
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
+import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
@@ -33,6 +36,29 @@ internal fun Context.temporalDateLabel(year: Int?, month: Int?, day: Int?): Stri
     month == null -> getString(R.string.year_label_format, year)
     day == null -> getString(R.string.temporal_history_year_month, year, month)
     else -> getString(R.string.temporal_history_year_month_day, year, month, day)
+}
+
+internal class TemporalEvidenceText(private val context: Context, items: List<HistoryTimeBasis>) {
+    private val bases = items.associateBy { it.basis.code }
+    private val calendars = items.mapNotNull { it.calendar }.distinctBy { it.code }.groupBy { it.name }
+    private val occurrenceNumbers = items.map { it.basis }.filter { it.kind == TemporalBasisKind.OCCURRENCE }
+        .groupBy { it.calendarCode to Triple(it.year, it.month, it.day) }.values.filter { it.size > 1 }
+        .flatMap { group -> group.mapIndexed { index, basis -> basis.code to index + 1 } }.toMap()
+
+    fun boundary(reference: BoundaryReference): String {
+        val item = bases.getValue(reference.basisCode)
+        val calendar = item.calendar?.let {
+            if (calendars[it.name].orEmpty().size > 1) context.getString(R.string.temporal_history_calendar_duplicate, it.name, it.code)
+            else it.name
+        }
+        val coordinate = context.temporalBoundaryLabel(item.basis, reference.phase, calendar)
+        return occurrenceNumbers[item.basis.code]?.let { context.getString(R.string.temporal_evidence_same_time, coordinate, it) }
+            ?: coordinate
+    }
+
+    fun order(link: TemporalOrderLink): String = context.getString(R.string.temporal_history_constraint,
+        boundary(BoundaryReference(link.earlierBasisCode, link.earlierPhase)),
+        boundary(BoundaryReference(link.laterBasisCode, link.laterPhase)))
 }
 
 internal fun Context.temporalResultLabel(result: Result): String = when (result) {

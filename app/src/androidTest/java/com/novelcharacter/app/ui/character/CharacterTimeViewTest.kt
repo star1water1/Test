@@ -459,6 +459,108 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun timeEvidenceReviewsOrderCreationAndWithdrawsOnlyTheLink() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val calendar = "direct-order-$suffix"
+        val basis = "unknown-ignis-$suffix"
+        val novelId = db.novelDao().insert(Novel(title = "Flame $suffix", standardYear = 4))
+        val characterId = db.characterDao().insert(Character(name = "Flame $suffix", novelId = novelId))
+        val formId = db.fieldDefinitionDao().insert(FieldDefinition(universeId = null, key = "form-$suffix", name = "Form", type = FieldType.TEXT.name))
+        val titleId = db.fieldDefinitionDao().insert(FieldDefinition(universeId = null, key = "title-$suffix", name = "Title", type = FieldType.TEXT.name))
+        val repo = TemporalRecordRepository(db)
+        val target = Target(characterId, formId)
+        val year = Time.PeriodEnd(calendar, Date(4))
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "Order clock"))))
+            val change = repo.create("form-$suffix", target, Kind.CHANGE,
+                Content(Time.NewOccurrence(basis, calendar, null, Phase.AFTER), Value.Text("Ignis")))
+            val fixed = repo.create("title-$suffix", Target(characterId, titleId), Kind.OBSERVATION, Content(year, Value.Text("Mage")))
+            val context = instrumentation.targetContext
+            val points = repo.historyTimeEvidence(characterId).bases.associateBy { it.basis.code }
+            fun label(code: String, phase: Phase) = context.temporalBoundaryLabel(points.getValue(code).basis, phase, "Order clock")
+            val edge = context.getString(R.string.temporal_history_constraint, label(basis, Phase.AFTER), label(fixed.basisCode, Phase.AT))
+            assertTrue(repo.resolve(target, year) is Result.OrderUnknown)
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun editor(activity: MainActivity): AlertDialog? {
+                    val evidence = historySheet(activity)?.childFragmentManager?.findFragmentByTag(TemporalEvidenceDialog.TAG)
+                    return (evidence?.childFragmentManager?.findFragmentByTag(TemporalOrderEditDialog.TAG) as? DialogFragment)
+                        ?.dialog as? AlertDialog
+                }
+                fun clickPositive(label: Int) {
+                    await(scenario) { activity ->
+                        val button = editor(activity)?.getButton(AlertDialog.BUTTON_POSITIVE)
+                        button?.isEnabled == true && button.text.toString() == activity.getString(label)
+                    }
+                    scenario.onActivity { assertTrue(editor(it)!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
+                }
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalEvidence)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalEvidence).performClick()) }
+                clickAccessibilityText(context.getString(R.string.temporal_order_add))
+
+                await(scenario) { editor(it)?.findViewById<View>(R.id.earlierBoundary)?.isEnabled == true }
+                scenario.onActivity { assertTrue(editor(it)!!.findViewById<View>(R.id.earlierBoundary)!!.performClick()) }
+                clickAccessibilityText(label(basis, Phase.AT))
+                clickAccessibilityText(label(basis, Phase.AFTER))
+                scenario.onActivity { assertTrue(editor(it)!!.findViewById<View>(R.id.laterBoundary)!!.performClick()) }
+                clickAccessibilityText(label(fixed.basisCode, Phase.AT))
+                scenario.recreate()
+                clickPositive(R.string.temporal_change_review)
+                await(scenario) { editor(it)?.findViewById<TextView>(R.id.orderReview)?.text
+                    ?.contains(it.getString(R.string.temporal_record_after_apply, "Ignis")) == true }
+                assertTrue(repo.historyTimeEvidence(characterId).links.isEmpty())
+                clickPositive(R.string.save)
+                await(scenario) { editor(it) == null }
+                val link = repo.historyTimeEvidence(characterId).links.single()
+                assertEquals(Value.Text("Ignis"), (repo.resolve(target, year) as Result.Determined).value)
+
+                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n$edge")
+                clickAccessibilityText(context.getString(R.string.temporal_order_withdraw))
+                clickPositive(R.string.temporal_change_review)
+                clickPositive(R.string.temporal_order_withdraw)
+                await(scenario) { editor(it) == null }
+                assertEquals(link.copy(withdrawn = true, revision = 1), db.temporalRecordDao().orderLink(link.code))
+                assertTrue(repo.resolve(target, year) is Result.OrderUnknown)
+
+                clickAccessibilityText("${context.getString(R.string.temporal_evidence_withdrawn_order)}\n$edge")
+                clickAccessibilityText(context.getString(R.string.temporal_order_restore))
+                clickPositive(R.string.temporal_change_review)
+                clickPositive(R.string.temporal_order_restore)
+                await(scenario) { editor(it) == null }
+                assertEquals(link.copy(revision = 2), db.temporalRecordDao().orderLink(link.code))
+
+                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n$edge")
+                clickAccessibilityText(context.getString(R.string.temporal_order_change))
+                await(scenario) { editor(it)?.findViewById<View>(R.id.earlierBoundary)?.isEnabled == true }
+                scenario.onActivity { assertTrue(editor(it)!!.findViewById<View>(R.id.earlierBoundary)!!.performClick()) }
+                clickAccessibilityText(label(basis, Phase.AT))
+                clickAccessibilityText(label(basis, Phase.AT))
+                clickPositive(R.string.temporal_change_review)
+                clickPositive(R.string.save)
+                await(scenario) { editor(it) == null }
+                assertEquals(link.copy(revision = 3, earlierPhase = Phase.AT), db.temporalRecordDao().orderLink(link.code))
+                assertEquals(change, db.temporalRecordDao().record(change.code))
+                assertEquals(fixed, db.temporalRecordDao().record(fixed.code))
+            }
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_order_links WHERE earlierBasisCode = ?", arrayOf(basis))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.fieldDefinitionDao().getFieldById(formId)?.let { db.fieldDefinitionDao().delete(it) }
+                db.fieldDefinitionDao().getFieldById(titleId)?.let { db.fieldDefinitionDao().delete(it) }
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
     fun confirmationFromAnEmptyHistoryUsesTheSelectedWorkYearAndKeepsItsRawValue() = runBlocking {
         val suffix = UUID.randomUUID().toString()
         val calendar = "confirmation-$suffix"

@@ -4,7 +4,9 @@ import android.app.Dialog
 import android.os.Bundle
 import android.util.Log
 import android.widget.ArrayAdapter
+import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
+import androidx.core.view.isVisible
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -13,7 +15,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalBasisKind
+import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeEvidence
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -28,14 +32,17 @@ class TemporalEvidenceDialog : DialogFragment() {
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val adapter = ArrayAdapter<String>(requireContext(), android.R.layout.simple_list_item_1)
+        val args = requireArguments()
+        val characterId = args.getLong(CHARACTER)
         val window = MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.temporal_evidence_title)
             .setAdapter(adapter, null)
             .setNegativeButton(R.string.close, null)
+            .setPositiveButton(R.string.temporal_order_add, null)
             .create()
-        val args = requireArguments()
         val focus = args.getString(BASIS)
         var focused = false
+        var canCreateOrder = false
         var rows: List<Row> = emptyList()
 
         fun render(entries: List<Row>) {
@@ -49,6 +56,10 @@ class TemporalEvidenceDialog : DialogFragment() {
         render(listOf(Row(getString(R.string.temporal_history_loading))))
         window.setOnShowListener {
             window.listView?.setOnItemClickListener { _, _, index, _ -> rows.getOrNull(index)?.action?.invoke() }
+            window.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                isVisible = canCreateOrder
+                setOnClickListener { openOrder(characterId, null, TemporalOrderEditDialog.Action.CREATE) }
+            }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -58,7 +69,9 @@ class TemporalEvidenceDialog : DialogFragment() {
                         render(listOf(Row(getString(R.string.temporal_history_error))))
                     }
                     .collect { evidence ->
-                        render(evidenceRows(evidence))
+                        render(evidenceRows(characterId, evidence))
+                        canCreateOrder = evidence.bases.size >= 2
+                        window.getButton(AlertDialog.BUTTON_POSITIVE)?.isVisible = canCreateOrder
                         if (!focused && focus != null) {
                             val index = evidence.bases.indexOfFirst { it.basis.code == focus }
                             if (index >= 0) window.listView?.setSelection(index)
@@ -70,26 +83,15 @@ class TemporalEvidenceDialog : DialogFragment() {
         return window
     }
 
-    private fun evidenceRows(evidence: HistoryTimeEvidence): List<Row> {
+    private fun evidenceRows(characterId: Long, evidence: HistoryTimeEvidence): List<Row> {
         if (evidence.bases.isEmpty()) return listOf(Row(getString(R.string.temporal_evidence_empty)))
         val context = requireContext()
         val bases = evidence.bases.associateBy { it.basis.code }
-        val calendars = evidence.bases.mapNotNull { it.calendar }.distinctBy { it.code }.groupBy { it.name }
-        val occurrenceNumbers = evidence.bases.map { it.basis }.filter { it.kind == TemporalBasisKind.OCCURRENCE }
-            .groupBy { it.calendarCode to Triple(it.year, it.month, it.day) }.values.filter { it.size > 1 }
-            .flatMap { group -> group.mapIndexed { index, basis -> basis.code to index + 1 } }.toMap()
-        fun label(item: HistoryTimeBasis, phase: Phase): String {
-            val calendar = item.calendar?.let {
-                if (calendars[it.name].orEmpty().size > 1) getString(R.string.temporal_history_calendar_duplicate, it.name, it.code)
-                else it.name
-            }
-            val coordinate = context.temporalBoundaryLabel(item.basis, phase, calendar)
-            return occurrenceNumbers[item.basis.code]?.let { getString(R.string.temporal_evidence_same_time, coordinate, it) }
-                ?: coordinate
-        }
+        val text = TemporalEvidenceText(context, evidence.bases)
+        fun label(item: HistoryTimeBasis): String = text.boundary(BoundaryReference(item.basis.code, Phase.AT))
         return buildList {
             for (item in evidence.bases) {
-                val coordinate = label(item, Phase.AT)
+                val coordinate = label(item)
                 val details = if (item.activeRecords + item.withdrawnRecords == 0) getString(R.string.temporal_evidence_reference_only)
                     else getString(R.string.temporal_evidence_own_usage, item.activeRecords, item.withdrawnRecords)
                 val usage = if (item.otherRecords == 0) details else "$details\n" +
@@ -100,16 +102,28 @@ class TemporalEvidenceDialog : DialogFragment() {
                 val earlier = bases.getValue(link.earlierBasisCode)
                 val later = bases.getValue(link.laterBasisCode)
                 val state = getString(if (link.withdrawn) R.string.temporal_evidence_withdrawn_order else R.string.temporal_evidence_order)
-                val edge = getString(R.string.temporal_history_constraint, label(earlier, link.earlierPhase), label(later, link.laterPhase))
-                val endpoints = listOf(earlier, later).distinctBy { it.basis.code }
+                val edge = text.order(link)
                 add(Row("$state\n$edge") {
-                    MaterialAlertDialogBuilder(context).setTitle(state)
-                        .setItems(endpoints.map { label(it, Phase.AT) }.toTypedArray()) { _, index ->
-                            val item = endpoints[index]
-                            showBasis(item, label(item, Phase.AT))
-                        }.setNegativeButton(R.string.close, null).show()
+                    val actions = buildList<Pair<String, () -> Unit>> {
+                        for (item in listOf(earlier, later).distinctBy { it.basis.code }) {
+                            add(label(item) to { showBasis(item, label(item)) })
+                        }
+                        val edits = if (link.withdrawn) listOf(TemporalOrderEditDialog.Action.RESTORE)
+                            else listOf(TemporalOrderEditDialog.Action.CHANGE, TemporalOrderEditDialog.Action.WITHDRAW)
+                        for (edit in edits) add(getString(edit.title) to { openOrder(characterId, link, edit) })
+                    }
+                    MaterialAlertDialogBuilder(context).setTitle(edge)
+                        .setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
+                        .setNegativeButton(R.string.close, null).show()
                 })
             }
+        }
+    }
+
+    private fun openOrder(characterId: Long, link: TemporalOrderLink?, action: TemporalOrderEditDialog.Action) {
+        val manager = childFragmentManager
+        if (!manager.isStateSaved && manager.findFragmentByTag(TemporalOrderEditDialog.TAG) == null) {
+            TemporalOrderEditDialog.newInstance(characterId, link, action).showNow(manager, TemporalOrderEditDialog.TAG)
         }
     }
 

@@ -504,6 +504,45 @@ class TemporalRecordRepositoryTest {
         assertEquals(retired, db.temporalRecordDao().orderLink(edge.code))
     }
 
+    @Test fun historyOrderCreationReviewsWorkYearAndWithdrawalKeepsAnotherProof() = runBlocking {
+        val work = Novel(title = "Flame", standardYear = 4)
+        val workId = db.novelDao().insert(work)
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        db.characterDao().update(character.copy(novelId = workId))
+        repo.applyNovelCalendar(repo.planNovelCalendar(workId, CalendarSelection.Existing("local")))
+        val anchorField = db.fieldDefinitionDao().insert(field.copy(key = "title", name = "Title"))
+        val basis = Time.NewOccurrence("ignis", "local", null, Phase.AFTER)
+        val workYear = Time.PeriodEnd("local", Date(4))
+        val claim = repo.create("ignis-claim", target, Kind.CHANGE, Content(basis, Value.Text("Ignis")))
+        val anchor = repo.create("title-claim", Target(target.characterId, anchorField), Kind.OBSERVATION,
+            Content(workYear, Value.Text("Mage")))
+        val endpoints = OrderEdit.ChangeBoundaries(BoundaryReference(basis.code, Phase.AFTER), BoundaryReference(anchor.basisCode, Phase.AT))
+        val preview = repo.planNewOrder(target.characterId, "planned-edge", endpoints)
+        val change = preview.workYearImpacts.single { it.source.field.id == target.fieldId }.values
+        assertTrue(change.before is Result.OrderUnknown)
+        assertEquals(Value.Text("Ignis"), (change.after as Result.Determined).value)
+        assertNull(db.temporalRecordDao().orderLink("planned-edge"))
+        db.novelDao().update(work.copy(id = workId, standardYear = 5))
+        failure<ConcurrentEdit> { repo.applyOrder(preview) }
+        assertNull(db.temporalRecordDao().orderLink("planned-edge"))
+        db.novelDao().update(work.copy(id = workId))
+        val link = repo.applyOrder(repo.planNewOrder(target.characterId, "planned-edge", endpoints))
+        assertEquals(link, repo.applyOrder(preview))
+
+        val middle = Time.NewOccurrence("middle", "local", null)
+        val beforeMiddle = repo.createOrder("before-middle", Time.Occurrence(basis.code, Phase.AFTER), middle)
+        val afterMiddle = repo.createOrder("after-middle", Time.Occurrence(middle.code), workYear)
+        val withdrawal = repo.planOrder(link.code, OrderEdit.Withdraw, link.revision, target.characterId)
+        val after = withdrawal.workYearImpacts.single { it.source.field.id == target.fieldId }.values.after as Result.Determined
+        assertEquals(Value.Text("Ignis"), after.value)
+        assertEquals(setOf(beforeMiddle.code, afterMiddle.code), after.constraints)
+        repo.applyOrder(withdrawal)
+        val stillDetermined = repo.resolve(target, workYear) as Result.Determined
+        assertEquals(after, stillDetermined)
+        assertEquals(claim, db.temporalRecordDao().record(claim.code))
+        assertEquals(anchor, db.temporalRecordDao().record(anchor.code))
+    }
+
     @Test fun removingOwnersRetainsTheRawFactWithoutAttachingToReplacementField() = runBlocking {
         val boundary = Time.PeriodEnd("local", Date(1))
         repo.create("fact", target, Kind.OBSERVATION, Content(boundary, Value.Text("original")))
