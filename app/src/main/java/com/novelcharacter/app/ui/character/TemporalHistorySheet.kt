@@ -250,11 +250,18 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     }
                 })
             }
-            if (basis.kind == TemporalBasisKind.OCCURRENCE) add(R.string.temporal_record_correct_date to {
+            val dateAction = when {
+                basis.kind == TemporalBasisKind.OCCURRENCE -> R.string.temporal_record_correct_date
+                !entry.record.withdrawn -> R.string.temporal_record_move_period
+                else -> null
+            }
+            if (dateAction != null) add(dateAction to {
                 val manager = childFragmentManager
                 if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
-                    val label = boundaryLabel(basis, Phase.AT, entry.calendar?.name)
-                    TemporalBasisEditDialog.newInstance(basis, label).showNow(manager, TemporalBasisEditDialog.TAG)
+                    val editor = if (basis.kind == TemporalBasisKind.OCCURRENCE) {
+                        TemporalBasisEditDialog.newInstance(basis, boundaryLabel(basis, Phase.AT, entry.calendar?.name))
+                    } else TemporalBasisEditDialog.periodRecord(characterId, entry, entryLabel(entry))
+                    editor.showNow(manager, TemporalBasisEditDialog.TAG)
                 }
             })
         }

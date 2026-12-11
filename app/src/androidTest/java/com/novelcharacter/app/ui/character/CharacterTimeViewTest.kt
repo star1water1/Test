@@ -473,15 +473,34 @@ class CharacterTimeViewTest {
                 assertTrue(repo.history(characterId).isEmpty())
                 commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.save)
                 await(scenario) { historyRow(it, "Confirmed this value") != null }
+                val original = repo.history(characterId).single().entries.single()
+                assertEquals(0, original.basis.year)
+                historyAction(scenario, "Confirmed this value", R.string.temporal_record_move_period)
+                await(scenario) { historyAlert(it, TemporalBasisEditDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalBasisEditDialog.TAG))
+                    dialog.findViewById<EditText>(R.id.changeYear)!!.setText("2")
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) {
+                    historyAlert(it, TemporalBasisEditDialog.TAG)?.findViewById<TextView>(R.id.editBasisStatus)
+                        ?.text?.contains(it.getString(R.string.temporal_record_move_destination)) == true
+                }
+                assertEquals(0, repo.history(characterId).single().entries.single().basis.year)
+                commitHistoryAction(scenario, TemporalBasisEditDialog.TAG, R.string.save)
+                val moved = repo.history(characterId).single().entries.single()
+                assertEquals(original.record.code, moved.record.code)
+                assertEquals(0, db.temporalRecordDao().basis(original.basis.code)?.year)
+                assertEquals(2, moved.basis.year)
             }
             val observation = repo.history(characterId).single().entries.single()
             assertEquals(Kind.OBSERVATION, observation.record.kind)
             assertEquals(Value.Text(manual), observation.value)
             assertEquals("Confirmed this value", observation.record.note)
-            assertEquals(0, observation.basis.year)
+            assertEquals(2, observation.basis.year)
             assertEquals(manual, db.characterFieldValueDao().getValue(characterId, fieldId)?.value)
             db.novelDao().update(work.copy(id = novelId, standardYear = 5))
-            assertEquals(0, repo.history(characterId).single().entries.single().basis.year)
+            assertEquals(2, repo.history(characterId).single().entries.single().basis.year)
         } finally {
             db.withTransaction {
                 val sqlite = db.openHelper.writableDatabase

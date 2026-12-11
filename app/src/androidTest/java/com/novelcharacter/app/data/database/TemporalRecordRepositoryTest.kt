@@ -275,6 +275,37 @@ class TemporalRecordRepositoryTest {
         assertEquals(Value.Text("Ignis"), (repo.resolve(target, Time.Occurrence(basis.code, Phase.AFTER)) as Result.Determined).value)
     }
 
+    @Test fun aPeriodConfirmationCanMoveWithoutMovingTheOtherClaimsOrOldOrder() = runBlocking {
+        val earlier = Time.PeriodEnd("local", Date(0))
+        val from = Time.PeriodEnd("local", Date(1))
+        val to = Time.PeriodEnd("local", Date(3))
+        val subject = repo.create("date-original", target, Kind.OBSERVATION, Content(from, Value.Text("Flame")))
+        val extra = Target(target.characterId, db.fieldDefinitionDao().insert(field.copy(key = "rank", name = "Rank")))
+        val sibling = repo.create("date-sibling", extra, Kind.OBSERVATION, Content(from, Value.Text("Mage")))
+        val link = repo.createOrder("date-order", earlier, from)
+        val competitor = repo.create("date-competing", target, Kind.CHANGE, Content(to, Value.Text("Ignis")))
+        val source = repo.recordEditSource(target.characterId, subject.code, subject.revision, 0)
+        val edit = RecordEdit.CorrectPeriodDate(to.date)
+        val plan = repo.planRecordEdit(source, edit)
+
+        assertEquals(competitor.basisCode, plan.destination?.basis?.code)
+        assertEquals(Value.NoRecord, (plan.boundaryValues.after as Result.Determined).value)
+        assertTrue(plan.destination?.values?.after is Result.Conflict)
+        assertEquals(setOf(competitor), plan.conflictingRecords)
+        failure<IllegalArgumentException> { repo.applyRecordEdit(plan) }
+        repo.correct(competitor.code, 0, Content(to, Value.Text("Ignis"), "review again"))
+        failure<ConcurrentEdit> { repo.applyRecordEdit(plan, keepConflict = true) }
+
+        val refreshed = repo.planRecordEdit(source, edit)
+        val moved = repo.applyRecordEdit(refreshed, keepConflict = true)
+        assertEquals(subject.copy(basisCode = competitor.basisCode, revision = 1), moved)
+        assertEquals(moved, repo.applyRecordEdit(refreshed, keepConflict = true))
+        assertEquals(sibling, db.temporalRecordDao().record(sibling.code))
+        assertEquals(link, db.temporalRecordDao().orderLink(link.code))
+        assertEquals(1, db.temporalRecordDao().basis(subject.basisCode)?.year)
+        assertTrue(repo.resolve(target, to) is Result.Conflict)
+    }
+
     @Test fun recordReviewChangesOnlyTheSelectedFactAndRecalculatesEarlierEvidence() = runBlocking {
         val novel = db.novelDao().insert(Novel(title = "Fire", code = "fire-edit", standardYear = 9))
         val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))

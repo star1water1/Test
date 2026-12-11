@@ -202,6 +202,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     sealed interface RecordEdit {
         data class CorrectValue(val value: Value, val note: String) : RecordEdit
+        data class CorrectPeriodDate(val date: Date) : RecordEdit
         data object Withdraw : RecordEdit
         data object Restore : RecordEdit
     }
@@ -224,10 +225,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val edit: RecordEdit,
         val revised: TemporalAttributeRecord,
         val boundaryValues: RecordValueChange,
+        val destination: PeriodDateDestination?,
         val workYearValues: RecordValueChange?,
         val conflictingRecords: Set<TemporalAttributeRecord>,
         val evidence: TimeEvidence
     )
+
+    data class PeriodDateDestination(val basis: TemporalBasis, val values: RecordValueChange)
 
     sealed interface OrderEdit {
         data class ChangeBoundaries(val earlier: BoundaryReference, val later: BoundaryReference) : OrderEdit
@@ -484,14 +488,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     ): ObservationPlan {
         val point = source.point
         val code = operationId.toString()
-        val basis = point.occurrence ?: run {
-            val calendar = checkNotNull(point.calendar).code
-            val date = checkNotNull(point.date)
-            dao.periodEnd(calendar, date.key()) ?: TemporalBasis("$code:period", calendar, TemporalBasisKind.PERIOD_END,
-                date.year, date.month, date.day, date.key()).also {
-                if (dao.basis(it.code) != null) throw ConcurrentEdit(code)
-            }
-        }
+        val basis = point.occurrence ?: plannedPeriodEnd(checkNotNull(point.calendar).code, checkNotNull(point.date), "$code:period")
         val record = TemporalAttributeRecord(code, source.owner.characterId, source.owner.characterCode, source.field.id,
             source.field.key, source.owner.universeCode, basis.code, point.phase, Kind.OBSERVATION, value.kind(),
             (value as? Value.Text)?.raw, note)
@@ -505,6 +502,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val conflicts = conflictingRecords(record, records, compare).toSet()
         return ObservationPlan(operationId, source, value, note, record, basis, values, conflicts,
             TimeEvidence(graph.bases, graph.links, records.toSet()), stored != null)
+    }
+
+    private suspend fun plannedPeriodEnd(calendar: String, date: Date, code: String): TemporalBasis {
+        val key = date.key()
+        dao.periodEnd(calendar, key)?.let { return it }
+        if (dao.basis(code) != null) throw ConcurrentEdit(code)
+        return TemporalBasis(code, calendar, TemporalBasisKind.PERIOD_END, date.year, date.month, date.day, key)
     }
 
     suspend fun planRecordEdit(source: RecordEditSource, edit: RecordEdit): RecordEditPlan = db.withTransaction {
@@ -521,12 +525,16 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val applied = if (plan.revised == original) original else plan.revised.copy(revision = original.revision + 1)
         if (current == applied && current != original) {
             val live = readRecordEditSource(current)
-            if (live.copy(entry = live.entry.copy(record = original)) == source) return@withTransaction current
+            val expectedBasis = plan.destination?.basis ?: source.entry.basis
+            if (live.entry.basis == expectedBasis && live.entry.calendar == source.entry.calendar &&
+                live.copy(entry = source.entry) == source && dao.basis(original.basisCode) == source.entry.basis
+            ) return@withTransaction current
         }
         if (current != original || readRecordEditSource(current) != source || readRecordEditPlan(source, plan.edit) != plan) {
             throw ConcurrentEdit(code)
         }
         require(plan.conflictingRecords.isEmpty() || keepConflict)
+        plan.destination?.basis?.let { if (dao.basis(it.code) == null) dao.insertBasis(it) }
         if (applied != original) dao.updateRecord(applied)
         applied
     }
@@ -549,11 +557,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private suspend fun readRecordEditPlan(source: RecordEditSource, edit: RecordEdit): RecordEditPlan {
         val original = source.entry.record
+        val originalBasis = source.entry.basis
+        val destination = if (edit is RecordEdit.CorrectPeriodDate) {
+            require(!original.withdrawn && originalBasis.kind == TemporalBasisKind.PERIOD_END)
+            plannedPeriodEnd(checkNotNull(originalBasis.calendarCode), edit.date, "${original.code}:date:${original.revision + 1}")
+                .takeUnless { it.code == originalBasis.code }
+        } else null
         val revised = when (edit) {
             is RecordEdit.CorrectValue -> {
                 require(!original.withdrawn)
                 original.copy(valueKind = edit.value.kind(), rawText = (edit.value as? Value.Text)?.raw, note = edit.note)
             }
+            is RecordEdit.CorrectPeriodDate -> destination?.let { original.copy(basisCode = it.code) } ?: original
             RecordEdit.Withdraw -> {
                 require(!original.withdrawn)
                 original.copy(withdrawn = true)
@@ -567,11 +582,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val records = dao.activeRecords(target.characterId, target.fieldId)
         val remaining = records.filterNot { it.code == original.code }
         val updated = if (revised.withdrawn) remaining else remaining + revised
-        val boundary = source.entry.basis.boundary(original.phase)
+        val boundary = originalBasis.boundary(original.phase)
         val workBoundary = source.workYearBoundary()
         val roots = records.mapTo(linkedSetOf(original.basisCode)) { it.basisCode }
+        destination?.let { roots.add(it.code) }
         workBoundary?.let { dao.periodEnd(it.calendar, it.date.key())?.let { basis -> roots.add(basis.code) } }
-        val graph = loadGraph(roots)
+        val storedGraph = loadGraph(roots)
+        val graph = destination?.let(storedGraph::withBasis) ?: storedGraph
         val compare = TemporalValueComparison(source.field)::key
         val conflicts = if (revised.withdrawn || revised == original) emptySet() else
             conflictingRecords(revised, remaining, compare).toSet()
@@ -579,7 +596,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             graph.resolve(query, records, compare),
             graph.resolve(query, updated, compare)
         )
-        return RecordEditPlan(source, edit, revised, valuesAt(boundary), workBoundary?.let(::valuesAt), conflicts,
+        val movement = destination?.let { PeriodDateDestination(it, valuesAt(it.boundary(Phase.AT))) }
+        return RecordEditPlan(source, edit, revised, valuesAt(boundary), movement, workBoundary?.let(::valuesAt), conflicts,
             TimeEvidence(graph.bases, graph.links, records.toSet()))
     }
 
