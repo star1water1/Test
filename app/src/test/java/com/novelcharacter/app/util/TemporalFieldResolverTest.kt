@@ -10,8 +10,10 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import com.novelcharacter.app.util.TemporalFieldResolver.orderProof
 import com.novelcharacter.app.util.TemporalFieldResolver.resolve
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,6 +83,24 @@ class TemporalFieldResolverTest {
         val anchors = mapOf("event" to Anchor(null, null))
         assertEquals(Result.Determined(Value.Text("B"), setOf("B"), emptySet()), resolve(after, facts, anchors))
         assertEquals(Reason.UNRESOLVED_CONTEXT, (resolve(end(1234), facts, anchors) as Result.Unsupported).reason)
+    }
+
+    @Test fun remainingOrderProofUsesTheSameCalendarGatesAndOccurrencePhases() {
+        val start = Boundary.Around("start")
+        val middleBefore = Boundary.Around("middle", Phase.BEFORE)
+        val middleAfter = Boundary.Around("middle", Phase.AFTER)
+        val finish = Boundary.Around("finish")
+        val anchors = listOf("start", "middle", "finish").associateWith { Anchor("story", null) }
+        val chain = listOf(
+            Before("first", start, middleBefore), Before("second", middleAfter, end(4)), Before("third", end(5), finish)
+        )
+        assertEquals(listOf("first", "second", "third"), orderProof(start, finish, anchors, chain))
+        assertEquals(listOf("direct"), orderProof(start, finish, anchors, chain + Before("direct", start, finish)))
+        assertNull(orderProof(start, finish, anchors, chain.filterNot { it.code == "second" }))
+        assertNull(orderProof(start, finish, anchors, chain + Before("cycle", finish, start)))
+        assertEquals(emptyList<String>(), orderProof(end(4), end(5), anchors, emptyList()))
+        assertEquals(emptyList<String>(), orderProof(middleBefore, middleAfter, anchors, emptyList()))
+        assertNull(orderProof(end(4), end(4), anchors, emptyList()))
     }
 
     @Test fun independentSameDayOccurrencesAreNotTheSameCutoff() {

@@ -542,6 +542,19 @@ class CharacterTimeViewTest {
                 clickPositive(R.string.save)
                 await(scenario) { editor(it) == null }
                 assertEquals(link.copy(revision = 3, earlierPhase = Phase.AT), db.temporalRecordDao().orderLink(link.code))
+                val middle = Time.NewOccurrence("middle-$suffix", calendar, null)
+                repo.createOrder("before-middle-$suffix", Time.Occurrence(basis), middle)
+                repo.createOrder("after-middle-$suffix", Time.Occurrence(middle.code), year)
+                val occurrences = TemporalEvidenceText(context, repo.historyTimeEvidence(characterId).bases)
+                val revised = checkNotNull(db.temporalRecordDao().orderLink(link.code))
+                clickAccessibilityText("${context.getString(R.string.temporal_evidence_order)}\n${occurrences.order(revised)}")
+                clickAccessibilityText(context.getString(R.string.temporal_order_withdraw))
+                clickPositive(R.string.temporal_change_review)
+                await(scenario) { editor(it)?.findViewById<TextView>(R.id.orderReview)?.text
+                    ?.contains(it.getString(R.string.temporal_order_review_remaining_path)) == true }
+                clickAccessibilityText(context.getString(R.string.cancel))
+                await(scenario) { editor(it) == null }
+                assertEquals(revised, db.temporalRecordDao().orderLink(link.code))
                 assertEquals(change, db.temporalRecordDao().record(change.code))
                 assertEquals(fixed, db.temporalRecordDao().record(fixed.code))
             }
@@ -549,7 +562,8 @@ class CharacterTimeViewTest {
             db.withTransaction {
                 val sqlite = db.openHelper.writableDatabase
                 sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
-                sqlite.execSQL("DELETE FROM temporal_order_links WHERE earlierBasisCode = ?", arrayOf(basis))
+                sqlite.execSQL("DELETE FROM temporal_order_links WHERE earlierBasisCode IN (SELECT code FROM temporal_bases WHERE calendarCode = ?)",
+                    arrayOf(calendar))
                 sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
                 db.characterDao().deleteById(characterId)
                 db.novelDao().deleteById(novelId)

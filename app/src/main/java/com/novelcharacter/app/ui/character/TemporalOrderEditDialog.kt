@@ -185,6 +185,10 @@ class TemporalOrderEditDialog : DialogFragment() {
         add(getString(title, labels.order(plan.revised)))
         add(getString(R.string.temporal_order_review_scope, plan.evidence.records.size, plan.evidence.bases.size))
         plan.problem?.let { add(context.temporalResultLabel(it)) }
+        plan.remainingOrderProof?.let { path ->
+            add(if (path.isEmpty()) getString(R.string.temporal_order_review_calendar_proof) else
+                (listOf(getString(R.string.temporal_order_review_remaining_path)) + path.map(labels::order)).joinToString("\n"))
+        }
         val changed = plan.workYearImpacts.mapNotNull { impact ->
             val before = context.temporalResultLabel(impact.values.before)
             val after = context.temporalResultLabel(impact.values.after)

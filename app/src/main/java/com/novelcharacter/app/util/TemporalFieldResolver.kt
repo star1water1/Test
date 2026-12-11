@@ -66,37 +66,9 @@ object TemporalFieldResolver {
         val scope = selectScope(factsByBoundary.keys + query, order)
         val boundaries = scope.boundaries
         val constraintCodes = scope.constraints.mapTo(linkedSetOf()) { it.code }
-        val unresolved = boundaries.filterTo(linkedSetOf()) { calendarOf(it, anchors).isNullOrBlank() }
-        val sameOccurrence = query is Boundary.Around && anchors.containsKey(query.anchorCode) &&
-            boundaries.all { it is Boundary.Around && it.anchorCode == query.anchorCode }
-        if (unresolved.isNotEmpty() && !sameOccurrence) {
-            return Result.Unsupported(Reason.UNRESOLVED_CONTEXT, unresolved, constraintCodes)
-        }
-        val calendar = calendarOf(query, anchors)
-        val differences = boundaries.filterTo(linkedSetOf()) { calendarOf(it, anchors) != calendar }
-        if (differences.isNotEmpty()) return Result.Unsupported(Reason.DIFFERENT_CALENDAR, differences, constraintCodes)
+        contextProblem(query, boundaries, anchors, constraintCodes)?.let { return it }
 
-        val index = boundaries.withIndex().associate { it.value to it.index }
-        val windows = boundaries.mapNotNull { boundary ->
-            windowOf(boundary, anchors)?.let { boundary to it }
-        }.toMap()
-        val orderedPoints = windows.values
-            .flatMap { listOf(it.first, it.second) }.distinct().sorted()
-        val graph = OrderGraph(index.size + orderedPoints.size)
-        for (rank in 1 until orderedPoints.size) graph.link(index.size + rank - 1, index.size + rank)
-        for ((boundary, id) in index) {
-            val window = windows[boundary] ?: continue
-            val start = orderedPoints.binarySearch(window.first)
-            val end = orderedPoints.binarySearch(window.second)
-            // A gate connects every occurrence ending here or earlier to occurrences starting strictly later.
-            graph.link(id, index.size + end)
-            if (start > 0) graph.link(index.size + start - 1, id)
-        }
-        for (constraint in scope.constraints) graph.link(index.getValue(constraint.earlier), index.getValue(constraint.later))
-        boundaries.filterIsInstance<Boundary.Around>().groupBy { it.anchorCode }.values.forEach { around ->
-            around.sortedBy { it.phase }.zipWithNext().forEach { (a, b) -> graph.link(index.getValue(a), index.getValue(b)) }
-        }
-
+        val (index, graph) = compileOrder(scope, anchors)
         val cycles = graph.cyclicRemainder()
         if (cycles.isNotEmpty()) {
             val affected = index.filterValues { it in cycles }.keys
@@ -135,6 +107,58 @@ object TemporalFieldResolver {
             alternatives.size == 1 -> alternatives.single().let { Result.Determined(it.value, it.records, constraintCodes) }
             else -> Result.OrderUnknown(alternatives, constraintCodes)
         }
+    }
+
+    /** Direct declarations on one valid path. An empty path uses only calendar or occurrence edges. */
+    internal fun orderProof(earlier: Boundary, later: Boundary, anchors: Map<String, Anchor>, order: List<Before>): List<String>? {
+        if (earlier == later) return null
+        val scope = selectScope(setOf(earlier, later), order)
+        val codes = scope.constraints.mapTo(linkedSetOf()) { it.code }
+        if (contextProblem(later, scope.boundaries, anchors, codes) != null) return null
+        val (index, graph) = compileOrder(scope, anchors, trackSources = true)
+        if (graph.cyclicRemainder().isNotEmpty()) return null
+        return graph.orderProof(index.getValue(earlier), index.getValue(later))
+    }
+
+    private fun contextProblem(
+        query: Boundary, boundaries: Set<Boundary>, anchors: Map<String, Anchor>, constraintCodes: Set<String>
+    ): Result.Unsupported? {
+        val unresolved = boundaries.filterTo(linkedSetOf()) { calendarOf(it, anchors).isNullOrBlank() }
+        val sameOccurrence = query is Boundary.Around && anchors.containsKey(query.anchorCode) &&
+            boundaries.all { it is Boundary.Around && it.anchorCode == query.anchorCode }
+        if (unresolved.isNotEmpty() && !sameOccurrence) {
+            return Result.Unsupported(Reason.UNRESOLVED_CONTEXT, unresolved, constraintCodes)
+        }
+        val calendar = calendarOf(query, anchors)
+        val differences = boundaries.filterTo(linkedSetOf()) { calendarOf(it, anchors) != calendar }
+        return if (differences.isNotEmpty()) Result.Unsupported(Reason.DIFFERENT_CALENDAR, differences, constraintCodes) else null
+    }
+
+    private data class CompiledOrder(val index: Map<Boundary, Int>, val graph: OrderGraph)
+
+    private fun compileOrder(scope: Scope, anchors: Map<String, Anchor>, trackSources: Boolean = false): CompiledOrder {
+        val index = scope.boundaries.withIndex().associate { it.value to it.index }
+        val windows = scope.boundaries.mapNotNull { boundary ->
+            windowOf(boundary, anchors)?.let { boundary to it }
+        }.toMap()
+        val orderedPoints = windows.values.flatMap { listOf(it.first, it.second) }.distinct().sorted()
+        val graph = OrderGraph(index.size + orderedPoints.size, trackSources)
+        for (rank in 1 until orderedPoints.size) graph.link(index.size + rank - 1, index.size + rank)
+        for ((boundary, id) in index) {
+            val window = windows[boundary] ?: continue
+            val start = orderedPoints.binarySearch(window.first)
+            val end = orderedPoints.binarySearch(window.second)
+            // A gate connects every occurrence ending here or earlier to occurrences starting strictly later.
+            graph.link(id, index.size + end)
+            if (start > 0) graph.link(index.size + start - 1, id)
+        }
+        scope.boundaries.filterIsInstance<Boundary.Around>().groupBy { it.anchorCode }.values.forEach { around ->
+            around.sortedBy { it.phase }.zipWithNext().forEach { (a, b) -> graph.link(index.getValue(a), index.getValue(b)) }
+        }
+        for (constraint in scope.constraints) {
+            graph.link(index.getValue(constraint.earlier), index.getValue(constraint.later), constraint.code)
+        }
+        return CompiledOrder(index, graph)
     }
 
     private data class Scope(val boundaries: Set<Boundary>, val constraints: List<Before>)
@@ -193,12 +217,40 @@ object TemporalFieldResolver {
         }
     }
 
-    private class OrderGraph(private val size: Int) {
+    private class OrderGraph(private val size: Int, trackSources: Boolean) {
         private val outgoing = Array(size) { linkedSetOf<Int>() }
         private val incoming = Array(size) { linkedSetOf<Int>() }
+        private val sourceByEdge = if (trackSources) mutableMapOf<Pair<Int, Int>, String>() else null
 
-        fun link(from: Int, to: Int) {
-            if (outgoing[from].add(to)) incoming[to].add(from)
+        fun link(from: Int, to: Int, directSource: String? = null) {
+            if (!outgoing[from].add(to)) return
+            incoming[to].add(from)
+            if (directSource != null) sourceByEdge?.set(from to to, directSource)
+        }
+
+        fun orderProof(from: Int, to: Int): List<String>? {
+            val sources = checkNotNull(sourceByEdge)
+            val previous = IntArray(size) { -1 }
+            val queue = ArrayDeque<Int>()
+            previous[from] = from
+            queue.add(from)
+            while (queue.isNotEmpty() && previous[to] == -1) {
+                val node = queue.removeFirst()
+                for (next in outgoing[node]) {
+                    if (previous[next] != -1) continue
+                    previous[next] = node
+                    queue.add(next)
+                }
+            }
+            if (previous[to] == -1) return null
+            val direct = mutableListOf<String>()
+            var end = to
+            while (end != from) {
+                val start = previous[end]
+                sources[start to end]?.let(direct::add)
+                end = start
+            }
+            return direct.asReversed()
         }
 
         fun ancestorsOf(nodes: List<Int>): Set<Int> = walk(nodes.flatMap { incoming[it] }, incoming)

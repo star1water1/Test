@@ -236,6 +236,8 @@
     <string name="temporal_order_review_withdraw">철회할 선후\n%1$s</string>
     <string name="temporal_order_review_scope">연결된 시간 기준 %2$d개와 기록 %1$d개를 검토했습니다.</string>
     <string name="temporal_order_review_same_values">검토한 작품 기준연도의 값 판정은 같습니다.</string>
+    <string name="temporal_order_review_calendar_proof">달력 날짜나 같은 발생의 경계로도 이전 선후가 유지됩니다.</string>
+    <string name="temporal_order_review_remaining_path">이전 선후를 뒷받침하는 다른 경로</string>
     <string name="temporal_change_add">변화 기록 추가</string>
     <string name="temporal_change_add_field">속성 추가</string>
     <string name="temporal_change_remove_field">속성 빼기</string>

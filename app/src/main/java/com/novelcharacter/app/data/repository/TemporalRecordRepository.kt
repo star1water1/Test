@@ -255,7 +255,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val characterId: Long?,
         val evidence: TimeEvidence,
         val problem: TemporalFieldResolver.Result.Unsupported?,
-        val workYearImpacts: List<WorkYearImpact>
+        val workYearImpacts: List<WorkYearImpact>,
+        val remainingOrderProof: List<TemporalOrderLink>?
     )
 
     private val dao = db.temporalRecordDao()
@@ -723,7 +724,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val impacts = if (problem == null && original != revised) {
             workYearImpacts(evidence.records, roots) { it.withLink(revised) }
         } else emptyList()
-        return OrderPlan(original, revised, characterId, evidence, problem, impacts)
+        val remainingProof = if (problem == null && original != null && !original.withdrawn && original != revised) {
+            after.orderProof(original)
+        } else null
+        return OrderPlan(original, revised, characterId, evidence, problem, impacts, remainingProof)
     }
 
     /** An occurrence can keep its identity even after every record on it has been withdrawn. */
@@ -1116,6 +1120,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         fun orderProblem(query: Boundary): TemporalFieldResolver.Result.Unsupported? =
             resolve(query, emptyList()) as? TemporalFieldResolver.Result.Unsupported
 
+        fun orderProof(previous: TemporalOrderLink): List<TemporalOrderLink>? {
+            val edges = links.associateBy { it.code }
+            val boundary = previous.toRelation()
+            return TemporalFieldResolver.orderProof(boundary.earlier, boundary.later, anchors(),
+                links.sortedBy { it.code }.map { it.toRelation() })?.map(edges::getValue)
+        }
+
         fun resolve(
             query: Boundary,
             records: List<TemporalAttributeRecord>,
@@ -1124,16 +1135,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             TemporalFieldResolver.resolve(
                 query,
                 records.map { TemporalFieldResolver.Fact(it.code, it.kind, bases.getValue(it.basisCode).boundary(it.phase), it.value()) },
-                bases.values.filter { it.kind == TemporalBasisKind.OCCURRENCE }
-                    .associate { it.code to TemporalFieldResolver.Anchor(it.calendarCode, it.date()) },
-                links.map {
-                    TemporalFieldResolver.Before(
-                        it.code, bases.getValue(it.earlierBasisCode).boundary(it.earlierPhase),
-                        bases.getValue(it.laterBasisCode).boundary(it.laterPhase)
-                    )
-                },
+                anchors(),
+                links.map { it.toRelation() },
                 valueKey
             )
+
+        private fun anchors(): Map<String, TemporalFieldResolver.Anchor> =
+            bases.values.filter { it.kind == TemporalBasisKind.OCCURRENCE }
+                .associate { it.code to TemporalFieldResolver.Anchor(it.calendarCode, it.date()) }
+
+        private fun TemporalOrderLink.toRelation() = TemporalFieldResolver.Before(
+            code, bases.getValue(earlierBasisCode).boundary(earlierPhase), bases.getValue(laterBasisCode).boundary(laterPhase)
+        )
     }
 }
 

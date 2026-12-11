@@ -533,6 +533,7 @@ class TemporalRecordRepositoryTest {
         val beforeMiddle = repo.createOrder("before-middle", Time.Occurrence(basis.code, Phase.AFTER), middle)
         val afterMiddle = repo.createOrder("after-middle", Time.Occurrence(middle.code), workYear)
         val withdrawal = repo.planOrder(link.code, OrderEdit.Withdraw, link.revision, target.characterId)
+        assertEquals(listOf(beforeMiddle, afterMiddle), withdrawal.remainingOrderProof)
         val after = withdrawal.workYearImpacts.single { it.source.field.id == target.fieldId }.values.after as Result.Determined
         assertEquals(Value.Text("Ignis"), after.value)
         assertEquals(setOf(beforeMiddle.code, afterMiddle.code), after.constraints)
