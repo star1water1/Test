@@ -73,6 +73,28 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun temporalTrashMigrationLeavesDetachedFactsAndTheirRevisionsIntact() {
+        helper.createDatabase(TEST_DB, 65).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, revision) VALUES ('basis', 'OCCURRENCE', 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, note, revision, withdrawn)
+                VALUES ('detached', 'flame', 'form', 'basis', 'AT', 'OBSERVATION', 'CLEAR', 'retained', 3, 1)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 66, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT characterId, fieldDefinitionId, note, revision, withdrawn FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.isNull(0) && it.isNull(1))
+                assertEquals("retained", it.getString(2))
+                assertEquals(3L, it.getLong(3))
+                assertEquals(1, it.getInt(4))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_trash_references").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations

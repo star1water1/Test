@@ -43,7 +43,7 @@ import com.novelcharacter.app.data.model.NovelFieldValue
 import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
-import com.novelcharacter.app.data.model.TemporalAttributeRecord
+import com.novelcharacter.app.data.model.TemporalTrashReference
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
@@ -349,13 +349,12 @@ class TrashRepository(
                 .map { it.code }.filter { it.isNotBlank() },
             revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP },
             colorOverrides = colorOverrides,
-            overrideFieldScope = scope,
-            temporalRecordRevisions = if (kind == TrashSnapshot.KIND_DELETE) {
-                db.temporalRecordDao().recordsForCharacter(character.id)
-                    .takeIf { it.isNotEmpty() }?.associate { it.code to it.revision }
-            } else null
+            overrideFieldScope = scope
         )
-        insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
+        val snapshotId = insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
+        if (kind == TrashSnapshot.KIND_DELETE) {
+            db.temporalRecordDao().snapshotCharacterReferences(snapshotId, character.id)
+        }
     }
 
     /**
@@ -434,10 +433,11 @@ class TrashRepository(
             // code로 들고 있으므로 여기 담긴 체계만 되살리면 다시 이어진다.
             gradeSystems = db.gradeSystemDao().getByUniverseList(universe.id)
         )
-        insertSnapshot(
+        val snapshotId = insertSnapshot(
             TrashSnapshot.TYPE_UNIVERSE, universe.name, snapshot,
             parseImagePathStrings(universe.imagePaths)
         )
+        db.temporalRecordDao().snapshotUniverseFieldReferences(snapshotId, universe.id)
 
         // 크기가 자라는 부분은 **여러 행으로 쪼갠다.** 값 라이브러리와 고아 필드값은
         // 프로젝트 규모에 비례하는데, 한 행이 CursorWindow 한도(2MB)를 넘으면 그 백업을
@@ -982,7 +982,7 @@ class TrashRepository(
             db.novelColorOverrideDao().getByField(field.id)
         )
 
-        insertSnapshot(
+        val snapshotId = insertSnapshot(
             TrashSnapshot.TYPE_FIELD_DEFINITION,
             field.name,
             FieldDefinitionSnapshot(
@@ -999,6 +999,7 @@ class TrashRepository(
             // 종류는 인스턴스가 아니라 이 호출이 아는 사실이다(R-12) — 이쪽은 언제나 삭제다.
             kind = TrashSnapshot.KIND_DELETE
         )
+        db.temporalRecordDao().snapshotFieldReferences(snapshotId, field.id)
 
         writeFieldDataChunks(field, uCode, charValues, eventValues, novelValues, entries, stateChanges, overrides)
     }
@@ -1155,8 +1156,8 @@ class TrashRepository(
         payload: Any,
         imagePaths: List<String>,
         kind: String = operationKind
-    ) {
-        trashDao.insert(
+    ): Long {
+        val id = trashDao.insert(
             TrashSnapshot(
                 entityType = entityType,
                 entityName = entityName,
@@ -1169,6 +1170,7 @@ class TrashRepository(
             )
         )
         createdAny = true
+        return id
     }
 
     /** payload가 담은 모든 DB id에 대한 안정 식별자를 수집한다 (N1). */
@@ -1900,6 +1902,32 @@ class TrashRepository(
     // 복원 — 캐릭터
     // ──────────────────────────────────────────────────────────────────────
 
+    private data class TemporalRestoreLinks(
+        val expected: Int = 0,
+        val eligible: List<TemporalTrashReference> = emptyList()
+    ) {
+        val unavailable: Int get() = expected - eligible.size
+    }
+
+    private suspend fun temporalRestoreLinks(
+        snapshotId: Long,
+        characterCode: String? = null,
+        legacyCharacterRevisions: Map<String, Long> = emptyMap()
+    ): TemporalRestoreLinks {
+        val dao = db.temporalRecordDao()
+        val saved = dao.trashReferences(snapshotId).ifEmpty {
+            legacyCharacterRevisions.map { (code, revision) -> TemporalTrashReference(snapshotId, code, revision, null) }
+        }
+        val current = SqlInChunks.flat(saved.map { it.recordCode }, query = dao::attachmentStates).associateBy { it.code }
+        val eligible = saved.filter { reference ->
+            val record = current[reference.recordCode] ?: return@filter false
+            record.revision == reference.revision && if (characterCode != null) {
+                reference.oldFieldId == null && record.characterId == null && record.characterCode == characterCode
+            } else reference.oldFieldId != null && record.fieldDefinitionId == null
+        }
+        return TemporalRestoreLinks(saved.size, eligible)
+    }
+
     /** 복원 계획 — 미리보기와 실제 복원이 **같은 해석 결과**를 쓰도록 한 곳에서 만든다. */
     private data class CharacterPlan(
         val data: CharacterSnapshot,
@@ -1911,7 +1939,7 @@ class TrashRepository(
         val relationships: List<PlannedRelationship>,
         val memberships: List<FactionMembership>,
         val eventIds: List<Long>,
-        val temporalRecords: List<TemporalAttributeRecord>,
+        val temporalLinks: TemporalRestoreLinks,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -2218,20 +2246,9 @@ class TrashRepository(
             }
         }
 
-        val temporalRevisions = if (mode == CharacterRestoreMode.REVIVE) data.temporalRecordRevisions.orEmpty() else emptyMap()
-        val detached = SqlInChunks.flat(temporalRevisions.keys, query = db.temporalRecordDao()::recordsByCode).filter {
-            it.characterId == null && it.characterCode == data.character.code && it.revision == temporalRevisions[it.code]
-        }
-        val temporalFields = SqlInChunks.flat(detached.mapNotNull { it.fieldDefinitionId }.distinct(),
-            query = db.fieldDefinitionDao()::getFieldsByIds).associateBy { it.id }
-        val temporalUniverse = if (detached.isNotEmpty() && novelId != RestoreTally.PENDING_ID) {
-            novelId?.let { db.novelDao().getNovelById(it)?.universeId }
-        } else null
-        val temporalRecords = detached.filter { record ->
-            val field = temporalFields[record.fieldDefinitionId]
-            field != null && field.entityType == FieldDefinition.ENTITY_CHARACTER && field.universeId == temporalUniverse &&
-                (novelId == null || novelId != RestoreTally.PENDING_ID)
-        }
+        val temporalLinks = if (mode == CharacterRestoreMode.REVIVE) {
+            temporalRestoreLinks(snap.id, data.character.code, data.temporalRecordRevisions.orEmpty())
+        } else TemporalRestoreLinks()
 
         return CharacterPlan(
             data = data,
@@ -2241,7 +2258,7 @@ class TrashRepository(
             relationships = plannedRelationships,
             memberships = plannedMemberships,
             eventIds = plannedEvents.toList(),
-            temporalRecords = temporalRecords,
+            temporalLinks = temporalLinks,
             losses = RestoreLossCounts(
                 fieldValues = skippedFieldValues,
                 mergedFieldValues = mergedFieldValues,
@@ -2253,7 +2270,7 @@ class TrashRepository(
                 changeEvents = clearedChangeEvents,
                 novelCleared = novelCleared,
                 nameBankLinks = lostNameBankLinks,
-                temporalRecordLinks = temporalRevisions.size - temporalRecords.size,
+                temporalRecordLinks = temporalLinks.unavailable,
                 colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
@@ -2340,11 +2357,9 @@ class TrashRepository(
         // 등록하지 않을 경우 뒤 항목이 살아 있던 남의 엔티티에 붙는다(오배정).
         session?.record(TrashSnapshot.TYPE_CHARACTER, data.character.code, targetId)
 
-        if (character.code == data.character.code) {
-            for (record in plan.temporalRecords) {
-                db.temporalRecordDao().updateRecord(record.copy(characterId = targetId, revision = record.revision + 1))
-            }
-        }
+        val attachedCount = if (character.code == data.character.code) {
+            plan.temporalLinks.eligible.sumOf { db.temporalRecordDao().attachCharacter(it.recordCode, it.revision, targetId) }
+        } else 0
 
         db.characterFieldValueDao().insertAll(
             plan.fieldValues.map { it.copy(id = 0, characterId = targetId) }
@@ -2443,8 +2458,7 @@ class TrashRepository(
             losses = plan.losses.copy(
                 duplicateRelationshipChanges = duplicateChanges,
                 nameBankLinks = lostNameBankLinks,
-                temporalRecordLinks = plan.losses.temporalRecordLinks +
-                    if (character.code != data.character.code) plan.temporalRecords.size else 0
+                temporalRecordLinks = plan.temporalLinks.expected - attachedCount
             ),
             relinkedByCode = plan.relinkedByCode,
             duplicateRelationships = duplicateRelationships
@@ -2608,6 +2622,7 @@ class TrashRepository(
         val gradeSystems: List<GradeSystem>,
         val imageCharacterCode: String?,
         val imageNovelCode: String?,
+        val temporalLinks: TemporalRestoreLinks,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -2645,6 +2660,7 @@ class TrashRepository(
 
         val livingSame = data.universe.code.takeIf { it.isNotBlank() }
             ?.let { db.universeDao().getUniverseByCode(it) != null } ?: false
+        val temporalLinks = if (livingSame) TemporalRestoreLinks() else temporalRestoreLinks(snap.id)
 
         return UniversePlan(
             data = data,
@@ -2653,7 +2669,8 @@ class TrashRepository(
             imageCharacterCode = data.universe.imageCharacterId
                 ?.let { refs?.characters?.get(it.toString()) },
             imageNovelCode = data.universe.imageNovelId?.let { refs?.novels?.get(it.toString()) },
-            losses = RestoreLossCounts(),
+            temporalLinks = temporalLinks,
+            losses = RestoreLossCounts(temporalRecordLinks = temporalLinks.unavailable),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
             previewOnly = tally.previewOnly,
@@ -2724,6 +2741,12 @@ class TrashRepository(
             )
             newDefIdByOld[def.id] = newId
         }
+        val reattached = if (universe.code == source.code) {
+            plan.temporalLinks.eligible.sumOf { reference ->
+                val id = newDefIdByOld[reference.oldFieldId]
+                if (id == null) 0 else db.temporalRecordDao().attachField(reference.recordCode, reference.revision, id)
+            }
+        } else 0
 
         val deferred = if (plan.imageCharacterCode != null || plan.imageNovelCode != null) {
             DeferredImageLink(
@@ -2737,7 +2760,10 @@ class TrashRepository(
         val result = RestoreResult(
             entityType = TrashSnapshot.TYPE_UNIVERSE,
             restoredName = source.name,
-            losses = plan.losses.copy(fieldDefinitions = skippedDefs, gradeSystems = skippedSystems),
+            losses = plan.losses.copy(
+                fieldDefinitions = skippedDefs, gradeSystems = skippedSystems,
+                temporalRecordLinks = plan.temporalLinks.expected - reattached
+            ),
             relinkedByCode = plan.relinkedByCode
         )
         return result to deferred
@@ -4345,6 +4371,7 @@ class TrashRepository(
         val data: FieldDefinitionSnapshot,
         val field: FieldDefinition,
         val universeId: Long?,
+        val temporalLinks: TemporalRestoreLinks,
         val legacyPayload: Boolean,
         val previewOnly: Boolean,
         val blocker: RestoreBlocker?
@@ -4353,6 +4380,7 @@ class TrashRepository(
             entityType = TrashSnapshot.TYPE_FIELD_DEFINITION,
             entityName = field.name,
             legacyPayload = legacyPayload,
+            losses = RestoreLossCounts(temporalRecordLinks = temporalLinks.unavailable),
             blocker = blocker
         )
     }
@@ -4394,6 +4422,7 @@ class TrashRepository(
             data = data,
             field = field,
             universeId = universeId,
+            temporalLinks = temporalRestoreLinks(snap.id),
             legacyPayload = tally.legacyGuess,
             previewOnly = previewOnly,
             blocker = when {
@@ -4419,10 +4448,16 @@ class TrashRepository(
             plan.field.copy(id = 0, universeId = universeId)
         )
         session?.record(TrashSnapshot.TYPE_FIELD_DEFINITION, fieldDefSessionKey(plan.data, plan.field), newId)
+        val reattached = plan.temporalLinks.eligible.sumOf { reference ->
+            if (reference.oldFieldId == plan.field.id) {
+                db.temporalRecordDao().attachField(reference.recordCode, reference.revision, newId)
+            } else 0
+        }
 
         return RestoreResult(
             entityType = TrashSnapshot.TYPE_FIELD_DEFINITION,
-            restoredName = plan.field.name
+            restoredName = plan.field.name,
+            losses = RestoreLossCounts(temporalRecordLinks = plan.temporalLinks.expected - reattached)
         )
     }
 

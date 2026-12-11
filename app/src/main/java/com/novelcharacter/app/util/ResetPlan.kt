@@ -85,6 +85,7 @@ object ResetPlan {
 
         // ── 부모 CASCADE로 사라지는 것 ──
         cascade("character_field_values", via = "characters"),
+        cascade("temporal_trash_references", via = "trash_snapshots"),
         cascade("natural_batch_row_changes", via = "natural_batch_operations"),
         cascade("character_tags", via = "characters"),
         // 명대사(사용자 요청 2026.08.20) — characters가 explicit로 지워지므로 함께 사라진다.

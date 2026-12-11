@@ -70,6 +70,6 @@ data class CharacterSnapshot(
      * null(옛 페이로드·삭제 백업) = 짝을 건드리지 않는다.
      */
     val overrideFieldScope: List<Long>? = null,
-    /** Stable codes and revisions of time records detached by this character's deletion. */
+    /** Legacy attachments written before Room 66 stored this information separately. */
     val temporalRecordRevisions: Map<String, Long>? = null
 )

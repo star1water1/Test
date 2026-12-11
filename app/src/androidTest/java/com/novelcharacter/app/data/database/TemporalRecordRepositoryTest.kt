@@ -6,7 +6,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
@@ -19,6 +21,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
 import com.novelcharacter.app.data.repository.TrashRepository
+import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -284,6 +287,8 @@ class TemporalRecordRepositoryTest {
         db.characterDao().insert(Character(id = target.characterId, name = "Flame", code = "different-person"))
 
         val operationKey = db.trashSnapshotDao().getOperationsOldestFirst().single().opKey
+        val snapshotId = db.trashSnapshotDao().getByOperation(operationKey, -1).single().id
+        assertEquals(2, db.temporalRecordDao().trashReferences(snapshotId).size)
         val trash = TrashRepository(db)
         val preview = trash.previewOperation(operationKey).single()
         assertEquals(1, preview.losses.temporalRecordLinks)
@@ -292,10 +297,67 @@ class TemporalRecordRepositoryTest {
         assertEquals(1, result.losses.temporalRecordLinks)
         val revived = checkNotNull(db.characterDao().getCharacterByCode(character.code))
         assertTrue(revived.id != target.characterId)
-        assertEquals(expected.copy(characterId = revived.id, revision = 1), db.temporalRecordDao().record("attached"))
+        assertEquals(expected.copy(characterId = revived.id), db.temporalRecordDao().record("attached"))
         assertEquals(retired, db.temporalRecordDao().record("changed-after-delete"))
+        assertTrue(db.temporalRecordDao().trashReferences(snapshotId).isEmpty())
         val value = repo.resolve(target.copy(characterId = revived.id), after) as Result.Determined
         assertEquals(Value.Text("Flame"), value.value)
+    }
+
+    @Test fun fieldAndCharacterCanBeRestoredInEitherOrder() = runBlocking {
+        val characters = CharacterRepository(
+            db, db.characterDao(), db.characterFieldValueDao(), db.characterStateChangeDao(),
+            db.characterTagDao(), db.characterRelationshipDao(), db.nameBankDao()
+        )
+        val fields = UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao())
+        val boundary = Time.PeriodEnd("local", Date(3))
+        repo.create("form", target, Kind.OBSERVATION, Content(boundary, Value.Text("Ignis")))
+
+        repeat(2) { order ->
+            val current = checkNotNull(db.temporalRecordDao().record("form"))
+            val characterId = checkNotNull(current.characterId)
+            val fieldId = checkNotNull(current.fieldDefinitionId)
+            characters.deleteCharacter(checkNotNull(db.characterDao().getCharacterById(characterId)))
+            val characterOperation = db.trashSnapshotDao().getOperationsOldestFirst().single().opKey
+            fields.deleteField(checkNotNull(db.fieldDefinitionDao().getFieldById(fieldId)), TrashRepository(db))
+            val fieldOperation = db.trashSnapshotDao().getOperationsOldestFirst().single { it.opKey != characterOperation }.opKey
+            val trash = TrashRepository(db)
+            val steps = if (order == 0) listOf(fieldOperation, characterOperation) else listOf(characterOperation, fieldOperation)
+
+            for (operation in steps) {
+                val restored = trash.restoreOperation(operation)
+                assertTrue(restored.failed.isEmpty())
+                assertEquals(0, restored.losses.temporalRecordLinks)
+            }
+            val restored = checkNotNull(db.temporalRecordDao().record("form"))
+            assertEquals(current.revision, restored.revision)
+            assertNotEquals(fieldId, restored.fieldDefinitionId)
+            val revivedTarget = Target(checkNotNull(restored.characterId), checkNotNull(restored.fieldDefinitionId))
+            assertEquals(Value.Text("Ignis"), (repo.resolve(revivedTarget, boundary) as Result.Determined).value)
+        }
+    }
+
+    @Test fun universeTrashRevivalRestoresBothTemporalReferences() = runBlocking {
+        val universe = Universe(id = 30, name = "World", code = "world")
+        db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Story", universeId = universe.id))
+        val characterId = db.characterDao().insert(Character(name = "Ignis", novelId = novelId, code = "ignis"))
+        val fieldId = db.fieldDefinitionDao().insert(field.copy(universeId = universe.id))
+        val boundary = Time.PeriodEnd("local", Date(7))
+        repo.create("world-form", Target(characterId, fieldId), Kind.CHANGE, Content(boundary, Value.Unknown))
+        UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao()).deleteUniverse(universe)
+
+        val detached = checkNotNull(db.temporalRecordDao().record("world-form"))
+        assertNull(detached.characterId)
+        assertNull(detached.fieldDefinitionId)
+        val key = db.trashSnapshotDao().getOperationsOldestFirst().single().opKey
+        val restored = TrashRepository(db).restoreOperation(key)
+        assertTrue(restored.failed.isEmpty())
+        assertEquals(0, restored.losses.temporalRecordLinks)
+        val fact = checkNotNull(db.temporalRecordDao().record("world-form"))
+        assertNotEquals(fieldId, fact.fieldDefinitionId)
+        val destination = Target(checkNotNull(fact.characterId), checkNotNull(fact.fieldDefinitionId))
+        assertEquals(Value.Unknown, (repo.resolve(destination, boundary) as Result.Determined).value)
     }
 
     private suspend inline fun <reified E : Throwable> failure(block: () -> Any?): E {

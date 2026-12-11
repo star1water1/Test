@@ -8,9 +8,12 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalTrashReference
 
 @Dao
 abstract class TemporalRecordDao {
+    data class AttachmentState(val code: String, val revision: Long, val characterId: Long?, val characterCode: String, val fieldDefinitionId: Long?)
+
     @Query("SELECT * FROM temporal_calendars ORDER BY code")
     abstract suspend fun allCalendars(): List<TemporalCalendar>
 
@@ -62,11 +65,43 @@ abstract class TemporalRecordDao {
     """)
     abstract suspend fun activeRecords(characterId: Long, fieldId: Long): List<TemporalAttributeRecord>
 
-    @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId")
-    abstract suspend fun recordsForCharacter(characterId: Long): List<TemporalAttributeRecord>
+    @Query("SELECT code, revision, characterId, characterCode, fieldDefinitionId FROM temporal_attribute_records WHERE code IN (:codes)")
+    abstract suspend fun attachmentStates(codes: List<String>): List<AttachmentState>
 
-    @Query("SELECT * FROM temporal_attribute_records WHERE code IN (:codes)")
-    abstract suspend fun recordsByCode(codes: List<String>): List<TemporalAttributeRecord>
+    @Query("SELECT * FROM temporal_trash_references WHERE snapshotId = :snapshotId")
+    abstract suspend fun trashReferences(snapshotId: Long): List<TemporalTrashReference>
+
+    @Query("""
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
+        SELECT :snapshotId, code, revision, NULL FROM temporal_attribute_records WHERE characterId = :characterId
+    """)
+    abstract suspend fun snapshotCharacterReferences(snapshotId: Long, characterId: Long)
+
+    @Query("""
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
+        SELECT :snapshotId, code, revision, fieldDefinitionId FROM temporal_attribute_records WHERE fieldDefinitionId = :fieldId
+    """)
+    abstract suspend fun snapshotFieldReferences(snapshotId: Long, fieldId: Long)
+
+    @Query("""
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
+        SELECT :snapshotId, record.code, record.revision, field.id
+        FROM temporal_attribute_records AS record JOIN field_definitions AS field ON record.fieldDefinitionId = field.id
+        WHERE field.universeId = :universeId
+    """)
+    abstract suspend fun snapshotUniverseFieldReferences(snapshotId: Long, universeId: Long)
+
+    @Query("""
+        UPDATE temporal_attribute_records SET characterId = :characterId
+        WHERE code = :code AND revision = :revision AND characterId IS NULL
+    """)
+    abstract suspend fun attachCharacter(code: String, revision: Long, characterId: Long): Int
+
+    @Query("""
+        UPDATE temporal_attribute_records SET fieldDefinitionId = :fieldId
+        WHERE code = :code AND revision = :revision AND fieldDefinitionId IS NULL
+    """)
+    abstract suspend fun attachField(code: String, revision: Long, fieldId: Long): Int
 
     @Query("SELECT * FROM temporal_attribute_records WHERE basisCode IN (:basisCodes)")
     abstract suspend fun recordsOn(basisCodes: List<String>): List<TemporalAttributeRecord>

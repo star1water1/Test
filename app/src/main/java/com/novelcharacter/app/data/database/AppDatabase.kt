@@ -79,6 +79,7 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalTrashReference
 import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.NovelColorOverride
 import com.novelcharacter.app.data.model.EventColorOverride
@@ -139,9 +140,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalCalendar::class,
         TemporalBasis::class,
         TemporalOrderLink::class,
-        TemporalAttributeRecord::class
+        TemporalAttributeRecord::class,
+        TemporalTrashReference::class
     ],
-    version = 65,
+    version = 66,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2450,6 +2452,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_65_66 = object : Migration(65, 66) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_trash_references (
+                        snapshotId INTEGER NOT NULL, recordCode TEXT NOT NULL, revision INTEGER NOT NULL,
+                        oldFieldId INTEGER, PRIMARY KEY(snapshotId, recordCode),
+                        FOREIGN KEY(snapshotId) REFERENCES trash_snapshots(id) ON DELETE CASCADE,
+                        FOREIGN KEY(recordCode) REFERENCES temporal_attribute_records(code) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_trash_references_recordCode ON temporal_trash_references (recordCode)")
+            }
+        }
+
         private val MIGRATION_64_65 = object : Migration(64, 65) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Pass existing rows through unchanged. Only explicitly authored records use the new tables.
@@ -2601,7 +2617,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_61_62,
             MIGRATION_62_63,
             MIGRATION_63_64,
-            MIGRATION_64_65
+            MIGRATION_64_65,
+            MIGRATION_65_66
         )
 
         fun getDatabase(context: Context): AppDatabase {
