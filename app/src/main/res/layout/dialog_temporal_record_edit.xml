@@ -25,6 +25,14 @@
             android:visibility="gone">
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/useProfileValue"
+                style="@style/Widget.App.Button.Text"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/temporal_observation_use_profile"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/editRecordValueMode"
                 style="@style/Widget.App.Button.Outlined"
                 android:layout_width="match_parent"

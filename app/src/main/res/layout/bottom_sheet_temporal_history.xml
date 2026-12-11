@@ -145,6 +145,14 @@
             android:textIsSelectable="true"
             android:visibility="gone" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/confirmHistoryValue"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_observation_add"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/historyEntries"
             android:layout_width="match_parent"

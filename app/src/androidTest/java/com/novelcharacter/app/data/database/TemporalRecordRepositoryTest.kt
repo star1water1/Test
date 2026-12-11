@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
@@ -201,6 +202,77 @@ class TemporalRecordRepositoryTest {
         assertEquals("local", basis.calendarCode)
         assertEquals(3, basis.year)
         assertEquals("other", repo.novelCalendar(novelId)?.code)
+    }
+
+    @Test fun anExplicitConfirmationCreatesOneIndependentStatementPerOperation() = runBlocking {
+        val time = Time.PeriodEnd("local", Date(2))
+        val targetValue = Value.Text("  Flame  ")
+        val read = repo.resolveHistory(target, time)
+        val plan = repo.planObservation(UUID.randomUUID(), read.observation, targetValue, "first sighting")
+        assertNull(db.temporalRecordDao().basis(plan.basis.code))
+        assertEquals(Value.NoRecord, (plan.values.before as Result.Determined).value)
+        assertEquals(targetValue, (plan.values.after as Result.Determined).value)
+        val saved = repo.createObservation(plan)
+        assertEquals(saved, repo.createObservation(plan))
+        assertEquals(Kind.OBSERVATION, saved.kind)
+        assertEquals("  Flame  ", saved.rawText)
+
+        val second = repo.createObservation(repo.planObservation(UUID.randomUUID(), read.observation, targetValue))
+        assertNotEquals(saved.code, second.code)
+        assertEquals(saved.basisCode, second.basisCode)
+        val result = repo.resolve(target, time) as Result.Determined
+        assertEquals(setOf(saved.code, second.code), result.records)
+        assertEquals(Value.NoRecord, (repo.resolve(target, Time.PeriodEnd("local", Date(1))) as Result.Determined).value)
+    }
+
+    @Test fun observationReviewRejectsStaleClaimsButRetainsExplicitPeriodCoordinates() = runBlocking {
+        val novelId = db.novelDao().insert(Novel(title = "Flame", code = "observation-work", standardYear = 0))
+        db.characterDao().update(checkNotNull(db.characterDao().getCharacterById(target.characterId)).copy(novelId = novelId))
+        repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Existing("local")))
+        val profile = CharacterFieldValue(characterId = target.characterId, fieldDefinitionId = target.fieldId, value = "Flame")
+        val profileId = db.characterFieldValueDao().insert(profile)
+        val workYear = checkNotNull(repo.readWorkYear(target))
+        val observation = repo.planObservation(UUID.randomUUID(), workYear.history.observation, Value.Text("Flame"))
+        db.characterFieldValueDao().update(profile.copy(id = profileId, value = "Ember"))
+        failure<ConcurrentEdit> { repo.createObservation(observation) }
+        assertNull(db.temporalRecordDao().basis(observation.basis.code))
+        val freshWork = checkNotNull(repo.readWorkYear(target))
+        val fixed = repo.resolveHistory(target, freshWork.time).observation
+        val current = repo.planObservation(UUID.randomUUID(), freshWork.history.observation, Value.Text("Ember"))
+        val novel = checkNotNull(db.novelDao().getNovelById(novelId))
+        db.novelDao().update(novel.copy(standardYear = 1))
+        failure<ConcurrentEdit> { repo.createObservation(current) }
+        repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Existing("other")))
+
+        val first = repo.createObservation(repo.planObservation(UUID.randomUUID(), fixed, Value.Text("Ignis")))
+        val competing = repo.planObservation(UUID.randomUUID(), fixed, Value.Unknown)
+        assertEquals(setOf(first), competing.conflictingRecords)
+        failure<IllegalArgumentException> { repo.createObservation(competing) }
+        repo.correct(first.code, 0, Content(workYear.time, Value.Text("Ignis"), "source revised"))
+        failure<ConcurrentEdit> { repo.createObservation(competing, keepConflict = true) }
+        val refreshed = repo.planObservation(competing.operationId, fixed, Value.Unknown)
+        val saved = repo.createObservation(refreshed, keepConflict = true)
+        assertEquals(first.basisCode, saved.basisCode)
+        assertEquals("local", db.temporalRecordDao().basis(saved.basisCode)?.calendarCode)
+        assertEquals(0, db.temporalRecordDao().basis(saved.basisCode)?.year)
+        assertTrue(repo.resolve(target, workYear.time) is Result.Conflict)
+        assertEquals("Ember", db.characterFieldValueDao().getValue(target.characterId, target.fieldId)?.value)
+    }
+
+    @Test fun anOccurrenceConfirmationRetainsItsPhaseAndRejectsAMovedOccurrence() = runBlocking {
+        val basis = Time.NewOccurrence("flame-turns", "local", Date(3), Phase.AFTER)
+        repo.create("after", target, Kind.CHANGE, Content(basis, Value.Text("Ignis")))
+        val before = Time.Occurrence(basis.code, Phase.BEFORE)
+        val source = repo.resolveHistory(target, before).observation
+        val stale = repo.planObservation(UUID.randomUUID(), source, Value.Text("Flame"))
+        repo.correctBasisDate(repo.planBasisDate(basis.code, Date(4)))
+        failure<ConcurrentEdit> { repo.createObservation(stale) }
+        val current = repo.resolveHistory(target, before).observation
+        val saved = repo.createObservation(repo.planObservation(stale.operationId, current, Value.Text("Flame")))
+        assertEquals(Phase.BEFORE, saved.phase)
+        assertEquals(basis.code, saved.basisCode)
+        assertEquals(Value.Text("Flame"), (repo.resolve(target, before) as Result.Determined).value)
+        assertEquals(Value.Text("Ignis"), (repo.resolve(target, Time.Occurrence(basis.code, Phase.AFTER)) as Result.Determined).value)
     }
 
     @Test fun recordReviewChangesOnlyTheSelectedFactAndRecalculatesEarlierEvidence() = runBlocking {

@@ -15,13 +15,14 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.ObservationSource
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEdit
-import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEditPlan
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEditSource
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordValueChange
 import com.novelcharacter.app.databinding.DialogTemporalRecordEditBinding
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.setValidatedPositiveButton
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -29,11 +30,29 @@ class TemporalRecordEditDialog : DialogFragment() {
     internal enum class Action(val title: Int, val done: Int) {
         CORRECT(R.string.temporal_record_correct_value, R.string.temporal_record_corrected),
         WITHDRAW(R.string.temporal_record_withdraw, R.string.temporal_record_withdrawn),
-        RESTORE(R.string.temporal_record_restore, R.string.temporal_record_restored)
+        RESTORE(R.string.temporal_record_restore, R.string.temporal_record_restored),
+        OBSERVE(R.string.temporal_observation_add, R.string.temporal_observation_saved);
+
+        val hasInput: Boolean get() = this == CORRECT || this == OBSERVE
     }
+
+    private sealed interface Submission {
+        data class Edit(val command: RecordEdit) : Submission
+        data class Observe(val value: Value, val note: String) : Submission
+    }
+
+    private data class Review(
+        val submission: Submission,
+        val summary: String,
+        val hasConflict: Boolean,
+        val apply: suspend () -> Unit
+    )
 
     private val repo by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
     private val gson = Gson()
+    private val observation by lazy {
+        arguments?.getString(OBSERVATION)?.let { gson.fromJson(it, ObservationSource::class.java) }
+    }
     private var binding: DialogTemporalRecordEditBinding? = null
     private var input: StateChangeValueEditor? = null
     private var source: RecordEditSource? = null
@@ -41,7 +60,8 @@ class TemporalRecordEditDialog : DialogFragment() {
     private var raw = ""
     private var color: String? = null
     private var note = ""
-    private var plan: RecordEditPlan? = null
+    private var review: Review? = null
+    private var copiedProfile = false
     private var busy = false
     private var chooser: AlertDialog? = null
 
@@ -58,19 +78,19 @@ class TemporalRecordEditDialog : DialogFragment() {
         fun renderAction() {
             if (binding !== form) return
             window.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
-                isEnabled = source != null && !busy && !expired
+                isEnabled = (source != null || observation != null) && !busy && !expired
                 setText(when {
-                    plan == null -> R.string.temporal_change_review
-                    plan?.conflictingRecords?.isNotEmpty() == true -> R.string.temporal_record_keep_conflict
-                    action == Action.CORRECT -> R.string.save
+                    review == null -> R.string.temporal_change_review
+                    review?.hasConflict == true -> R.string.temporal_record_keep_conflict
+                    action.hasInput -> R.string.save
                     else -> action.title
                 })
             }
             form.editRecordValueMode.isEnabled = !busy
-            form.editRecordInputs.isVisible = action == Action.CORRECT && source != null && !applying
+            form.editRecordInputs.isVisible = action.hasInput && (source != null || observation != null) && !applying
         }
         fun clearReview() {
-            plan = null
+            review = null
             if (!expired) status(null)
             renderAction()
         }
@@ -85,11 +105,11 @@ class TemporalRecordEditDialog : DialogFragment() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: TemporalRecordRepository.ConcurrentEdit) {
-                    plan = null
+                    review = null
                     expired = true
                     status(getString(R.string.temporal_record_stale))
                 } catch (failure: Exception) {
-                    plan = null
+                    review = null
                     Log.w(TAG, "Editing a temporal record", failure)
                     status(getString(R.string.temporal_record_review_error))
                 } finally {
@@ -99,54 +119,68 @@ class TemporalRecordEditDialog : DialogFragment() {
                 }
             }
         }
+        val profile = observation?.savedProfile
+        form.useProfileValue.isVisible = profile != null
+        form.useProfileValue.setOnClickListener {
+            if (profile == null) return@setOnClickListener
+            copiedProfile = true
+            selectedMode = TemporalValueMode.TEXT
+            raw = profile.value
+            color = null
+            clearReview()
+            renderInput()
+        }
         form.editRecordValueMode.setOnClickListener {
             val choices = TemporalValueMode.entries.filterNot { it == TemporalValueMode.SKIP }
             chooser = MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.temporal_record_correct_value)
+                .setTitle(action.title)
                 .setItems(choices.map { getString(it.label) }.toTypedArray()) { _, index ->
                     retainInput()
                     selectedMode = choices[index]
+                    copiedProfile = false
                     clearReview()
                     renderInput()
                 }.setNegativeButton(R.string.cancel, null).show()
         }
         window.setValidatedPositiveButton(onShow = {
             launchWork {
-                val loaded = savedInstanceState?.getString(SOURCE)?.let { gson.fromJson(it, RecordEditSource::class.java) }
-                    ?: repo.recordEditSource(args.getLong(CHARACTER), requireNotNull(args.getString(CODE)),
-                        args.getLong(REVISION), args.getLong(BASIS_REVISION))
+                val label = requireNotNull(args.getString(LABEL))
+                val loaded = if (action == Action.OBSERVE) null else
+                    savedInstanceState?.getString(SOURCE)?.let { gson.fromJson(it, RecordEditSource::class.java) }
+                        ?: repo.recordEditSource(args.getLong(CHARACTER), requireNotNull(args.getString(CODE)),
+                            args.getLong(REVISION), args.getLong(BASIS_REVISION))
                 if (binding !== form) return@launchWork
                 source = loaded
-                form.editRecordSource.text = getString(R.string.temporal_record_original, requireNotNull(args.getString(LABEL)))
-                if (action == Action.CORRECT) {
+                form.editRecordSource.text = if (loaded == null) label else getString(R.string.temporal_record_original, label)
+                if (action.hasInput) {
+                    val value = loaded?.entry?.value
                     selectedMode = savedInstanceState?.getString(MODE)?.let(TemporalValueMode::valueOf)
-                        ?: TemporalValueMode.from(loaded.entry.value)
-                    raw = savedInstanceState?.getString(RAW) ?: (loaded.entry.value as? Value.Text)?.raw.orEmpty()
+                        ?: value?.let { TemporalValueMode.from(it) } ?: TemporalValueMode.TEXT
+                    raw = savedInstanceState?.getString(RAW) ?: (value as? Value.Text)?.raw.orEmpty()
                     color = savedInstanceState?.getString(COLOR)
-                    note = savedInstanceState?.getString(NOTE) ?: loaded.entry.record.note
+                    note = savedInstanceState?.getString(NOTE) ?: loaded?.entry?.record?.note.orEmpty()
+                    copiedProfile = savedInstanceState?.getBoolean(COPIED_PROFILE) ?: false
                     form.editRecordNote.setText(note)
                     form.editRecordInputs.isVisible = true
                     renderInput()
                 } else {
-                    val edit = if (action == Action.WITHDRAW) RecordEdit.Withdraw else RecordEdit.Restore
-                    repo.planRecordEdit(loaded, edit).also { plan = it; status(summary(it)) }
+                    prepareReview(checkNotNull(readSubmission(action))).also { review = it; status(it.summary) }
                 }
             }
         }) {
-            val current = source
-            if (busy || current == null || expired) return@setValidatedPositiveButton false
-            val edit = readEdit(action) ?: return@setValidatedPositiveButton false
-            val reviewed = plan
-            applying = reviewed != null && reviewed.edit == edit
+            if (busy || (source == null && observation == null) || expired) return@setValidatedPositiveButton false
+            val entered = readSubmission(action) ?: return@setValidatedPositiveButton false
+            val reviewed = review
+            applying = reviewed?.submission == entered
             launchWork {
-                if (reviewed == null || reviewed.edit != edit) {
-                    val outcome = repo.planRecordEdit(current, edit)
-                    if (binding === form && edit == readEdit(action)) {
-                        plan = outcome
-                        status(summary(outcome))
+                if (reviewed == null || reviewed.submission != entered) {
+                    val outcome = prepareReview(entered)
+                    if (binding === form && entered == readSubmission(action)) {
+                        review = outcome
+                        status(outcome.summary)
                     }
                 } else {
-                    repo.applyRecordEdit(reviewed, keepConflict = reviewed.conflictingRecords.isNotEmpty())
+                    reviewed.apply()
                     if (isAdded) {
                         parentFragmentManager.setFragmentResult(RESULT, bundleOf(MESSAGE to action.done))
                         dismissAllowingStateLoss()
@@ -159,10 +193,9 @@ class TemporalRecordEditDialog : DialogFragment() {
     }
 
     private fun renderInput() {
-        val current = source ?: return
+        val field = source?.field ?: observation?.field ?: return
         val form = binding ?: return
         val editor = input ?: return
-        val field = current.field
         form.editRecordValueMode.setText(selectedMode.label)
         editor.bind(field.key.takeIf { selectedMode == TemporalValueMode.TEXT }, field.name, field, raw, color) { target ->
             ColorPickerSheet.open(childFragmentManager, field, editor.raw, allowName = false,
@@ -184,40 +217,63 @@ class TemporalRecordEditDialog : DialogFragment() {
         binding?.let { note = it.editRecordNote.text?.toString().orEmpty() }
     }
 
-    private fun readEdit(action: Action): RecordEdit? {
-        if (action == Action.WITHDRAW) return RecordEdit.Withdraw
-        if (action == Action.RESTORE) return RecordEdit.Restore
+    private fun readSubmission(action: Action): Submission? {
+        if (action == Action.WITHDRAW) return Submission.Edit(RecordEdit.Withdraw)
+        if (action == Action.RESTORE) return Submission.Edit(RecordEdit.Restore)
         retainInput()
         val value = selectedMode.value(raw) ?: return null
-        if (value is Value.Text && value.raw.isBlank() && value != source?.entry?.value) {
+        val storedText = observation?.savedProfile?.value
+        val keepsExistingBlank = value == source?.entry?.value ||
+            (copiedProfile && storedText != null && value == Value.Text(storedText))
+        if (value is Value.Text && value.raw.isBlank() && !keepsExistingBlank) {
             input?.showValueRequired()
             return null
         }
-        return RecordEdit.CorrectValue(value, note)
+        return if (action == Action.OBSERVE) Submission.Observe(value, note)
+            else Submission.Edit(RecordEdit.CorrectValue(value, note))
     }
 
-    private fun summary(plan: RecordEditPlan): String = buildString {
+    private suspend fun prepareReview(submission: Submission): Review = when (submission) {
+        is Submission.Edit -> {
+            val loaded = checkNotNull(source)
+            val plan = repo.planRecordEdit(loaded, submission.command)
+            val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { loaded.entry.copy(record = it).value }
+            Review(submission, summary((submission.command as? RecordEdit.CorrectValue)?.value, plan.boundaryValues,
+                plan.workYearValues, loaded.workYear, conflicts), conflicts.isNotEmpty()) {
+                repo.applyRecordEdit(plan, keepConflict = conflicts.isNotEmpty())
+            }
+        }
+        is Submission.Observe -> {
+            val operationId = UUID.fromString(requireArguments().getString(OPERATION))
+            val plan = repo.planObservation(operationId, checkNotNull(observation), submission.value, submission.note)
+            val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { HistoryEntry(it, plan.basis, plan.source.point.calendar).value }
+            Review(submission, summary(submission.value, plan.values, null, null, conflicts), conflicts.isNotEmpty()) {
+                repo.createObservation(plan, keepConflict = conflicts.isNotEmpty())
+            }
+        }
+    }
+
+    private fun summary(
+        proposed: Value?, boundary: RecordValueChange, work: RecordValueChange?, workYear: Int?, conflicts: List<Value>
+    ): String = buildString {
         val context = requireContext()
         fun showChange(title: String, values: RecordValueChange) {
             appendLine(title)
             appendLine(getString(R.string.temporal_record_before_apply, context.temporalResultLabel(values.before)))
             appendLine(getString(R.string.temporal_record_after_apply, context.temporalResultLabel(values.after)))
         }
-        if (plan.edit is RecordEdit.CorrectValue) {
-            appendLine(getString(R.string.temporal_record_proposed, context.temporalValueLabel(plan.edit.value)))
+        if (proposed != null) {
+            appendLine(getString(R.string.temporal_record_proposed, context.temporalValueLabel(proposed)))
         }
-        showChange(getString(R.string.temporal_record_at_boundary), plan.boundaryValues)
-        plan.workYearValues?.let {
+        showChange(getString(R.string.temporal_record_at_boundary), boundary)
+        work?.let {
             appendLine()
-            showChange(getString(R.string.temporal_record_at_work_year, plan.source.workYear), it)
+            showChange(getString(R.string.temporal_record_at_work_year, workYear), it)
         }
-        if (plan.conflictingRecords.isNotEmpty()) {
+        if (conflicts.isNotEmpty()) {
             appendLine()
             appendLine(getString(R.string.temporal_record_conflict_claims))
-            for (record in plan.conflictingRecords.sortedBy { it.code }) {
-                val entry = plan.source.entry.copy(record = record)
-                appendLine(context.temporalValueLabel(entry.value))
-            }
+            conflicts.forEach { appendLine(context.temporalValueLabel(it)) }
         }
     }.trimEnd()
 
@@ -236,6 +292,7 @@ class TemporalRecordEditDialog : DialogFragment() {
         outState.putString(RAW, raw)
         outState.putString(COLOR, color)
         outState.putString(NOTE, note)
+        outState.putBoolean(COPIED_PROFILE, copiedProfile)
     }
 
     override fun onDestroyView() {
@@ -261,11 +318,19 @@ class TemporalRecordEditDialog : DialogFragment() {
         private const val RAW = "raw"
         private const val COLOR = "color"
         private const val NOTE = "note"
+        private const val OBSERVATION = "observation"
+        private const val OPERATION = "operation"
+        private const val COPIED_PROFILE = "copiedProfile"
 
         internal fun newInstance(characterId: Long, entry: HistoryEntry, label: String, action: Action) =
             TemporalRecordEditDialog().apply {
                 arguments = bundleOf(CHARACTER to characterId, CODE to entry.record.code, REVISION to entry.record.revision,
                     BASIS_REVISION to entry.basis.revision, LABEL to label, ACTION to action.name)
             }
+
+        internal fun observation(source: ObservationSource, label: String) = TemporalRecordEditDialog().apply {
+            arguments = bundleOf(OBSERVATION to Gson().toJson(source), OPERATION to UUID.randomUUID().toString(),
+                LABEL to label, ACTION to Action.OBSERVE.name)
+        }
     }
 }

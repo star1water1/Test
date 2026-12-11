@@ -427,6 +427,75 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun confirmationFromAnEmptyHistoryUsesTheSelectedWorkYearAndKeepsItsRawValue() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val calendar = "confirmation-$suffix"
+        val universe = Universe(name = "Confirmation $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val work = Novel(title = "Flame", universeId = universeId, standardYear = 0)
+        val novelId = db.novelDao().insert(work)
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId))
+        val fieldId = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "form", name = "Form", type = FieldType.TEXT.name)
+        )
+        val manual = "  Flame  "
+        db.characterFieldValueDao().insert(CharacterFieldValue(characterId = characterId, fieldDefinitionId = fieldId, value = manual))
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId,
+                CalendarSelection.Create(TemporalCalendar(calendar, "Confirmation calendar"))))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.resolveHistoryWorkYear)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.resolveHistoryWorkYear).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.confirmHistoryValue)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.confirmHistoryValue).performClick()) }
+                await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG)?.findViewById<View>(R.id.useProfileValue)?.isShown == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalRecordEditDialog.TAG))
+                    assertEquals("", dialog.findViewById<EditText>(R.id.editNewValue)!!.text.toString())
+                    assertTrue(dialog.findViewById<View>(R.id.useProfileValue)!!.performClick())
+                    dialog.findViewById<EditText>(R.id.editRecordNote)!!.setText("Confirmed this value")
+                }
+                scenario.recreate()
+                await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalRecordEditDialog.TAG))
+                    assertEquals(manual, dialog.findViewById<EditText>(R.id.editNewValue)!!.text.toString())
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) {
+                    historyAlert(it, TemporalRecordEditDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)
+                        ?.text?.toString() == it.getString(R.string.save)
+                }
+                assertTrue(repo.history(characterId).isEmpty())
+                commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.save)
+                await(scenario) { historyRow(it, "Confirmed this value") != null }
+            }
+            val observation = repo.history(characterId).single().entries.single()
+            assertEquals(Kind.OBSERVATION, observation.record.kind)
+            assertEquals(Value.Text(manual), observation.value)
+            assertEquals("Confirmed this value", observation.record.note)
+            assertEquals(0, observation.basis.year)
+            assertEquals(manual, db.characterFieldValueDao().getValue(characterId, fieldId)?.value)
+            db.novelDao().update(work.copy(id = novelId, standardYear = 5))
+            assertEquals(0, repo.history(characterId).single().entries.single().basis.year)
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
     fun workYearViewRefreshesTheRecordAndSavedProfileFromTheirOwnSources() = runBlocking {
         val suffix = UUID.randomUUID().toString()
         val calendar = "projected-$suffix"

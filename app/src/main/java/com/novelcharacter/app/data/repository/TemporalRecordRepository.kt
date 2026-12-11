@@ -3,6 +3,7 @@ package com.novelcharacter.app.data.repository
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.SemanticRole
@@ -151,15 +152,53 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val canResolve: Boolean
     )
 
-    data class CharacterHistory(val fields: List<HistoryField>, val workCalendar: TemporalCalendar?, val workYear: Int?)
+    data class CharacterHistory(
+        val fields: List<HistoryField>,
+        val workCalendar: TemporalCalendar?,
+        val workYear: Int?,
+        val availableFields: List<FieldDefinition>,
+        val availableCalendars: List<TemporalCalendar>
+    )
 
     data class HistoryRead(
         val result: TemporalFieldResolver.Result,
         val evidence: TimeEvidence,
-        val calendars: Map<String, TemporalCalendar>
+        val calendars: Map<String, TemporalCalendar>,
+        val observation: ObservationSource
     )
 
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
+
+    data class ObservationPoint(
+        val occurrence: TemporalBasis?,
+        val calendar: TemporalCalendar?,
+        val date: Date?,
+        val phase: Phase
+    ) {
+        fun time(): Time = occurrence?.let { Time.Occurrence(it.code, phase) }
+            ?: Time.PeriodEnd(checkNotNull(calendar).code, checkNotNull(date))
+    }
+
+    data class ObservationSource(
+        val owner: ChangeScope,
+        val field: FieldDefinition,
+        val point: ObservationPoint,
+        val atWorkYear: Boolean,
+        val savedProfile: CharacterFieldValue?
+    )
+
+    data class ObservationPlan(
+        val operationId: UUID,
+        val source: ObservationSource,
+        val value: Value,
+        val note: String,
+        val record: TemporalAttributeRecord,
+        val basis: TemporalBasis,
+        val values: RecordValueChange,
+        val conflictingRecords: Set<TemporalAttributeRecord>,
+        val evidence: TimeEvidence,
+        val alreadySaved: Boolean
+    )
 
     sealed interface RecordEdit {
         data class CorrectValue(val value: Value, val note: String) : RecordEdit
@@ -276,12 +315,14 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     suspend fun changeContext(characterId: Long): ChangeContext? = db.withTransaction {
         val (character, scope) = readChangeScope(characterId) ?: return@withTransaction null
         val calendars = dao.allCalendars()
-        val fields = db.fieldDefinitionDao().let { definitions ->
-            scope.universeId?.let { definitions.getFieldsByUniverseList(it) } ?: definitions.getGlobalFieldsList()
-        }.filter { it.isTemporalFieldIn(scope.universeId) }
         ChangeContext(scope, character.name, calendars.firstOrNull { it.code == scope.workCalendarBinding?.calendarCode },
-            calendars, fields)
+            calendars, editableFields(scope.universeId))
     }
+
+    private suspend fun editableFields(universeId: Long?): List<FieldDefinition> =
+        db.fieldDefinitionDao().let { definitions ->
+            universeId?.let { definitions.getFieldsByUniverseList(it) } ?: definitions.getGlobalFieldsList()
+        }.filter { it.isTemporalFieldIn(universeId) }
 
     private suspend fun readChangeScope(characterId: Long): Pair<Character, ChangeScope>? {
         val character = db.characterDao().getCharacterById(characterId) ?: return null
@@ -384,6 +425,86 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         readRecordEditSource(record).also {
             if (it.entry.basis.revision != basisRevision) throw ConcurrentEdit(code)
         }
+    }
+
+    suspend fun planObservation(
+        operationId: UUID, source: ObservationSource, value: Value, note: String = ""
+    ): ObservationPlan = db.withTransaction {
+        validateObservation(source)
+        readObservationPlan(operationId, source, value, note)
+    }
+
+    suspend fun createObservation(plan: ObservationPlan, keepConflict: Boolean = false): TemporalAttributeRecord = db.withTransaction {
+        validateObservation(plan.source)
+        val current = readObservationPlan(plan.operationId, plan.source, plan.value, plan.note)
+        if (current.alreadySaved) return@withTransaction current.record
+        if (current != plan) throw ConcurrentEdit(plan.record.code)
+        require(plan.conflictingRecords.isEmpty() || keepConflict)
+        if (dao.basis(plan.basis.code) == null) dao.insertBasis(plan.basis)
+        dao.insertRecord(plan.record)
+        plan.record
+    }
+
+    private suspend fun validateObservation(source: ObservationSource) {
+        val target = Target(source.owner.characterId, source.field.id)
+        val code = source.point.occurrence?.code ?: source.owner.characterCode
+        val live = readObservationSource(target, source.point.time(), source.atWorkYear) ?: throw ConcurrentEdit(code)
+        val current = if (source.atWorkYear) live else live.copy(
+            owner = live.owner.copy(workCalendarBinding = source.owner.workCalendarBinding)
+        )
+        if (current != source) throw ConcurrentEdit(code)
+    }
+
+    private suspend fun readObservationSource(target: Target, time: Time, atWorkYear: Boolean): ObservationSource? {
+        val (_, owner) = readChangeScope(target.characterId) ?: return null
+        val field = db.fieldDefinitionDao().getFieldById(target.fieldId)?.takeIf { it.isTemporalFieldIn(owner.universeId) }
+            ?: return null
+        val point = when (time) {
+            is Time.Occurrence -> {
+                val basis = dao.basis(time.code)?.takeIf { it.kind == TemporalBasisKind.OCCURRENCE } ?: return null
+                ObservationPoint(basis, basis.calendarCode?.let { dao.calendar(it) }, basis.date(), time.phase)
+            }
+            is Time.PeriodEnd -> ObservationPoint(null, dao.calendar(time.calendar) ?: return null, time.date, Phase.AT)
+            is Time.NewOccurrence -> return null
+        }
+        if (atWorkYear && currentWorkYearTime(owner) != time) return null
+        val profile = if (atWorkYear) db.characterFieldValueDao().getValue(target.characterId, target.fieldId) else null
+        return ObservationSource(owner, field, point, atWorkYear, profile)
+    }
+
+    private suspend fun currentWorkYearTime(owner: ChangeScope): Time.PeriodEnd? {
+        val calendar = owner.workCalendarBinding?.calendarCode ?: return null
+        val novelId = owner.novelId ?: return null
+        val year = db.novelDao().getNovelById(novelId)?.standardYear ?: return null
+        return Time.PeriodEnd(calendar, Date(year))
+    }
+
+    private suspend fun readObservationPlan(
+        operationId: UUID, source: ObservationSource, value: Value, note: String
+    ): ObservationPlan {
+        val point = source.point
+        val code = operationId.toString()
+        val basis = point.occurrence ?: run {
+            val calendar = checkNotNull(point.calendar).code
+            val date = checkNotNull(point.date)
+            dao.periodEnd(calendar, date.key()) ?: TemporalBasis("$code:period", calendar, TemporalBasisKind.PERIOD_END,
+                date.year, date.month, date.day, date.key()).also {
+                if (dao.basis(it.code) != null) throw ConcurrentEdit(code)
+            }
+        }
+        val record = TemporalAttributeRecord(code, source.owner.characterId, source.owner.characterCode, source.field.id,
+            source.field.key, source.owner.universeCode, basis.code, point.phase, Kind.OBSERVATION, value.kind(),
+            (value as? Value.Text)?.raw, note)
+        val stored = dao.record(code)
+        if (stored != null && stored != record) throw ConcurrentEdit(code)
+        val records = dao.activeRecords(source.owner.characterId, source.field.id).filterNot { it.code == code }
+        val graph = loadGraph(records.mapTo(linkedSetOf(basis.code)) { it.basisCode }).withBasis(basis)
+        val query = basis.boundary(point.phase)
+        val compare = TemporalValueComparison(source.field)::key
+        val values = RecordValueChange(graph.resolve(query, records, compare), graph.resolve(query, records + record, compare))
+        val conflicts = conflictingRecords(record, records, compare).toSet()
+        return ObservationPlan(operationId, source, value, note, record, basis, values, conflicts,
+            TimeEvidence(graph.bases, graph.links, records.toSet()), stored != null)
     }
 
     suspend fun planRecordEdit(source: RecordEditSource, edit: RecordEdit): RecordEditPlan = db.withTransaction {
@@ -612,17 +733,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private suspend fun historyAndWorkCalendar(characterId: Long): CharacterHistory = db.withTransaction {
         val character = db.characterDao().getCharacterById(characterId)
-            ?: return@withTransaction CharacterHistory(emptyList(), null, null)
+            ?: return@withTransaction CharacterHistory(emptyList(), null, null, emptyList(), emptyList())
         val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
         val universeId = novel?.universeId
-        val workCalendar = character.novelId?.let { dao.novelCalendar(it) }?.calendarCode?.let { dao.calendar(it) }
+        val availableCalendars = dao.allCalendars()
+        val calendars = availableCalendars.associateBy { it.code }
+        val workCalendar = novel?.id?.let { dao.novelCalendar(it) }?.calendarCode?.let(calendars::get)
         val records = dao.characterRecords(characterId)
         val fieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct()
         val definitions = SqlInChunks.flat(fieldIds, query = db.fieldDefinitionDao()::getFieldsByIds)
             .associateBy { it.id }
         val bases = SqlInChunks.flat(records.mapTo(linkedSetOf()) { it.basisCode }, query = dao::bases)
-            .associateBy { it.code }
-        val calendars = SqlInChunks.flat(bases.values.mapNotNull { it.calendarCode }.distinct(), query = dao::calendars)
             .associateBy { it.code }
 
         val fields = records.groupBy { record ->
@@ -645,45 +766,40 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 definition != null && definition.isTemporalFieldIn(universeId)
             )
         }.sortedBy { it.definition?.displayOrder ?: Int.MAX_VALUE }
-        CharacterHistory(fields, workCalendar, novel?.standardYear)
+        CharacterHistory(fields, workCalendar, novel?.standardYear, editableFields(universeId), availableCalendars)
     }
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = resolveHistory(target, time).result
 
     suspend fun resolveHistory(target: Target, time: Time): HistoryRead = db.withTransaction {
-        val (_, field) = requireTarget(target)
-        readHistory(target, field, time)
+        readHistory(requireNotNull(readObservationSource(target, time, atWorkYear = false)))
     }
 
     suspend fun readWorkYear(target: Target): WorkYearRead? = db.withTransaction {
-        val (character, field) = requireTarget(target)
-        val novelId = character.novelId ?: return@withTransaction null
-        val year = db.novelDao().getNovelById(novelId)?.standardYear ?: return@withTransaction null
-        val calendar = dao.novelCalendar(novelId)?.calendarCode ?: return@withTransaction null
-        val time = Time.PeriodEnd(calendar, Date(year))
-        val profileValue = db.characterFieldValueDao().getValue(target.characterId, target.fieldId)?.value
-        WorkYearRead(time, profileValue, readHistory(target, field, time))
+        val (_, owner) = readChangeScope(target.characterId) ?: return@withTransaction null
+        val time = currentWorkYearTime(owner) ?: return@withTransaction null
+        val source = readObservationSource(target, time, atWorkYear = true) ?: return@withTransaction null
+        WorkYearRead(time, source.savedProfile?.value, readHistory(source))
     }
 
-    private suspend fun readHistory(target: Target, field: FieldDefinition, time: Time): HistoryRead {
-        val records = dao.activeRecords(target.characterId, target.fieldId)
+    private suspend fun readHistory(source: ObservationSource): HistoryRead {
+        val time = source.point.time()
+        val records = dao.activeRecords(source.owner.characterId, source.field.id)
         val codes = records.mapTo(linkedSetOf()) { it.basisCode }
         val query = when (time) {
             is Time.Occurrence -> {
-                val basis = requireNotNull(dao.basis(time.code))
-                require(basis.kind == TemporalBasisKind.OCCURRENCE)
+                val basis = checkNotNull(source.point.occurrence)
                 codes.add(basis.code)
                 basis.boundary(time.phase)
             }
             is Time.PeriodEnd -> {
-                requireCalendar(time.calendar)
                 dao.periodEnd(time.calendar, time.date.key())?.let { codes.add(it.code) }
                 Boundary.PeriodEnd(time.calendar, time.date)
             }
             is Time.NewOccurrence -> error("An occurrence must exist before it can be queried")
         }
         val graph = loadGraph(codes)
-        val result = graph.resolve(query, records, TemporalValueComparison(field)::key)
+        val result = graph.resolve(query, records, TemporalValueComparison(source.field)::key)
         val claims = when (result) {
             is TemporalFieldResolver.Result.Determined -> result.records
             is TemporalFieldResolver.Result.OrderUnknown -> result.alternatives.flatMapTo(linkedSetOf()) { it.records }
@@ -700,7 +816,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 links = graph.links.filterTo(linkedSetOf()) { it.code in result.constraints },
                 records = records.filterTo(linkedSetOf()) { it.code in claims }
             ),
-            SqlInChunks.flat(calendarCodes, query = dao::calendars).associateBy { it.code }
+            SqlInChunks.flat(calendarCodes, query = dao::calendars).associateBy { it.code },
+            source
         )
     }
 

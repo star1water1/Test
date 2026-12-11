@@ -182,6 +182,10 @@
     <string name="temporal_history_more">기록 더 보기</string>
     <string name="temporal_history_change">변화</string>
     <string name="temporal_history_observation">값 확인</string>
+    <string name="temporal_observation_add">이 시점의 값 확인</string>
+    <string name="temporal_observation_use_profile">프로필에 저장된 값 가져오기</string>
+    <string name="temporal_observation_saved">값 확인을 기록했습니다.</string>
+    <string name="temporal_observation_at">%1$s · %2$s</string>
     <string name="temporal_history_withdrawn">철회됨 · %1$s</string>
     <string name="temporal_history_entry">%1$s · %2$s\n%3$s</string>
     <string name="temporal_history_entry_note">%1$s\n%2$s</string>
