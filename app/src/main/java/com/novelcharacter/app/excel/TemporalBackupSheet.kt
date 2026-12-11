@@ -23,10 +23,12 @@ internal object TemporalBackupSheet {
         require(chunks.size < version.maxRows)
         val sheet = workbook.createSheet(NAME)
         sheet.createRow(0).apply {
-            createCell(0).setCellValue(FORMAT)
-            createCell(1).setCellValue(digest(payload))
+            createCell(0).setCellValue(ExcelCellText.encode(FORMAT))
+            createCell(1).setCellValue(ExcelCellText.encode(digest(payload)))
         }
-        chunks.forEachIndexed { index, chunk -> sheet.createRow(index + 1).createCell(0).setCellValue(chunk) }
+        chunks.forEachIndexed { index, chunk ->
+            sheet.createRow(index + 1).createCell(0).setCellValue(ExcelCellText.encode(chunk))
+        }
         workbook.setSheetHidden(workbook.getSheetIndex(sheet), true)
     }
 
