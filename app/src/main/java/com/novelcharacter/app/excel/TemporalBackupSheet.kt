@@ -11,7 +11,8 @@ import java.util.Base64
 /** App-owned backup payload. It is read only on the explicit backup restore path. */
 internal object TemporalBackupSheet {
     const val NAME = "시점 기록 백업"
-    private const val FORMAT = "TemporalBackup/1"
+    private const val FORMAT_WITHOUT_NOVEL_CALENDARS = "TemporalBackup/1"
+    private const val FORMAT_WITH_NOVEL_CALENDARS = "TemporalBackup/2"
     private val version = SpreadsheetVersion.EXCEL2007
     private val gson = Gson()
 
@@ -23,7 +24,8 @@ internal object TemporalBackupSheet {
         require(chunks.size < version.maxRows)
         val sheet = workbook.createSheet(NAME)
         sheet.createRow(0).apply {
-            createCell(0).setCellValue(ExcelCellText.encode(FORMAT))
+            val format = if (snapshot.novelCalendars.isNullOrEmpty()) FORMAT_WITHOUT_NOVEL_CALENDARS else FORMAT_WITH_NOVEL_CALENDARS
+            createCell(0).setCellValue(ExcelCellText.encode(format))
             createCell(1).setCellValue(ExcelCellText.encode(digest(payload)))
         }
         chunks.forEachIndexed { index, chunk ->
@@ -34,7 +36,8 @@ internal object TemporalBackupSheet {
 
     fun read(workbook: ImportWorkbook): TemporalBackupSnapshot? {
         val sheet = workbook.getSheet(NAME) ?: return null
-        require(sheet.text(0, 0) == FORMAT)
+        val format = sheet.text(0, 0)
+        require(format == FORMAT_WITHOUT_NOVEL_CALENDARS || format == FORMAT_WITH_NOVEL_CALENDARS)
         require(sheet.lastRowNum in 1 until version.maxRows)
         val encoded = buildString {
             for (index in 1..sheet.lastRowNum) {
@@ -45,7 +48,9 @@ internal object TemporalBackupSheet {
         }
         val payload = Base64.getDecoder().decode(encoded)
         require(digest(payload) == sheet.text(0, 1))
-        return requireNotNull(gson.fromJson(payload.toString(Charsets.UTF_8), TemporalBackupSnapshot::class.java))
+        return requireNotNull(gson.fromJson(payload.toString(Charsets.UTF_8), TemporalBackupSnapshot::class.java)).also {
+            require((format == FORMAT_WITH_NOVEL_CALENDARS) == !it.novelCalendars.isNullOrEmpty())
+        }
     }
 
     private fun ImportSheet.text(row: Int, column: Int): String {

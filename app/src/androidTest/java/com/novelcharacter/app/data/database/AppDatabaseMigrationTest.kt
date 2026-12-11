@@ -95,6 +95,28 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun workCalendarMigrationRequiresExplicitBindingEvenWithAStandardYear() {
+        helper.createDatabase(TEST_DB, 66).use { old ->
+            old.execSQL("""INSERT INTO novels
+                (title, description, createdAt, code, displayOrder, borderColor, borderWidthDp,
+                 inheritUniverseBorder, isPinned, imagePaths, imageMode, standardYear)
+                VALUES ('Work', '', 1, 'work', 0, '', 1.5, 1, 0, '[]', 'none', 0)""")
+            old.execSQL("INSERT INTO temporal_calendars (code, name) VALUES ('known', 'Calendar')")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 67, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("""SELECT n.standardYear, c.calendarCode FROM novels n
+                LEFT JOIN temporal_novel_calendars c ON c.novelId = n.id WHERE n.code = 'work'""").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertTrue(it.isNull(1))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_novel_calendars").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations

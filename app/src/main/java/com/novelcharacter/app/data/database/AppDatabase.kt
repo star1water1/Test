@@ -78,6 +78,7 @@ import com.novelcharacter.app.data.model.ColorNameMemory
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import com.novelcharacter.app.data.model.CharacterColorOverride
@@ -141,9 +142,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalBasis::class,
         TemporalOrderLink::class,
         TemporalAttributeRecord::class,
-        TemporalTrashReference::class
+        TemporalTrashReference::class,
+        TemporalNovelCalendar::class
     ],
-    version = 66,
+    version = 67,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2452,6 +2454,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_66_67 = object : Migration(66, 67) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_novel_calendars (
+                        novelId INTEGER NOT NULL PRIMARY KEY, calendarCode TEXT, revision INTEGER NOT NULL,
+                        FOREIGN KEY(novelId) REFERENCES novels(id) ON DELETE CASCADE,
+                        FOREIGN KEY(calendarCode) REFERENCES temporal_calendars(code)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_novel_calendars_calendarCode ON temporal_novel_calendars (calendarCode)")
+            }
+        }
+
         private val MIGRATION_65_66 = object : Migration(65, 66) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -2618,7 +2633,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_62_63,
             MIGRATION_63_64,
             MIGRATION_64_65,
-            MIGRATION_65_66
+            MIGRATION_65_66,
+            MIGRATION_66_67
         )
 
         fun getDatabase(context: Context): AppDatabase {

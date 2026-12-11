@@ -126,6 +126,7 @@ def main():
         "temporal_attribute_records": "deleteAllRecords",
         "temporal_order_links": "deleteAllOrderLinks",
         "temporal_bases": "deleteAllBases",
+        "temporal_novel_calendars": "deleteAllNovelCalendars",
         "temporal_calendars": "deleteAllCalendars",
     }
     # 테이블 → 그 테이블을 지우는 DAO 이름(관례: 엔티티명 기반). 관례에서 벗어나는 것만 표기.

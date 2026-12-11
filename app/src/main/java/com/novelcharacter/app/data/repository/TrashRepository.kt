@@ -44,6 +44,7 @@ import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
 import com.novelcharacter.app.data.model.TemporalTrashReference
+import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
@@ -616,7 +617,8 @@ class TrashRepository(
             // 작품 커스텀 필드값(확-3) — CASCADE로 사라지므로 여기서 담지 않으면 복원해도 빈다.
             fieldValues = fieldValues,
             // 작품의 색(v63) — 값과 같은 생애(작품 CASCADE).
-            colorOverrides = colorOverrides
+            colorOverrides = colorOverrides,
+            temporalCalendar = db.temporalRecordDao().novelCalendar(novel.id)
         )
         insertSnapshot(
             TrashSnapshot.TYPE_NOVEL, novel.title, snapshot,
@@ -3100,6 +3102,7 @@ class TrashRepository(
         val imageCharacterCode: String?,
         /** 작품의 색 — 필드 id를 해석된 새 id로 바꾼 짝 */
         val colorOverrides: List<NovelColorOverride>,
+        val temporalCalendar: TemporalNovelCalendar?,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -3179,17 +3182,22 @@ class TrashRepository(
             ).id
         }
 
+        val temporalCalendar = data.temporalCalendar?.takeIf { saved ->
+            saved.revision >= 0 && (saved.calendarCode == null || db.temporalRecordDao().calendar(saved.calendarCode) != null)
+        }
         return NovelPlan(
             data = data,
             universeId = universe.id,
             eventIds = plannedEvents.toList(),
             imageCharacterCode = data.novel.imageCharacterId?.let { refs?.characters?.get(it.toString()) },
             colorOverrides = plannedOverrides.map { (row, newField) -> row.copy(fieldDefinitionId = newField) },
+            temporalCalendar = temporalCalendar,
             losses = RestoreLossCounts(
                 events = lostEvents,
                 universeCleared = universe.cleared,
                 novelFieldValues = lostNovelFieldValues,
-                colorOverrides = lostNovelOverrides
+                colorOverrides = lostNovelOverrides,
+                temporalCalendarLinks = if (data.temporalCalendar != null && temporalCalendar == null) 1 else 0
             ),
             relinkedByCode = tally.relinked,
             legacyPayload = tally.legacyGuess,
@@ -3216,6 +3224,7 @@ class TrashRepository(
         // 같은 작업의 뒤 항목이 옛 코드로 이것을 찾을 수 있게 등록한다 — code가 재발급됐다면
         // 등록하지 않을 경우 뒤 항목이 살아 있던 남의 엔티티에 붙는다(오배정).
         session?.record(TrashSnapshot.TYPE_NOVEL, source.code, newId)
+        plan.temporalCalendar?.let { db.temporalRecordDao().putNovelCalendar(it.copy(novelId = newId)) }
 
         for (eventId in plan.eventIds) {
             db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(eventId, newId))

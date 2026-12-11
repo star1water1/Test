@@ -599,6 +599,9 @@ class TrashFragment : Fragment() {
         if (losses.temporalRecordLinks > 0) {
             details.add(getString(R.string.trash_skip_temporal_links, losses.temporalRecordLinks))
         }
+        if (losses.temporalCalendarLinks > 0) {
+            details.add(getString(R.string.trash_skip_temporal_calendar_links, losses.temporalCalendarLinks))
+        }
         return details.joinToString("\n")
     }
 

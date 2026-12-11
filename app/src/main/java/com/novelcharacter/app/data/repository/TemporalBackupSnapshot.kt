@@ -1,5 +1,6 @@
 package com.novelcharacter.app.data.repository
 
+import com.novelcharacter.app.data.dao.TemporalRecordDao.NovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
@@ -10,7 +11,8 @@ internal data class TemporalBackupSnapshot(
     val calendars: List<TemporalCalendar>,
     val bases: List<TemporalBasis>,
     val order: List<TemporalOrderLink>,
-    val records: List<Record>
+    val records: List<Record>,
+    val novelCalendars: List<NovelCalendarReference>? = null
 ) {
     data class FieldReference(val universeCode: String?, val key: String)
 
@@ -25,5 +27,5 @@ internal data class TemporalBackupSnapshot(
     }
 
     val isEmpty: Boolean
-        get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty()
+        get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() && novelCalendars.isNullOrEmpty()
 }

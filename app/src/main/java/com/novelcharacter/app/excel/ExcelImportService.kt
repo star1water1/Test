@@ -390,7 +390,8 @@ class ExcelImportService(
         val snapshot = readTemporalBackup(workbook) ?: return null
         val current = temporalRecords.backupSnapshot()
         requireCompatibleBackup(snapshot, current)
-        val count = snapshot.records.size + snapshot.bases.size + snapshot.order.size + snapshot.calendars.size
+        val count = snapshot.records.size + snapshot.bases.size + snapshot.order.size + snapshot.calendars.size +
+            snapshot.novelCalendars.orEmpty().size
         val present = if (current.isEmpty) 0 else count
         return CategoryAnalysis(
             "temporalBackup", "시점 기록과 시간 근거", count, count - present, 0, present, present,

@@ -10,9 +10,11 @@ import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.CharacterRepository
+import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDraft
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeField
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConcurrentEdit
@@ -32,6 +34,7 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.TemporalValueComparison
 import java.util.UUID
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -62,6 +65,62 @@ class TemporalRecordRepositoryTest {
     }
 
     @After fun close() = db.close()
+
+    @Test fun workCalendarReviewRejectsConcurrentFactsAndPreservesOriginalDates() = runBlocking {
+        val novelId = db.novelDao().insert(Novel(title = "Flame", code = "work", standardYear = 0))
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        db.characterDao().update(character.copy(novelId = novelId))
+        assertNull(repo.novelCalendar(novelId))
+
+        val local = CalendarSelection.Existing("local")
+        val other = CalendarSelection.Existing("other")
+        assertEquals(0L, repo.applyNovelCalendar(repo.planNovelCalendar(novelId, local))?.revision)
+        val date = Time.PeriodEnd("local", Date(0, 2, 4))
+        val content = Content(date, Value.Text("  Flame  "))
+        repo.create("historical", target, Kind.OBSERVATION, content)
+        repo.create("undated", target, Kind.CHANGE,
+            Content(Time.NewOccurrence("undated-basis", "local", null), Value.Text("Ignis")))
+        assertEquals(1, repo.planNovelCalendar(novelId, local).incomparableRecords)
+        val stale = repo.planNovelCalendar(novelId, other)
+        assertEquals(2, stale.incomparableRecords)
+        repo.correct("historical", 0, content.copy(note = "corrected"))
+        failure<ConcurrentEdit> { repo.applyNovelCalendar(stale) }
+        assertEquals("local", repo.novelCalendar(novelId)?.code)
+
+        assertEquals(1L, repo.applyNovelCalendar(repo.planNovelCalendar(novelId, other))?.revision)
+        assertEquals("other", repo.novelCalendar(novelId)?.code)
+        val history = repo.observeHistory(target.characterId).first()
+        assertEquals("other", history.workCalendar?.code)
+        val dated = history.fields.single().entries.single { it.record.code == "historical" }
+        assertEquals("local", dated.basis.calendarCode)
+        assertEquals(0, dated.basis.year)
+        assertEquals(2, dated.basis.month)
+        assertEquals(4, dated.basis.day)
+        assertEquals("  Flame  ", dated.record.rawText)
+
+        val unlink = repo.planNovelCalendar(novelId, CalendarSelection.Unbound)
+        assertEquals(2L, repo.applyNovelCalendar(unlink)?.revision)
+        assertNull(repo.novelCalendar(novelId))
+        assertEquals(3L, repo.applyNovelCalendar(repo.planNovelCalendar(novelId, local))?.revision)
+        assertEquals(0, db.novelDao().getNovelById(novelId)?.standardYear)
+    }
+
+    @Test fun restoringNovelReattachesItsCalendarThroughTheNovelTrashPath() = runBlocking {
+        val novelId = db.novelDao().insert(Novel(title = "Fire", code = "fire-work"))
+        val calendar = TemporalCalendar("ignis-calendar", "Ignis")
+        repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(calendar)))
+        NovelRepository(db, db.novelDao()).deleteNovel(checkNotNull(db.novelDao().getNovelById(novelId)))
+        assertNull(repo.novelCalendar(novelId))
+        db.novelDao().insert(Novel(id = novelId, title = "Different novel", code = "different-work"))
+        val operation = db.trashSnapshotDao().getOperationsOldestFirst().single().opKey
+        val trash = TrashRepository(db)
+        assertEquals(0, trash.previewOperation(operation).single().losses.temporalCalendarLinks)
+        assertTrue(trash.restoreOperation(operation).failed.isEmpty())
+        val restored = checkNotNull(db.novelDao().getNovelByCode("fire-work"))
+        assertNotEquals(novelId, restored.id)
+        assertEquals(calendar, repo.novelCalendar(restored.id))
+        assertNull(repo.novelCalendar(novelId))
+    }
 
     @Test fun authoredChangeSavesOnlyTheSuppliedBeforeValuesAndCanBeRetried() = runBlocking {
         val first = checkNotNull(db.fieldDefinitionDao().getFieldById(target.fieldId))

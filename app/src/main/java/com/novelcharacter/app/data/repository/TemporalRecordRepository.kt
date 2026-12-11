@@ -10,6 +10,7 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.util.SqlInChunks
@@ -51,6 +52,30 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val before: Value? = null,
         val note: String = ""
     )
+
+    sealed interface CalendarSelection {
+        data class Existing(val code: String) : CalendarSelection
+        data class Create(val calendar: TemporalCalendar) : CalendarSelection
+        data object Unbound : CalendarSelection
+    }
+
+    data class NovelCalendarPlan(
+        val novelId: Long,
+        val novelCode: String,
+        val universeId: Long?,
+        val standardYear: Int?,
+        val original: TemporalNovelCalendar?,
+        val selection: CalendarSelection,
+        val calendar: TemporalCalendar?,
+        val records: Set<TemporalAttributeRecord>,
+        val bases: Map<String, TemporalBasis>
+    ) {
+        val incomparableRecords: Int
+            get() = records.count { record ->
+                val basis = bases[record.basisCode]
+                calendar == null || basis?.calendarCode != calendar.code || basis.year == null
+            }
+    }
     data class ConcurrentEdit(val code: String) : IllegalStateException(code)
     data class ConflictReview(
         val proposed: TemporalAttributeRecord,
@@ -92,6 +117,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val canResolve: Boolean
     )
 
+    data class CharacterHistory(val fields: List<HistoryField>, val workCalendar: TemporalCalendar?)
+
     data class HistoryRead(
         val result: TemporalFieldResolver.Result,
         val evidence: TimeEvidence,
@@ -118,6 +145,42 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         require(calendar.code.isNotBlank() && calendar.name.isNotBlank())
         val current = dao.calendar(calendar.code)
         if (current == null) dao.insertCalendar(calendar) else require(current == calendar)
+    }
+
+    suspend fun availableCalendars(): List<TemporalCalendar> = dao.allCalendars()
+
+    suspend fun novelCalendar(novelId: Long): TemporalCalendar? = db.withTransaction {
+        dao.novelCalendar(novelId)?.calendarCode?.let { dao.calendar(it) }
+    }
+
+    suspend fun planNovelCalendar(novelId: Long, selection: CalendarSelection): NovelCalendarPlan = db.withTransaction {
+        readNovelCalendarPlan(novelId, selection)
+    }
+
+    suspend fun applyNovelCalendar(plan: NovelCalendarPlan): TemporalNovelCalendar? = db.withTransaction {
+        val current = readNovelCalendarPlan(plan.novelId, plan.selection)
+        if (current != plan) throw ConcurrentEdit(plan.novelCode)
+        if (current.original?.calendarCode == current.calendar?.code) return@withTransaction current.original
+        if (current.selection is CalendarSelection.Create) registerCalendar(current.selection.calendar)
+        TemporalNovelCalendar(current.novelId, current.calendar?.code, (current.original?.revision ?: -1) + 1)
+            .also { dao.putNovelCalendar(it) }
+    }
+
+    private suspend fun readNovelCalendarPlan(novelId: Long, selection: CalendarSelection): NovelCalendarPlan {
+        val novel = requireNotNull(db.novelDao().getNovelById(novelId))
+        val calendar = when (selection) {
+            is CalendarSelection.Existing -> requireNotNull(dao.calendar(selection.code))
+            is CalendarSelection.Create -> selection.calendar.also { proposed ->
+                require(proposed.code.isNotBlank() && proposed.name.isNotBlank())
+                val current = dao.calendar(proposed.code)
+                require(current == null || current == proposed)
+            }
+            CalendarSelection.Unbound -> null
+        }
+        val records = dao.activeRecordsForNovel(novelId)
+        val bases = SqlInChunks.flat(records.mapTo(linkedSetOf()) { it.basisCode }, query = dao::bases).associateBy { it.code }
+        return NovelCalendarPlan(novel.id, novel.code, novel.universeId, novel.standardYear,
+            dao.novelCalendar(novelId), selection, calendar, records.toSet(), bases)
     }
 
     suspend fun create(
@@ -305,12 +368,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     fun hasHistory(characterId: Long) = dao.hasCharacterRecords(characterId)
 
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
-        "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases", "temporal_calendars", "temporal_order_links"
-    ).map { history(characterId) }
+        "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
+        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars"
+    ).map { historyAndWorkCalendar(characterId) }
 
-    suspend fun history(characterId: Long): List<HistoryField> = db.withTransaction {
-        val character = db.characterDao().getCharacterById(characterId) ?: return@withTransaction emptyList()
+    suspend fun history(characterId: Long): List<HistoryField> = historyAndWorkCalendar(characterId).fields
+
+    private suspend fun historyAndWorkCalendar(characterId: Long): CharacterHistory = db.withTransaction {
+        val character = db.characterDao().getCharacterById(characterId)
+            ?: return@withTransaction CharacterHistory(emptyList(), null)
         val universeId = character.novelId?.let { db.novelDao().getNovelById(it)?.universeId }
+        val workCalendar = character.novelId?.let { dao.novelCalendar(it) }?.calendarCode?.let { dao.calendar(it) }
         val records = dao.characterRecords(characterId)
         val fieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct()
         val definitions = SqlInChunks.flat(fieldIds, query = db.fieldDefinitionDao()::getFieldsByIds)
@@ -320,7 +388,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val calendars = SqlInChunks.flat(bases.values.mapNotNull { it.calendarCode }.distinct(), query = dao::calendars)
             .associateBy { it.code }
 
-        records.groupBy { record ->
+        val fields = records.groupBy { record ->
             val fieldId = record.fieldDefinitionId
             if (fieldId != null) Triple(fieldId, null, null)
             else Triple(null, record.fieldKeyAtCreation, record.fieldUniverseCode)
@@ -340,6 +408,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 definition != null && definition.isTemporalFieldIn(universeId)
             )
         }.sortedBy { it.definition?.displayOrder ?: Int.MAX_VALUE }
+        CharacterHistory(fields, workCalendar)
     }
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = resolveHistory(target, time).result
@@ -392,7 +461,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             calendars = snapshot.calendars.sortedBy { it.code },
             bases = snapshot.bases.sortedBy { it.code },
             order = snapshot.order.sortedBy { it.code },
-            records = snapshot.records.sortedBy { it.fact.code }
+            records = snapshot.records.sortedBy { it.fact.code },
+            novelCalendars = snapshot.novelCalendars?.takeIf { it.isNotEmpty() }?.sortedBy { it.novelCode }
         )
         val current = readBackupSnapshot()
         if (incoming == current) return@withTransaction
@@ -408,6 +478,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         for (calendar in incoming.calendars) {
             require(calendar.code.isNotBlank() && calendar.name.isNotBlank())
             dao.insertCalendar(calendar)
+        }
+        val bindings = incoming.novelCalendars.orEmpty()
+        require(bindings.map { it.novelCode }.distinct().size == bindings.size)
+        val novels = SqlInChunks.flat(bindings.map { it.novelCode }, query = db.novelDao()::getNovelsByCodes)
+            .associateBy { it.code }
+        for (binding in bindings) {
+            require(binding.revision >= 0)
+            val novel = requireNotNull(novels[binding.novelCode])
+            dao.putNovelCalendar(TemporalNovelCalendar(novel.id, binding.calendarCode, binding.revision))
         }
         for (basis in incoming.bases) {
             require(basis.code.isNotBlank() && basis.revision >= 0)
@@ -458,7 +537,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                     record.characterId != null,
                     record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }
                 )
-            }
+            },
+            dao.novelCalendarReferences().takeIf { it.isNotEmpty() }
         )
     }
 

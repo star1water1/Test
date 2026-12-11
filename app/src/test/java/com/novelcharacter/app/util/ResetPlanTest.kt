@@ -46,6 +46,7 @@ class ResetPlanTest {
         "temporal_order_links",
         "temporal_bases",
         "temporal_calendars",
+        "temporal_novel_calendars",
         "temporal_trash_references"
     )
 

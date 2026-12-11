@@ -1577,6 +1577,7 @@ class SettingsFragment : Fragment() {
                     db.temporalRecordDao().deleteAllRecords()
                     db.temporalRecordDao().deleteAllOrderLinks()
                     db.temporalRecordDao().deleteAllBases()
+                    db.temporalRecordDao().deleteAllNovelCalendars()
                     db.temporalRecordDao().deleteAllCalendars()
                     db.timelineDao().deleteAllCrossRefs()
                     db.timelineDao().deleteAllEventNovelCrossRefs()

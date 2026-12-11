@@ -204,6 +204,16 @@
     <string name="temporal_history_evidence">판정에 사용한 기록</string>
     <string name="temporal_history_constraints">직접 선후 관계</string>
     <string name="temporal_history_constraint">%1$s → %2$s</string>
+    <string name="novel_temporal_calendar_title">작품 달력 설정</string>
+    <string name="novel_temporal_calendar_description">새 기록과 시점 조회에 사용할 기본 달력을 지정합니다. 기존 기록의 날짜는 그대로 보존합니다.</string>
+    <string name="novel_temporal_calendar_create">새 달력 만들기</string>
+    <string name="novel_temporal_calendar_unbound">달력 연결 없음</string>
+    <string name="novel_temporal_calendar_name">달력 이름</string>
+    <string name="novel_temporal_calendar_name_required">달력 이름을 입력해 주세요.</string>
+    <string name="novel_temporal_calendar_review">연결 검토</string>
+    <string name="novel_temporal_calendar_review_summary">%1$s\n기록 %2$d개 중 새 달력에서 날짜를 직접 비교할 수 없는 기록 %3$d개</string>
+    <string name="novel_temporal_calendar_changed">작품이나 연결된 기록이 바뀌었습니다. 다시 검토해 주세요.</string>
+    <string name="novel_temporal_calendar_error">작품 달력 설정을 저장하지 못했습니다.</string>
     <string name="toggle_time_slider">시점 슬라이더 토글</string>
     <string name="reset_time_view">원래 상태로</string>
     <string name="time_view_indicator">%d년 시점의 상태</string>
@@ -800,6 +810,7 @@
     <string name="trash_restore_blocked_exists_duel_axis">같은 대결 축이 이미 있어 복원하지 않았습니다. 그 사이 다시 만든 것으로 보이며, 덮어쓰면 지금 축과 쌓인 판을 잃게 됩니다.\n휴지통 항목은 그대로 남습니다 — 지금 축과 비교한 뒤 필요하면 그쪽을 정리하고 다시 복원하세요.</string>
     <string name="trash_skip_name_bank">- 이름 은행 사용 표시 %1$d개 (항목이 삭제됐거나 다른 캐릭터가 사용 중)</string>
     <string name="trash_skip_temporal_links">- 연결하지 못한 시점 기록 %1$d개 (원본 또는 필드 참조가 달라짐)</string>
+    <string name="trash_skip_temporal_calendar_links">- 연결하지 못한 작품 달력 %1$d개</string>
     <string name="trash_restore_legacy_note">\n※ 구버전 백업이라 안정 식별자가 없어 일부 참조는 id로만 판단했습니다.</string>
     <string name="trash_restore_note_title">복원 결과</string>
     <string name="trash_restore_reverted_supplement">되돌리면서 세력 소속 %1$d건과 상태변화 이력 %2$d건을 함께 되살렸습니다</string>

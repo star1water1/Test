@@ -58,6 +58,7 @@ object ResetPlan {
         explicit("temporal_attribute_records"),
         explicit("temporal_order_links"),
         explicit("temporal_bases"),
+        explicit("temporal_novel_calendars"),
         explicit("temporal_calendars"),
         explicit("timeline_character_cross_ref"),
         explicit("timeline_event_novel_cross_ref"),

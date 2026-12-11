@@ -7,13 +7,17 @@ import androidx.room.Update
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class TemporalRecordDao {
     data class AttachmentState(val code: String, val revision: Long, val characterId: Long?, val characterCode: String, val fieldDefinitionId: Long?)
+
+    data class NovelCalendarReference(val novelCode: String, val calendarCode: String?, val revision: Long)
 
     @Query("SELECT * FROM temporal_calendars ORDER BY code")
     abstract suspend fun allCalendars(): List<TemporalCalendar>
@@ -34,6 +38,26 @@ abstract class TemporalRecordDao {
     abstract suspend fun calendars(codes: List<String>): List<TemporalCalendar>
 
     @Insert abstract suspend fun insertCalendar(calendar: TemporalCalendar)
+
+    @Query("SELECT * FROM temporal_novel_calendars WHERE novelId = :novelId")
+    abstract suspend fun novelCalendar(novelId: Long): TemporalNovelCalendar?
+
+    @Query("""
+        SELECT novels.code AS novelCode, temporal_novel_calendars.calendarCode, temporal_novel_calendars.revision
+        FROM temporal_novel_calendars INNER JOIN novels ON novels.id = temporal_novel_calendars.novelId
+        ORDER BY novels.code
+    """)
+    abstract suspend fun novelCalendarReferences(): List<NovelCalendarReference>
+
+    @Upsert abstract suspend fun putNovelCalendar(binding: TemporalNovelCalendar)
+
+    @Query("""
+        SELECT temporal_attribute_records.* FROM temporal_attribute_records
+        INNER JOIN characters ON characters.id = temporal_attribute_records.characterId
+        WHERE characters.novelId = :novelId AND temporal_attribute_records.withdrawn = 0
+        ORDER BY temporal_attribute_records.code
+    """)
+    abstract suspend fun activeRecordsForNovel(novelId: Long): List<TemporalAttributeRecord>
 
     @Query("SELECT * FROM temporal_bases WHERE code = :code")
     abstract suspend fun basis(code: String): TemporalBasis?
@@ -122,5 +146,6 @@ abstract class TemporalRecordDao {
     @Query("DELETE FROM temporal_attribute_records") abstract suspend fun deleteAllRecords()
     @Query("DELETE FROM temporal_order_links") abstract suspend fun deleteAllOrderLinks()
     @Query("DELETE FROM temporal_bases") abstract suspend fun deleteAllBases()
+    @Query("DELETE FROM temporal_novel_calendars") abstract suspend fun deleteAllNovelCalendars()
     @Query("DELETE FROM temporal_calendars") abstract suspend fun deleteAllCalendars()
 }

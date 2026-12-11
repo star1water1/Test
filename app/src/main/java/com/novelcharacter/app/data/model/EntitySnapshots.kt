@@ -131,7 +131,8 @@ data class NovelSnapshot(
      * 작품의 색(주인의 색, v63 — 설계 color_owner_override 4장). 값과 같은 생애라 값과 함께 담는다.
      * 옛 payload에는 키가 없다 — 읽는 쪽은 `.orEmpty()`(R-2).
      */
-    val colorOverrides: List<NovelColorOverride>? = null
+    val colorOverrides: List<NovelColorOverride>? = null,
+    val temporalCalendar: TemporalNovelCalendar? = null
 )
 
 /**

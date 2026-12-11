@@ -35,6 +35,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.ui.novel.NovelCalendarDialog
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -208,6 +209,79 @@ class CharacterTimeViewTest {
             }
         }
     }
+
+    @Test
+    fun workCalendarDialogRestoresTheDraftAndRequiresReviewBeforeChangingTheDefault() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val original = "work-calendar-$suffix"
+        val novelId = db.novelDao().insert(Novel(title = "Calendar edit $suffix", standardYear = 0))
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId))
+        val field = FieldDefinition(universeId = null, key = "calendar-test-$suffix", name = "Form", type = FieldType.TEXT.name)
+        val fieldId = db.fieldDefinitionDao().insert(field)
+        val record = "work-record-$suffix"
+        val occurrence = "work-basis-$suffix"
+        val name = "Ignis calendar $suffix"
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.registerCalendar(TemporalCalendar(original, "Flame calendar"))
+            repo.create(record, Target(characterId, fieldId), Kind.CHANGE,
+                Content(Time.NewOccurrence(occurrence, original, Date(0, 3, 2)), Value.Text("Ignis")))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    NovelCalendarDialog.newInstance(novelId).showNow(activity.supportFragmentManager, NovelCalendarDialog.TAG)
+                }
+                await(scenario) { calendarDialog(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    assertTrue(calendarDialog(it)!!.findViewById<View>(R.id.selectCalendar)!!.performClick())
+                }
+                clickAccessibilityText(instrumentation.targetContext.getString(R.string.novel_temporal_calendar_create))
+                scenario.onActivity {
+                    calendarDialog(it)!!.findViewById<EditText>(R.id.calendarName)!!.setText(name)
+                }
+                scenario.recreate()
+                await(scenario) { calendarDialog(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(calendarDialog(it))
+                    assertEquals(name, dialog.findViewById<EditText>(R.id.calendarName)!!.text.toString())
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                val summary = instrumentation.targetContext.getString(R.string.novel_temporal_calendar_review_summary, name, 1, 1)
+                await(scenario) {
+                    val dialog = calendarDialog(it) ?: return@await false
+                    val status = dialog.findViewById<TextView>(R.id.calendarStatus)!!
+                    val action = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    status.isShown && action.isEnabled
+                }
+                scenario.onActivity {
+                    val dialog = checkNotNull(calendarDialog(it))
+                    assertEquals(summary, dialog.findViewById<TextView>(R.id.calendarStatus)!!.text.toString())
+                    assertEquals(it.getString(R.string.save), dialog.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+                }
+                assertEquals(null, repo.novelCalendar(novelId))
+                scenario.onActivity { assertTrue(calendarDialog(it)!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
+                await(scenario) { calendarDialog(it) == null }
+            }
+            assertEquals(name, repo.novelCalendar(novelId)?.name)
+            assertEquals(original, db.temporalRecordDao().basis(occurrence)?.calendarCode)
+            assertEquals(0, db.novelDao().getNovelById(novelId)?.standardYear)
+        } finally {
+            db.withTransaction {
+                val created = repo.novelCalendar(novelId)?.code
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE code = ?", arrayOf(record))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE code = ?", arrayOf(occurrence))
+                db.characterDao().deleteById(characterId)
+                db.fieldDefinitionDao().delete(field.copy(id = fieldId))
+                db.novelDao().deleteById(novelId)
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code IN (?, ?)", arrayOf(original, created))
+            }
+        }
+    }
+
+    private fun calendarDialog(activity: MainActivity): AlertDialog? =
+        activity.supportFragmentManager.findFragmentByTag(NovelCalendarDialog.TAG)?.let {
+            (it as NovelCalendarDialog).dialog as? AlertDialog
+        }
 
     @Test
     fun changeEditorOffersConfiguredValuesAndRestoresDraftBeforeSaving() = runBlocking {

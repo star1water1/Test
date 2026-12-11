@@ -441,6 +441,14 @@ class NovelListFragment : Fragment() {
             dialogBinding.editDescription.setText(it.description)
             dialogBinding.editBorderColor.setText(it.borderColor)
             it.standardYear?.let { year -> dialogBinding.editStandardYear.setText(year.toString()) }
+            dialogBinding.chooseNovelCalendar.visibility = View.VISIBLE
+            dialogBinding.chooseNovelCalendar.setOnClickListener { _ ->
+                if (!childFragmentManager.isStateSaved &&
+                    childFragmentManager.findFragmentByTag(NovelCalendarDialog.TAG) == null
+                ) {
+                    NovelCalendarDialog.newInstance(it.id).showNow(childFragmentManager, NovelCalendarDialog.TAG)
+                }
+            }
         }
 
         var selectedColor = novel?.borderColor ?: ""

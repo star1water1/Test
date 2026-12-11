@@ -47,6 +47,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private val repository by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
 
     private var fields = emptyList<HistoryField>()
+    private var workCalendar: TemporalCalendar? = null
     private var selectedField: Bundle? = null
     private var calendarCode: String? = null
     private var query: Time? = null
@@ -85,8 +86,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     renderSelection()
                     showStatus(R.string.temporal_history_error)
                 }.collect {
-                    fields = it
-                    if (selectedField == null) selectedField = it.firstOrNull()?.selection()
+                    fields = it.fields
+                    workCalendar = it.workCalendar
+                    if (selectedField == null) selectedField = fields.firstOrNull()?.selection()
                     renderSelection()
                 }
             }
@@ -125,7 +127,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         else if (field?.canResolve == false) showStatus(R.string.temporal_history_unavailable_field)
 
         val calendars = field?.let(::calendars).orEmpty()
-        if (calendarCode == null) calendarCode = calendars.singleOrNull()?.code
+        if (calendarCode == null) calendarCode = workCalendar?.code ?: calendars.singleOrNull()?.code
         val currentCalendar = calendars.firstOrNull { it.code == calendarCode }
         binding.dateQueryControls.isVisible = field?.canResolve == true && calendars.isNotEmpty()
         binding.chooseHistoryCalendar.text = if (currentCalendar == null) getString(R.string.temporal_history_choose_calendar)
@@ -279,7 +281,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
 
     private fun fieldLabel(field: HistoryField): String = field.definition?.name ?: field.keyAtCreation
 
-    private fun calendars(field: HistoryField) = field.entries.mapNotNull { it.calendar }.distinctBy { it.code }
+    private fun calendars(field: HistoryField) = (listOfNotNull(workCalendar) + field.entries.mapNotNull { it.calendar })
+        .distinctBy { it.code }
 
     private fun calendarLabel(calendar: TemporalCalendar, calendars: List<TemporalCalendar>): String =
         if (calendars.count { it.name == calendar.name } > 1) {
