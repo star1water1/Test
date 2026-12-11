@@ -56,7 +56,7 @@ class SettingsFragment : Fragment() {
     /**
      * SAF 자리 고르기를 기다리는 내보내기 대상 — **그 파일의 처분까지 이 자리가 든다.**
      *
-     * `ownsFile`은 [ExcelImporter.importFromLocalFile]이 세운 것과 같은 계약이다(B-238):
+     * `ownsFile`은 [ExcelImporter.restoreFromLocalFile]이 세운 것과 같은 계약이다(B-238):
      * 참이면 이 화면이 만든 캐시 임시본이라 끝난 자리에서 지우고, 거짓이면 앱의 보관물
      * (`backups/`의 자동 백업)이라 **건드리지 않는다** — 남의 파일을 지우지 않는다.
      *
@@ -1320,7 +1320,7 @@ class SettingsFragment : Fragment() {
                 // 복호화된 파일을 직접 전달 (불필요한 복사 없이)
                 progressDialog?.dismiss()
                 // 복호화 xlsx의 소유권을 가져오기에 넘긴다 — 다 읽은 뒤 그쪽이 지운다.
-                excel.importFromLocalFile(tempXlsx!!, ownsFile = true)
+                excel.restoreFromLocalFile(tempXlsx!!, ownsFile = true)
                 handedOver = true
 
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1390,7 +1390,7 @@ class SettingsFragment : Fragment() {
 
                 progressDialog?.dismiss()
                 // 복호화 xlsx의 소유권을 가져오기에 넘긴다 — 다 읽은 뒤 그쪽이 지운다.
-                excel.importFromLocalFile(tempXlsx!!, ownsFile = true)
+                excel.restoreFromLocalFile(tempXlsx!!, ownsFile = true)
                 handedOver = true
                 if (ownsEncFile) withContext(Dispatchers.IO) { encFile.delete() }
             } catch (e: javax.crypto.AEADBadTagException) {

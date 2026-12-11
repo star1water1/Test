@@ -1,0 +1,57 @@
+package com.novelcharacter.app.excel
+
+import com.google.gson.Gson
+import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import org.apache.poi.ss.SpreadsheetVersion
+import org.apache.poi.ss.usermodel.CellType
+import org.apache.poi.ss.usermodel.Workbook
+import java.security.MessageDigest
+import java.util.Base64
+
+/** App-owned backup payload. It is read only on the explicit backup restore path. */
+internal object TemporalBackupSheet {
+    const val NAME = "시점 기록 백업"
+    private const val FORMAT = "TemporalBackup/1"
+    private val version = SpreadsheetVersion.EXCEL2007
+    private val gson = Gson()
+
+    fun write(workbook: Workbook, snapshot: TemporalBackupSnapshot) {
+        if (snapshot.isEmpty) return
+        val payload = gson.toJson(snapshot).toByteArray(Charsets.UTF_8)
+        val encoded = Base64.getEncoder().encodeToString(payload)
+        val chunks = encoded.chunked(version.maxTextLength)
+        require(chunks.size < version.maxRows)
+        val sheet = workbook.createSheet(NAME)
+        sheet.createRow(0).apply {
+            createCell(0).setCellValue(FORMAT)
+            createCell(1).setCellValue(digest(payload))
+        }
+        chunks.forEachIndexed { index, chunk -> sheet.createRow(index + 1).createCell(0).setCellValue(chunk) }
+        workbook.setSheetHidden(workbook.getSheetIndex(sheet), true)
+    }
+
+    fun read(workbook: ImportWorkbook): TemporalBackupSnapshot? {
+        val sheet = workbook.getSheet(NAME) ?: return null
+        require(sheet.text(0, 0) == FORMAT)
+        require(sheet.lastRowNum in 1 until version.maxRows)
+        val encoded = buildString {
+            for (index in 1..sheet.lastRowNum) {
+                val chunk = sheet.text(index, 0)
+                require(chunk.isNotEmpty())
+                append(chunk)
+            }
+        }
+        val payload = Base64.getDecoder().decode(encoded)
+        require(digest(payload) == sheet.text(0, 1))
+        return requireNotNull(gson.fromJson(payload.toString(Charsets.UTF_8), TemporalBackupSnapshot::class.java))
+    }
+
+    private fun ImportSheet.text(row: Int, column: Int): String {
+        val cell = requireNotNull(getRow(row)?.getCell(column)).primitives()
+        require(cell.type == CellType.STRING)
+        return requireNotNull(cell.stringValue)
+    }
+
+    private fun digest(payload: ByteArray): String =
+        Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload))
+}

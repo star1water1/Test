@@ -23,12 +23,13 @@ class ExportPlanAndSpaceTest {
     // ── D5: 시트 계획 ──
 
     @Test
-    fun `기본 옵션은 사용 안내를 포함한 전 시트를 순서대로 든다`() {
-        val plan = ExportSheetStep.of(ExportOptions())
+    fun `자동 백업 기본 옵션은 사용 안내를 포함한 전 시트를 순서대로 든다`() {
+        val plan = ExportSheetStep.of(ExportOptions(), includeTemporalBackup = true)
         // '사용 안내'는 선택 대상이 아니라 늘 첫 번째다
         assertEquals(ExportSheetStep.INSTRUCTIONS, plan.first())
         // 열거형 전체가 기본 옵션에서 한 번씩 나온다 — 빠진 단계가 있으면 여기서 걸린다
         assertEquals(ExportSheetStep.entries.toList(), plan)
+        assertEquals(plan - ExportSheetStep.TEMPORAL_BACKUP, ExportSheetStep.of(ExportOptions()))
     }
 
     @Test
@@ -49,7 +50,7 @@ class ExportPlanAndSpaceTest {
         assertFalse(ExportSheetStep.FIELD_VALUE_LIBRARY in plan)
         assertFalse(ExportSheetStep.COLOR_MEMORY in plan)
         assertFalse(ExportSheetStep.COLOR_PACKS in plan)
-        assertEquals(ExportSheetStep.entries.size - 6, plan.size)
+        assertEquals(ExportSheetStep.of(ExportOptions()).size - 6, plan.size)
     }
 
     @Test

@@ -461,7 +461,7 @@ class ExcelImporter(context: Context) {
      *   이 자리는 가져오기가 끝난 뒤라 경쟁 조건이 원리적으로 없고, 취소·예외·화면 파괴
      *   어느 갈래로 빠져나가도 지나간다.
      */
-    fun importFromLocalFile(file: File, ownsFile: Boolean = false) {
+    fun restoreFromLocalFile(file: File, ownsFile: Boolean = false) {
         // **구간은 `launch` 밖에서 세운다** (B-228) — 안에서 세우면 코루틴이 실제로 돌기 전의
         // 짧은 틈에 화면이 사라졌을 때 [TransferInterruption]이 *"돌던 것이 없다"*로 읽어 침묵한다.
         beginPhase(TransferPhase.IMPORT_INTAKE)
@@ -475,7 +475,7 @@ class ExcelImporter(context: Context) {
         ensureActiveScope().launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             try {
                 try {
-                    routeImport(file)
+                    routeImport(file, restoreTemporalBackup = true)
                 } finally {
                     if (ownsFile) file.delete()
                 }
@@ -507,7 +507,7 @@ class ExcelImporter(context: Context) {
     }
 
     private fun importFromUri(uri: Uri) {
-        // 구간은 `launch` 밖에서 세운다 — 근거는 [importFromLocalFile]의 같은 줄에 있다(B-228).
+        // 구간은 `launch` 밖에서 세운다 — 근거는 [restoreFromLocalFile]의 같은 줄에 있다(B-228).
         beginPhase(TransferPhase.IMPORT_INTAKE)
         ActiveTransfers.enter(this)
         // **본문 진입을 보장한다**(`ATOMIC`) — 등재(`ActiveTransfers.enter`)는 코루틴 밖에서
@@ -610,12 +610,16 @@ class ExcelImporter(context: Context) {
      * - 그 외 ZIP → 원인별 안내 (일반 "가져오기 실패" 금지)
      * - ZIP 아님/평범한 xlsx → 기존 xlsx 경로 (구형 .xls는 POI가 판별)
      */
-    private suspend fun routeImport(file: File, progress: TaskProgressDialog.Handle? = null) {
+    private suspend fun routeImport(
+        file: File,
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
+    ) {
         when (ImportFileFormat.detect(file)) {
             ImportFileKind.EXCEL_BACKUP_ZIP -> {
                 // 이미지 포함 백업(ZIP)은 전체 크기 대신 해제 단계에서 엔트리별 상한을 검사한다
                 // (전체 상한을 걸면 앱이 만든 대용량 백업이 스스로 복원 불가가 됨)
-                importFromZip(file, progress)
+                importFromZip(file, progress, restoreTemporalBackup)
             }
             ImportFileKind.WORLD_PACKAGE -> importWorldPackage(file)
             ImportFileKind.OTHER_ZIP -> withContext(Dispatchers.Main) {
@@ -637,7 +641,8 @@ class ExcelImporter(context: Context) {
             }
             // B-8: 크기로 거부하지 않는다. 큰 파일은 스트리밍 경로가 받는다([openImportSource]) —
             // 종전에는 앱이 만든 백업이 128MB를 넘으면 앱 자신이 복원을 거부했다(자기모순).
-            ImportFileKind.PLAIN_XLSX, ImportFileKind.LEGACY_OLE2 -> importFromXlsx(file, progress = progress)
+            ImportFileKind.PLAIN_XLSX, ImportFileKind.LEGACY_OLE2 ->
+                importFromXlsx(file, progress = progress, restoreTemporalBackup = restoreTemporalBackup)
         }
     }
 
@@ -1002,7 +1007,11 @@ class ExcelImporter(context: Context) {
 
     // ── ZIP에서 가져오기 ──
 
-    private suspend fun importFromZip(zipTempFile: File, progress: TaskProgressDialog.Handle? = null) {
+    private suspend fun importFromZip(
+        zipTempFile: File,
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
+    ) {
         // 회차 계수는 이 가져오기 한 번의 것이다 — 지난 회차가 조기 반환으로 남긴 값을 비운다(PR #432 리뷰).
         pendingCorruptImageEntries = 0
         val extractDir = File(appContext.cacheDir, "import_extract_${System.currentTimeMillis()}")
@@ -1211,7 +1220,7 @@ class ExcelImporter(context: Context) {
                 // xlsx 가져오기
                 val verifiedXlsx = xlsxFile ?: return  // already checked above
                 importService.imagePathRemap = if (options.images) imagePathRemap else emptyMap()
-                importFromXlsx(verifiedXlsx, options, stageProgress)
+                importFromXlsx(verifiedXlsx, options, stageProgress, restoreTemporalBackup)
             } finally {
                 // **표는 어느 길로 나가든 비운다.** 종전에는 `importFromXlsx` 바로 뒤에 있어
                 // 예외·취소로 나가면 이 회차의 개명 표가 서비스에 **남았고**, 다음 가져오기가
@@ -1456,7 +1465,8 @@ class ExcelImporter(context: Context) {
     private suspend fun importFromXlsx(
         xlsxFile: File,
         options: ExportOptions = ExportOptions(),
-        progress: TaskProgressDialog.Handle? = null
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
     ) {
         var opened: OpenedImportSource? = null
         // 분석 구간의 창 — 앞 구간에서 이어받은 것이 있으면 그것을 그대로 쓴다.
@@ -1541,7 +1551,10 @@ class ExcelImporter(context: Context) {
 
             // Phase 2: 백업 내용 분석. 읽기만 하므로 화면이 사라지면 끊는다(끊어도 바뀐 것이 없다 —
             // 구간은 이 함수 머리에서 이미 세웠다).
-            val analysis = importService.analyzeAll(workbook, options) { p ->
+            val temporalAnalysis = if (restoreTemporalBackup && options.stateChanges) {
+                importService.analyzeTemporalBackup(workbook)
+            } else null
+            val baseAnalysis = importService.analyzeAll(workbook, options) { p ->
                 postProgress(
                     analyzeWindow, p.processedRows, p.totalRows,
                     appContext.getString(
@@ -1550,6 +1563,9 @@ class ExcelImporter(context: Context) {
                     )
                 )
             }
+            val analysis = if (temporalAnalysis != null) {
+                baseAnalysis.copy(categories = baseAnalysis.categories + temporalAnalysis)
+            } else baseAnalysis
 
             // 묻는 창(미리보기·충돌 해결) 앞에서는 진행 창을 닫는다.
             dismissTaskProgress(stageProgress)
@@ -1594,7 +1610,9 @@ class ExcelImporter(context: Context) {
                 val applyWindow = stageProgress
 
                 // 진행 콜백이 이미 시트 이름과 행 수를 나르므로 따로 세지 않는다 — 따로 세면 갈린다.
-                val result = importService.importAll(workbook, effectiveOptions, strategy, resolvedConflicts) { p ->
+                val result = importService.importAll(
+                    workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup
+                ) { p ->
                     lastDonePhase = p.currentPhase
                     lastDoneRows = p.processedRows
                     postProgress(

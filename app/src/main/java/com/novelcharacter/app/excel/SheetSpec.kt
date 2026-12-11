@@ -221,6 +221,7 @@ val RESERVED_SHEET_NAMES = setOf(
     duelMatchSpec().sheetName,
     duelVerdictSpec().sheetName,
     ALL_CHARACTERS_SHEET_NAME,
+    TemporalBackupSheet.NAME,
     DROPDOWN_LIST_SHEET_NAME
 )
 

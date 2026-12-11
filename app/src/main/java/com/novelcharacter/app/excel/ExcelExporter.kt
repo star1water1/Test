@@ -229,7 +229,8 @@ class ExcelExporter(
     suspend fun populateWorkbook(
         workbook: Workbook,
         options: ExportOptions = ExportOptions(),
-        progress: ExportProgressSink? = null
+        progress: ExportProgressSink? = null,
+        includeTemporalBackup: Boolean = false
     ): Int = db.withTransaction {
         truncatedCellCount = 0
         unreadableColorPacks = 0
@@ -260,7 +261,7 @@ class ExcelExporter(
         //
         // 파생·읽기 전용 시트는 대상이 아니다 — '전체 캐릭터'(U-12a)와 캐릭터 필드값
         // 오버플로는 가져오기가 읽지 않으므로 빈 채로 내보낼 이유가 없다.
-        val plan = ExportSheetStep.of(options)
+        val plan = ExportSheetStep.of(options, includeTemporalBackup)
         progress?.onSheets?.invoke(0, plan.size)
         for ((index, step) in plan.withIndex()) {
             if (progress?.isCancelled?.invoke() == true) throw ExportCancelledException()
@@ -279,6 +280,10 @@ class ExcelExporter(
                 ExportSheetStep.TIMELINE -> exportTimeline(workbook, usedSheetNames)
                 ExportSheetStep.COLOR_OVERRIDES -> exportColorOverrides(workbook, usedSheetNames, options)
                 ExportSheetStep.STATE_CHANGES -> exportStateChanges(workbook, usedSheetNames)
+                ExportSheetStep.TEMPORAL_BACKUP -> {
+                    val snapshot = com.novelcharacter.app.data.repository.TemporalRecordRepository(db).backupSnapshot()
+                    TemporalBackupSheet.write(workbook, snapshot)
+                }
                 ExportSheetStep.QUOTES -> exportQuotes(workbook, usedSheetNames)
                 ExportSheetStep.RELATIONSHIPS -> exportRelationships(workbook, usedSheetNames)
                 ExportSheetStep.RELATIONSHIP_CHANGES -> exportRelationshipChanges(workbook, usedSheetNames)

@@ -1,6 +1,9 @@
 package com.novelcharacter.app.excel
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.model.BodyAnalysisConfig
 import com.novelcharacter.app.data.model.Character
@@ -31,6 +34,8 @@ import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.NovelRepository
+import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.CalculatedCellEcho
 import com.novelcharacter.app.util.stringOr
@@ -379,6 +384,34 @@ class ExcelImportService(
     /** 들인 색 사전의 자리 — 없으면 앱의 것(같은 DB로 가져올 때만). 시험이 넣는다. */
     private val colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository? = null
 ) {
+    private val temporalRecords = TemporalRecordRepository(db)
+
+    internal suspend fun analyzeTemporalBackup(workbook: Workbook): CategoryAnalysis? {
+        val snapshot = readTemporalBackup(workbook) ?: return null
+        val current = temporalRecords.backupSnapshot()
+        requireCompatibleBackup(snapshot, current)
+        val count = snapshot.records.size + snapshot.bases.size + snapshot.order.size + snapshot.calendars.size
+        val present = if (current.isEmpty) 0 else count
+        return CategoryAnalysis(
+            "temporalBackup", "시점 기록과 시간 근거", count, count - present, 0, present, present,
+            deletedByOverwrite = false
+        )
+    }
+
+    private suspend fun readTemporalBackup(workbook: Workbook): TemporalBackupSnapshot? = withContext(Dispatchers.IO) {
+        try {
+            TemporalBackupSheet.read(workbook)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            throw IllegalArgumentException("이 버전에서 시점 기록 백업을 읽을 수 없습니다.", failure)
+        }
+    }
+
+    private fun requireCompatibleBackup(snapshot: TemporalBackupSnapshot, current: TemporalBackupSnapshot) {
+        require(current.isEmpty || current == snapshot) {
+            "현재 시점 기록과 다른 백업입니다. 빈 시점 저장소에서 복원해 주세요."
+        }
+    }
 
     /** 캐릭터 행 임포트 중 별칭 표기 감지용 필드별 해석기 캐시 — 행마다 쿼리하지 않는다 (검토 A7) */
     private val importAliasResolvers = HashMap<Long, com.novelcharacter.app.util.FieldValueResolver>()
@@ -1002,6 +1035,7 @@ class ExcelImportService(
         options: ExportOptions = ExportOptions(),
         strategy: ImportStrategy = ImportStrategy.MERGE,
         resolvedConflicts: Map<String, CharacterConflict> = emptyMap(),
+        restoreTemporalBackup: Boolean = false,
         onProgress: (ImportProgress) -> Unit = {}
     ): ImportResult {
         val result = ImportResult()
@@ -1064,6 +1098,7 @@ class ExcelImportService(
         } else {
             options
         }
+        val temporalSnapshot = if (restoreTemporalBackup && options.stateChanges) readTemporalBackup(workbook) else null
 
         // '색 사전'(설계 color_pack_backup 4장) — 사전은 DB가 아니라 파일이라 트랜잭션이 되돌리지 못한다.
         // 그래서 여기서는 읽기만 하고 커밋 뒤에 들인다. 먼저 읽는 이유: 이 파일의 사전에만 있는 색 이름을
@@ -1079,6 +1114,13 @@ class ExcelImportService(
         // 전체를 단일 트랜잭션으로 감싸서 부분 커밋 방지
         // Room은 중첩 withTransaction을 savepoint로 처리하므로 phase별 격리 유지
         db.withTransaction {
+            if (temporalSnapshot != null) {
+                val current = temporalRecords.backupSnapshot()
+                requireCompatibleBackup(temporalSnapshot, current)
+                require(strategy != ImportStrategy.OVERWRITE || current.isEmpty) {
+                    "같은 시점 기록이 이미 저장되어 있습니다. 병합을 선택해 주세요."
+                }
+            }
             // 덮어쓰기 전략: 선택된 카테고리의 기존 데이터를 먼저 삭제
             // CASCADE 안전 순서: 종속 데이터 → 상위 엔티티
             if (strategy == ImportStrategy.OVERWRITE) {
@@ -1728,6 +1770,14 @@ class ExcelImportService(
                 runPostImportSemanticSync(result)
             }
             reportLifeEventYearMismatches(result)
+            if (temporalSnapshot != null) {
+                try {
+                    temporalRecords.restoreBackup(temporalSnapshot)
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    throw IllegalStateException("시점 기록과 시간 근거를 복원하지 못했습니다. 백업의 참조를 확인해 주세요.", failure)
+                }
+            }
         }
 
         // 값 장부를 여기서 놓는다 — **일이 끝났으면 들고 있지 않는다** (B-72 ②).
@@ -6151,7 +6201,7 @@ class ExcelImportService(
         var total = 0
         for (i in 0 until workbook.numberOfSheets) {
             val sheetName = workbook.getSheetName(i)
-            if (sheetName == GUIDE_SHEET_NAME) continue
+            if (sheetName == GUIDE_SHEET_NAME || sheetName == TemporalBackupSheet.NAME) continue
             total += maxOf(0, workbook.getSheetAt(i).lastRowNum)
         }
         return maxOf(total, 1)

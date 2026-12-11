@@ -118,7 +118,7 @@ class AutoBackupWorker(
                 // 데이터가 무음으로 확정된다.
                 imageReport = saveEncryptedBackup(workbook, settings.includeImages, progress) {
                     val exporter = ExcelExporter(appContext)
-                    truncatedCells = exporter.populateWorkbook(workbook, ExportOptions(), progress)
+                    truncatedCells = exporter.populateWorkbook(workbook, ExportOptions(), progress, includeTemporalBackup = true)
                     // 깨져서 백업에 넣지 못한 색 사전도 같은 길로 남긴다 — 이 백업만 믿고 복원하면 그 사전이 없다.
                     colorPackWarning = exporter.colorPackNotice()
                 }
