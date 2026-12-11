@@ -18,7 +18,10 @@ import com.novelcharacter.app.util.FieldOptionParser
 import com.novelcharacter.app.util.showInlineError
 
 /** A value editor shared by dated state changes and authored temporal facts. The host owns drafts and picker results. */
-internal class StateChangeValueEditor(private val binding: ViewStateChangeValueBinding) {
+internal class StateChangeValueEditor(
+    private val binding: ViewStateChangeValueBinding,
+    private val onChanged: () -> Unit = {}
+) {
     private val context get() = binding.root.context
     private var reader: (() -> String)? = null
     private var color: ColorFieldInput? = null
@@ -27,6 +30,7 @@ internal class StateChangeValueEditor(private val binding: ViewStateChangeValueB
 
     init {
         binding.root.isSaveFromParentEnabled = false
+        binding.editNewValue.doAfterTextChanged { onChanged() }
     }
 
     fun bind(
@@ -51,7 +55,10 @@ internal class StateChangeValueEditor(private val binding: ViewStateChangeValueB
         when {
             field?.fieldType == FieldType.COLOR -> {
                 val config = ColorFieldConfig.fromConfig(field.config)
-                val editor = ColorFieldInput(context, label, config, pickColor) { binding.typedValueError.isVisible = false }
+                val editor = ColorFieldInput(context, label, config, pickColor) { changedByUser ->
+                    binding.typedValueError.isVisible = false
+                    if (changedByUser) onChanged()
+                }
                 editor.setValue(raw)
                 editor.restoreEditorSnapshot(colorSnapshot)
                 color = editor
@@ -123,7 +130,10 @@ internal class StateChangeValueEditor(private val binding: ViewStateChangeValueB
                 inputType = if (part.inputType == "number" && fitsNumericInput(baseline[index])) SIGNED_NUMBER
                     else InputType.TYPE_CLASS_TEXT
                 setText(baseline[index])
-                doAfterTextChanged { binding.typedValueError.isVisible = false }
+                doAfterTextChanged {
+                    binding.typedValueError.isVisible = false
+                    onChanged()
+                }
                 layout.addView(this)
                 binding.typedValueContainer.addView(layout)
             }

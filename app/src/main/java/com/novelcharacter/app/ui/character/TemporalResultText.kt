@@ -18,6 +18,7 @@ internal fun Context.temporalResultLabel(result: Result): String = when (result)
     is Result.OrderUnknown -> (listOf(getString(R.string.temporal_history_order_unknown)) +
         result.alternatives.map { temporalValueLabel(it.value) }).joinToString("\n")
     is Result.Conflict -> (listOf(getString(R.string.temporal_history_conflict)) +
+        result.claims.values.flatten().map { temporalValueLabel(it.value) }.distinct() +
         result.possibleValues.map { getString(R.string.temporal_history_alternative, temporalValueLabel(it.value)) })
         .joinToString("\n")
     is Result.Unsupported -> getString(when (result.reason) {

@@ -23,6 +23,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.ConflictR
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.InvalidOrder
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
 import com.novelcharacter.app.data.repository.TrashRepository
@@ -202,6 +203,65 @@ class TemporalRecordRepositoryTest {
         assertEquals("other", repo.novelCalendar(novelId)?.code)
     }
 
+    @Test fun recordReviewChangesOnlyTheSelectedFactAndRecalculatesEarlierEvidence() = runBlocking {
+        val novel = db.novelDao().insert(Novel(title = "Fire", code = "fire-edit", standardYear = 9))
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        db.characterDao().update(character.copy(novelId = novel))
+        repo.applyNovelCalendar(repo.planNovelCalendar(novel, CalendarSelection.Existing("local")))
+        val extra = Target(target.characterId, db.fieldDefinitionDao().insert(field.copy(key = "rank", name = "Rank")))
+        val before = repo.create("before", target, Kind.OBSERVATION,
+            Content(Time.NewOccurrence("shared-edit", "local", Date(8), Phase.BEFORE), Value.Text("Flame")))
+        val after = repo.create("after", target, Kind.CHANGE,
+            Content(Time.Occurrence("shared-edit", Phase.AFTER), Value.Text("Ignis"), "old"))
+        val rank = repo.create("rank", extra, Kind.CHANGE,
+            Content(Time.Occurrence("shared-edit", Phase.AFTER), Value.Text("Mage")))
+        val source = repo.recordEditSource(target.characterId, after.code, after.revision, 0)
+        val edit = RecordEdit.CorrectValue(Value.Text("  Ember  "), "corrected")
+        val stale = repo.planRecordEdit(source, edit)
+        assertEquals(Value.Text("Ignis"), (stale.workYearValues?.before as Result.Determined).value)
+        assertEquals(Value.Text("  Ember  "), (stale.workYearValues?.after as Result.Determined).value)
+        repo.correct(before.code, before.revision, Content(Time.Occurrence("shared-edit", Phase.BEFORE),
+            Value.Text("Flame"), "added evidence"))
+        failure<ConcurrentEdit> { repo.applyRecordEdit(stale) }
+
+        val correction = repo.planRecordEdit(source, edit)
+        val applied = repo.applyRecordEdit(correction)
+        assertEquals(applied, repo.applyRecordEdit(correction))
+        assertEquals(after.code, applied.code)
+        assertEquals(after.basisCode, applied.basisCode)
+        assertEquals(rank, db.temporalRecordDao().record(rank.code))
+        assertEquals(0L, db.temporalRecordDao().basis(after.basisCode)?.revision)
+
+        val corrected = repo.recordEditSource(target.characterId, applied.code, applied.revision, 0)
+        val withdrawal = repo.planRecordEdit(corrected, RecordEdit.Withdraw)
+        assertEquals(Value.Text("Flame"), (withdrawal.workYearValues?.after as Result.Determined).value)
+        val withdrawn = repo.applyRecordEdit(withdrawal)
+        val restoreSource = repo.recordEditSource(target.characterId, withdrawn.code, withdrawn.revision, 0)
+        val restored = repo.applyRecordEdit(repo.planRecordEdit(restoreSource, RecordEdit.Restore))
+        assertEquals(applied.copy(revision = 3), restored)
+        assertEquals(Value.Text("Mage"), (repo.resolve(extra, Time.PeriodEnd("local", Date(9))) as Result.Determined).value)
+    }
+
+    @Test fun restoringAWithdrawnClaimRequiresTheReviewedCompetingClaim() = runBlocking {
+        val time = Time.PeriodEnd("local", Date(0))
+        val content = Content(time, Value.Text("Flame"))
+        val first = repo.create("first", target, Kind.CHANGE, content)
+        val second = repo.create("second", target, Kind.OBSERVATION, content)
+        val withdrawn = repo.applyRecordEdit(repo.planRecordEdit(
+            repo.recordEditSource(target.characterId, second.code, second.revision, 0), RecordEdit.Withdraw))
+        repo.correct(first.code, first.revision, content.copy(value = Value.Text("Ignis")))
+        val source = repo.recordEditSource(target.characterId, withdrawn.code, withdrawn.revision, 0)
+        val restore = repo.planRecordEdit(source, RecordEdit.Restore)
+        assertEquals(setOf(first.code), restore.conflictingRecords.mapTo(linkedSetOf()) { it.code })
+        assertTrue(restore.boundaryValues.after is Result.Conflict)
+        failure<IllegalArgumentException> { repo.applyRecordEdit(restore) }
+        repo.correct(first.code, 1, content.copy(value = Value.Text("Ignis"), note = "changed in another editor"))
+        failure<ConcurrentEdit> { repo.applyRecordEdit(restore, keepConflict = true) }
+        assertTrue(checkNotNull(db.temporalRecordDao().record(second.code)).withdrawn)
+        repo.applyRecordEdit(repo.planRecordEdit(source, RecordEdit.Restore), keepConflict = true)
+        assertTrue(repo.resolve(target, time) is Result.Conflict)
+    }
+
     @Test fun conflictReviewTracksTheSubmissionAndSourceRevisions() = runBlocking {
         val boundary = Time.PeriodEnd("local", Date(0))
         val flame = Content(boundary, Value.Text("  Flame "))
@@ -311,6 +371,7 @@ class TemporalRecordRepositoryTest {
         assertEquals(occurrence.code, corrected.code)
         assertEquals(3, corrected.year)
         assertEquals(1L, corrected.revision)
+        failure<ConcurrentEdit> { repo.planBasisDate(occurrence.code, Date(6), expectedRevision = 0) }
         assertEquals(record, db.temporalRecordDao().record(record.code))
         assertEquals(order, db.temporalRecordDao().orderLink(order.code))
         val result = repo.resolve(target, Time.PeriodEnd("local", Date(4))) as Result.Determined

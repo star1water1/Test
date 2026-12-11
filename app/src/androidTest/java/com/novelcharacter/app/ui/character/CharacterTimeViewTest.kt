@@ -16,6 +16,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
+import androidx.fragment.app.DialogFragment
 import androidx.navigation.fragment.NavHostFragment
 import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
@@ -329,6 +330,103 @@ class CharacterTimeViewTest {
     }
 
     @Test
+    fun historyEditsAnIndividualClaimAndMovesItsSharedDateWithoutRestoringIt() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val calendar = "edit-$suffix"
+        val basisCode = "basis-$suffix"
+        val recordCode = "claim-$suffix"
+        val characterName = "Flame $suffix"
+        val universe = Universe(name = characterName)
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Flame", universeId = universeId, standardYear = 3))
+        val characterId = db.characterDao().insert(Character(name = characterName, novelId = novelId))
+        val formField = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "form", name = "Form", type = FieldType.TEXT.name, displayOrder = 1)
+        )
+        val titleField = db.fieldDefinitionDao().insert(
+            FieldDefinition(universeId = universeId, key = "rank", name = "Rank", type = FieldType.TEXT.name, displayOrder = 2)
+        )
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "Edit calendar"))))
+            val target = Target(characterId, formField)
+            val prior = repo.create("prior-$suffix", target, Kind.OBSERVATION,
+                Content(Time.NewOccurrence(basisCode, calendar, Date(3), Phase.BEFORE), Value.Text("Flame")))
+            val selected = repo.create(recordCode, target, Kind.CHANGE,
+                Content(Time.Occurrence(basisCode, Phase.AFTER), Value.Text("Ingis"), "Wrong spelling"))
+            val sibling = repo.create("sibling-$suffix", Target(characterId, titleField), Kind.CHANGE,
+                Content(Time.Occurrence(basisCode, Phase.AFTER), Value.Text("Mage")))
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                historyAction(scenario, "Ingis", R.string.temporal_record_correct_value)
+                await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG)?.findViewById<EditText>(R.id.editNewValue)?.isShown == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalRecordEditDialog.TAG))
+                    dialog.findViewById<EditText>(R.id.editNewValue)!!.setText("Ignis")
+                    dialog.findViewById<EditText>(R.id.editRecordNote)!!.setText("Spelling corrected")
+                }
+                scenario.recreate()
+                await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalRecordEditDialog.TAG))
+                    assertEquals("Ignis", dialog.findViewById<EditText>(R.id.editNewValue)!!.text.toString())
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.save)
+                await(scenario) { historyRow(it, "Spelling corrected") != null }
+                val corrected = checkNotNull(db.temporalRecordDao().record(recordCode))
+                assertEquals(selected.copy(rawText = "Ignis", note = "Spelling corrected", revision = 1), corrected)
+                assertEquals(prior, db.temporalRecordDao().record(prior.code))
+                assertEquals(sibling, db.temporalRecordDao().record(sibling.code))
+
+                historyAction(scenario, "Spelling corrected", R.string.temporal_record_withdraw)
+                commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.temporal_record_withdraw)
+                await(scenario) { historyRow(it, "Spelling corrected")?.text?.contains(it.getString(R.string.temporal_history_withdrawn, "" ).trim()) == true }
+                val withdrawn = corrected.copy(withdrawn = true, revision = 2)
+                assertEquals(withdrawn, db.temporalRecordDao().record(recordCode))
+
+                historyAction(scenario, "Spelling corrected", R.string.temporal_record_correct_date)
+                await(scenario) { historyAlert(it, TemporalBasisEditDialog.TAG)?.findViewById<EditText>(R.id.changeYear)?.isShown == true }
+                scenario.onActivity {
+                    val dialog = checkNotNull(historyAlert(it, TemporalBasisEditDialog.TAG))
+                    dialog.findViewById<EditText>(R.id.changeYear)!!.setText("4")
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) {
+                    val status = historyAlert(it, TemporalBasisEditDialog.TAG)
+                        ?.findViewById<TextView>(R.id.editBasisStatus)?.text?.toString().orEmpty()
+                    it.getString(R.string.temporal_record_date_impact, 3, 1, 0) in status &&
+                        it.getString(R.string.temporal_record_date_impact_field, characterName, "Rank", 3) in status
+                }
+                commitHistoryAction(scenario, TemporalBasisEditDialog.TAG, R.string.save)
+                await(scenario) { historyRow(it, "Spelling corrected")?.text?.contains("4") == true }
+                assertEquals(withdrawn, db.temporalRecordDao().record(recordCode))
+
+                historyAction(scenario, "Spelling corrected", R.string.temporal_record_restore)
+                commitHistoryAction(scenario, TemporalRecordEditDialog.TAG, R.string.temporal_record_restore)
+                await(scenario) { historyAlert(it, TemporalRecordEditDialog.TAG) == null }
+            }
+            assertEquals(selected.copy(rawText = "Ignis", note = "Spelling corrected", revision = 3), db.temporalRecordDao().record(recordCode))
+            assertEquals(4, db.temporalRecordDao().basis(basisCode)?.year)
+            assertEquals(Value.Text("Ignis"), (repo.resolve(target, Time.Occurrence(basisCode, Phase.AFTER)) as Result.Determined).value)
+            assertEquals(Value.NoRecord, (repo.resolve(target, Time.PeriodEnd(calendar, Date(3))) as Result.Determined).value)
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE code = ?", arrayOf(basisCode))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
     fun workCalendarDialogRestoresTheDraftAndRequiresReviewBeforeChangingTheDefault() = runBlocking {
         val suffix = UUID.randomUUID().toString()
         val original = "work-calendar-$suffix"
@@ -516,8 +614,32 @@ class CharacterTimeViewTest {
         return fragment?.dialog as? AlertDialog
     }
 
-    private fun historyView(activity: MainActivity): View? = navHost(activity).childFragmentManager
-        .primaryNavigationFragment?.childFragmentManager?.findFragmentByTag(TemporalHistorySheet.TAG)?.view
+    private fun historySheet(activity: MainActivity) = navHost(activity).childFragmentManager
+        .primaryNavigationFragment?.childFragmentManager?.findFragmentByTag(TemporalHistorySheet.TAG)
+
+    private fun historyView(activity: MainActivity): View? = historySheet(activity)?.view
+
+    private fun historyAlert(activity: MainActivity, tag: String): AlertDialog? =
+        (historySheet(activity)?.childFragmentManager?.findFragmentByTag(tag) as? DialogFragment)?.dialog as? AlertDialog
+
+    private fun historyRow(activity: MainActivity, token: String): TextView? =
+        historyView(activity)?.findViewById<View>(R.id.historyEntries)?.let(::descendants)
+            ?.filterIsInstance<TextView>()?.firstOrNull { it.text.contains(token) }
+
+    private fun historyAction(scenario: ActivityScenario<MainActivity>, token: String, label: Int) {
+        await(scenario) { historyRow(it, token) != null }
+        scenario.onActivity { assertTrue(historyRow(it, token)!!.performClick()) }
+        clickAccessibilityText(instrumentation.targetContext.getString(label))
+    }
+
+    private fun commitHistoryAction(scenario: ActivityScenario<MainActivity>, tag: String, label: Int) {
+        await(scenario) {
+            val action = historyAlert(it, tag)?.getButton(AlertDialog.BUTTON_POSITIVE)
+            action?.isEnabled == true && action.text.toString() == it.getString(label)
+        }
+        scenario.onActivity { assertTrue(historyAlert(it, tag)!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
+        await(scenario) { historyAlert(it, tag) == null }
+    }
 
     private fun historyResult(activity: MainActivity): String? = historyView(activity)
         ?.findViewById<TextView>(R.id.historyResult)?.text?.toString()

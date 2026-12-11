@@ -23,6 +23,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangePla
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeScope
 import com.novelcharacter.app.databinding.FragmentTemporalChangeBinding
 import com.novelcharacter.app.databinding.ItemTemporalChangeFieldBinding
+import com.novelcharacter.app.ui.character.TemporalValueMode as Mode
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.cappedScrollView
@@ -32,13 +33,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
-    private enum class Mode(val label: Int) {
-        TEXT(R.string.temporal_change_enter_value),
-        UNKNOWN(R.string.temporal_history_value_unknown),
-        CLEAR(R.string.temporal_history_value_clear),
-        SKIP(R.string.temporal_change_skip_before)
-    }
-
     private data class Input(val mode: Mode, val raw: String = "", val color: String? = null)
     private data class FieldDraft(val field: FieldDefinition, val before: Input, val after: Input)
     private data class CalendarDraft(val code: String?, val usesWorkCalendar: Boolean)
@@ -70,8 +64,8 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         val form = FragmentTemporalChangeBinding.bind(view)
         binding = form
         form.changeToolbar.setNavigationOnClickListener { findNavController().navigateUp() }
-        form.changeUndated.setOnCheckedChangeListener { _, checked -> form.changeDateInputs.isVisible = !checked }
-        form.changeDateInputs.isVisible = !form.changeUndated.isChecked
+        form.changeUndated.setOnCheckedChangeListener { _, checked -> form.changeDateInputs.root.isVisible = !checked }
+        form.changeDateInputs.root.isVisible = !form.changeUndated.isChecked
         form.changeCalendar.setOnClickListener { chooseCalendar() }
         form.addChangeField.setOnClickListener { chooseField() }
         form.reviewChange.setOnClickListener { review() }
@@ -233,13 +227,13 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
                 }
             }
 
-            fun value(): Value? = when (mode) {
-                Mode.UNKNOWN -> Value.Unknown
-                Mode.CLEAR -> Value.Clear
-                Mode.SKIP -> null
-                Mode.TEXT -> editor.raw.takeUnless(String::isBlank)?.let { Value.Text(it) }.also {
-                    if (it == null) editor.showValueRequired()
+            fun value(): Value? {
+                val raw = editor.raw
+                if (mode == Mode.TEXT && raw.isBlank()) {
+                    editor.showValueRequired()
+                    return null
                 }
+                return mode.value(raw)
             }
         }
     }
@@ -260,8 +254,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
                 showStatus(R.string.temporal_change_calendar_needed)
                 return null
             }
-            val input = TemporalDateInput(form.changeYear.text.toString(), form.changeMonth.text.toString(),
-                form.changeDay.text.toString())
+            val input = TemporalDateInput(form.changeDateInputs)
             input.date ?: run {
                 showStatus(if (input.year == null) R.string.enter_valid_year else R.string.temporal_history_invalid_date)
                 return null

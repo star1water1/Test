@@ -17,6 +17,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalBasis
@@ -72,6 +73,11 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.closeHistory.setOnClickListener { dismiss() }
+        childFragmentManager.setFragmentResultListener(TemporalRecordEditDialog.RESULT, viewLifecycleOwner) { _, result ->
+            result.getInt(TemporalRecordEditDialog.MESSAGE).takeIf { it != 0 }?.let {
+                Snackbar.make(binding.root, it, Snackbar.LENGTH_SHORT).show()
+            }
+        }
         binding.openTemporalChange.setOnClickListener {
             val fieldId = currentField()?.takeIf { it.canResolve }?.definition?.id ?: 0L
             parentFragmentManager.setFragmentResult(AUTHOR, bundleOf(TemporalChangeFragment.FIELD_ID to fieldId))
@@ -163,7 +169,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             ).apply {
                 text = entryLabel(entry)
                 isAllCaps = false
-                setOnClickListener { openBoundary(entry) }
+                setOnClickListener { openRecord(entry) }
             } else TextView(requireContext()).apply {
                 text = entryLabel(entry)
                 TextViewCompat.setTextAppearance(this, R.style.TextAppearance_App_Body)
@@ -173,20 +179,48 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.moreHistory.isVisible = entries.size > pageSize
     }
 
-    private fun openBoundary(entry: HistoryEntry) {
+    private fun openRecord(entry: HistoryEntry) {
         val basis = entry.basis
-        if (basis.kind == TemporalBasisKind.PERIOD_END) {
-            query = Time.PeriodEnd(requireNotNull(basis.calendarCode), Date(requireNotNull(basis.year), basis.month, basis.day))
-            renderQuery()
-            return
+        val actions = buildList<Pair<Int, () -> Unit>> {
+            if (basis.kind == TemporalBasisKind.PERIOD_END) {
+                add(R.string.temporal_history_resolve_date to {
+                    query = Time.PeriodEnd(requireNotNull(basis.calendarCode),
+                        Date(requireNotNull(basis.year), basis.month, basis.day))
+                    renderQuery()
+                })
+            } else {
+                add(R.string.temporal_history_before_action to { openOccurrence(basis, Phase.BEFORE) })
+                add(R.string.temporal_history_after_action to { openOccurrence(basis, Phase.AFTER) })
+            }
+            val edits = if (entry.record.withdrawn) listOf(TemporalRecordEditDialog.Action.RESTORE)
+                else listOf(TemporalRecordEditDialog.Action.CORRECT, TemporalRecordEditDialog.Action.WITHDRAW)
+            for (edit in edits) {
+                add(edit.title to {
+                    val manager = childFragmentManager
+                    if (!manager.isStateSaved && manager.findFragmentByTag(TemporalRecordEditDialog.TAG) == null) {
+                        TemporalRecordEditDialog.newInstance(characterId, entry, entryLabel(entry), edit)
+                            .showNow(manager, TemporalRecordEditDialog.TAG)
+                    }
+                })
+            }
+            if (basis.kind == TemporalBasisKind.OCCURRENCE) add(R.string.temporal_record_correct_date to {
+                val manager = childFragmentManager
+                if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
+                    val label = boundaryLabel(basis, Phase.AT, entry.calendar?.name)
+                    TemporalBasisEditDialog.newInstance(basis, label).showNow(manager, TemporalBasisEditDialog.TAG)
+                }
+            })
         }
         MaterialAlertDialogBuilder(requireContext())
             .setTitle(boundaryLabel(basis, entry.record.phase, entry.calendar?.name))
-            .setItems(arrayOf(getString(R.string.temporal_history_before_action), getString(R.string.temporal_history_after_action))) { _, index ->
-                val phase = if (index == 0) Phase.BEFORE else Phase.AFTER
-                query = Time.Occurrence(basis.code, phase)
-                renderQuery()
-            }.show()
+            .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun openOccurrence(basis: TemporalBasis, phase: Phase) {
+        query = Time.Occurrence(basis.code, phase)
+        renderQuery()
     }
 
     private fun renderQuery() {

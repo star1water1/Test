@@ -117,7 +117,14 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val original: TemporalBasis,
         val date: Date?,
         val evidence: TimeEvidence,
-        val problem: TemporalFieldResolver.Result.Unsupported?
+        val problem: TemporalFieldResolver.Result.Unsupported?,
+        val workYearImpacts: List<BasisDateImpact>
+    )
+
+    data class BasisDateImpact(
+        val source: RecordEditSource,
+        val values: RecordValueChange,
+        val evidence: TimeEvidence
     )
 
     data class TimeEvidence(
@@ -150,6 +157,35 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val result: TemporalFieldResolver.Result,
         val evidence: TimeEvidence,
         val calendars: Map<String, TemporalCalendar>
+    )
+
+    sealed interface RecordEdit {
+        data class CorrectValue(val value: Value, val note: String) : RecordEdit
+        data object Withdraw : RecordEdit
+        data object Restore : RecordEdit
+    }
+
+    data class RecordEditSource(
+        val entry: HistoryEntry,
+        val field: FieldDefinition,
+        val owner: ChangeScope,
+        val characterName: String,
+        val workYear: Int?
+    )
+
+    data class RecordValueChange(
+        val before: TemporalFieldResolver.Result,
+        val after: TemporalFieldResolver.Result
+    )
+
+    data class RecordEditPlan(
+        val source: RecordEditSource,
+        val edit: RecordEdit,
+        val revised: TemporalAttributeRecord,
+        val boundaryValues: RecordValueChange,
+        val workYearValues: RecordValueChange?,
+        val conflictingRecords: Set<TemporalAttributeRecord>,
+        val evidence: TimeEvidence
     )
 
     sealed interface OrderEdit {
@@ -338,6 +374,92 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         return ChangePlan(draft, fields)
     }
 
+    suspend fun recordEditSource(
+        characterId: Long, code: String, expectedRevision: Long, basisRevision: Long
+    ): RecordEditSource = db.withTransaction {
+        val record = requireRevision(code, expectedRevision)
+        if (characterId != record.characterId) throw ConcurrentEdit(code)
+        readRecordEditSource(record).also {
+            if (it.entry.basis.revision != basisRevision) throw ConcurrentEdit(code)
+        }
+    }
+
+    suspend fun planRecordEdit(source: RecordEditSource, edit: RecordEdit): RecordEditPlan = db.withTransaction {
+        val record = requireRevision(source.entry.record.code, source.entry.record.revision)
+        if (readRecordEditSource(record) != source) throw ConcurrentEdit(record.code)
+        readRecordEditPlan(source, edit)
+    }
+
+    suspend fun applyRecordEdit(plan: RecordEditPlan, keepConflict: Boolean = false): TemporalAttributeRecord = db.withTransaction {
+        val source = plan.source
+        val original = source.entry.record
+        val code = original.code
+        val current = dao.record(code) ?: throw ConcurrentEdit(code)
+        val applied = if (plan.revised == original) original else plan.revised.copy(revision = original.revision + 1)
+        if (current == applied && current != original) {
+            val live = readRecordEditSource(current)
+            if (live.copy(entry = live.entry.copy(record = original)) == source) return@withTransaction current
+        }
+        if (current != original || readRecordEditSource(current) != source || readRecordEditPlan(source, plan.edit) != plan) {
+            throw ConcurrentEdit(code)
+        }
+        require(plan.conflictingRecords.isEmpty() || keepConflict)
+        if (applied != original) dao.updateRecord(applied)
+        applied
+    }
+
+    private suspend fun readRecordEditSource(record: TemporalAttributeRecord): RecordEditSource =
+        readAttachedRecordSource(record) ?: throw ConcurrentEdit(record.code)
+
+    private suspend fun readAttachedRecordSource(record: TemporalAttributeRecord): RecordEditSource? {
+        val characterId = record.characterId ?: return null
+        val (character, owner) = readChangeScope(characterId) ?: return null
+        val field = record.fieldDefinitionId?.let { db.fieldDefinitionDao().getFieldById(it) }
+        if (owner.characterCode != record.characterCode || field == null || !field.isTemporalFieldIn(owner.universeId)) {
+            return null
+        }
+        val basis = checkNotNull(dao.basis(record.basisCode))
+        val calendar = basis.calendarCode?.let { dao.calendar(it) }
+        val workYear = owner.novelId?.let { db.novelDao().getNovelById(it)?.standardYear }
+        return RecordEditSource(HistoryEntry(record, basis, calendar), field, owner, character.name, workYear)
+    }
+
+    private suspend fun readRecordEditPlan(source: RecordEditSource, edit: RecordEdit): RecordEditPlan {
+        val original = source.entry.record
+        val revised = when (edit) {
+            is RecordEdit.CorrectValue -> {
+                require(!original.withdrawn)
+                original.copy(valueKind = edit.value.kind(), rawText = (edit.value as? Value.Text)?.raw, note = edit.note)
+            }
+            RecordEdit.Withdraw -> {
+                require(!original.withdrawn)
+                original.copy(withdrawn = true)
+            }
+            RecordEdit.Restore -> {
+                require(original.withdrawn)
+                original.copy(withdrawn = false)
+            }
+        }
+        val target = original.target()
+        val records = dao.activeRecords(target.characterId, target.fieldId)
+        val remaining = records.filterNot { it.code == original.code }
+        val updated = if (revised.withdrawn) remaining else remaining + revised
+        val boundary = source.entry.basis.boundary(original.phase)
+        val workBoundary = source.workYearBoundary()
+        val roots = records.mapTo(linkedSetOf(original.basisCode)) { it.basisCode }
+        workBoundary?.let { dao.periodEnd(it.calendar, it.date.key())?.let { basis -> roots.add(basis.code) } }
+        val graph = loadGraph(roots)
+        val compare = TemporalValueComparison(source.field)::key
+        val conflicts = if (revised.withdrawn || revised == original) emptySet() else
+            conflictingRecords(revised, remaining, compare).toSet()
+        fun valuesAt(query: Boundary) = RecordValueChange(
+            graph.resolve(query, records, compare),
+            graph.resolve(query, updated, compare)
+        )
+        return RecordEditPlan(source, edit, revised, valuesAt(boundary), workBoundary?.let(::valuesAt), conflicts,
+            TimeEvidence(graph.bases, graph.links, records.toSet()))
+    }
+
     suspend fun correct(
         code: String,
         expectedRevision: Long,
@@ -428,12 +550,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     /** An occurrence can keep its identity even after every record on it has been withdrawn. */
-    suspend fun planBasisDate(code: String, date: Date?): BasisDatePlan = db.withTransaction {
-        basisDatePlan(code, date)
+    suspend fun planBasisDate(code: String, date: Date?, expectedRevision: Long? = null): BasisDatePlan = db.withTransaction {
+        val basis = dao.basis(code) ?: throw ConcurrentEdit(code)
+        if (expectedRevision != null && basis.revision != expectedRevision) throw ConcurrentEdit(code)
+        basisDatePlan(basis, date)
     }
 
     suspend fun correctBasisDate(plan: BasisDatePlan): TemporalBasis = db.withTransaction {
-        val current = basisDatePlan(plan.original.code, plan.date)
+        val basis = dao.basis(plan.original.code) ?: throw ConcurrentEdit(plan.original.code)
+        val current = basisDatePlan(basis, plan.date)
         if (current != plan) throw ConcurrentEdit(plan.original.code)
         current.problem?.let { throw InvalidOrder(it) }
         val revised = current.original.withDate(current.date)
@@ -441,14 +566,36 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         revised.copy(revision = revised.revision + 1).also { dao.updateBasis(it) }
     }
 
-    private suspend fun basisDatePlan(code: String, date: Date?): BasisDatePlan {
-        val basis = requireNotNull(dao.basis(code))
+    private suspend fun basisDatePlan(basis: TemporalBasis, date: Date?): BasisDatePlan {
         require(basis.kind == TemporalBasisKind.OCCURRENCE)
-        val graph = loadGraph(setOf(code))
+        val graph = loadGraph(setOf(basis.code))
         val revised = basis.withDate(date)
         val problem = graph.withBasis(revised).orderProblem(revised.boundary(Phase.AT))
-        return BasisDatePlan(basis, date, timeEvidence(graph), problem)
+        val evidence = timeEvidence(graph)
+        val impacts = if (problem == null && revised != basis) evidence.records.asSequence()
+            .filter { !it.withdrawn && it.characterId != null && it.fieldDefinitionId != null }
+            .sortedBy { it.code }
+            .distinctBy { it.characterId to it.fieldDefinitionId }
+            .toList().mapNotNull { record -> readBasisDateImpact(record, revised) } else emptyList()
+        return BasisDatePlan(basis, date, evidence, problem, impacts)
     }
+
+    private suspend fun readBasisDateImpact(record: TemporalAttributeRecord, revised: TemporalBasis): BasisDateImpact? {
+        val source = readAttachedRecordSource(record) ?: return null
+        val workBoundary = source.workYearBoundary() ?: return null
+        val target = record.target()
+        val facts = dao.activeRecords(target.characterId, target.fieldId)
+        val roots = facts.mapTo(linkedSetOf(revised.code)) { it.basisCode }
+        dao.periodEnd(workBoundary.calendar, workBoundary.date.key())?.let { roots.add(it.code) }
+        val graph = loadGraph(roots)
+        val compare = TemporalValueComparison(source.field)::key
+        val values = RecordValueChange(graph.resolve(workBoundary, facts, compare),
+            graph.withBasis(revised).resolve(workBoundary, facts, compare))
+        return BasisDateImpact(source, values, TimeEvidence(graph.bases, graph.links, facts.toSet()))
+    }
+
+    private fun RecordEditSource.workYearBoundary(): Boundary.PeriodEnd? =
+        workYear?.let { year -> owner.workCalendarBinding?.calendarCode?.let { Boundary.PeriodEnd(it, Date(year)) } }
 
     private suspend fun timeEvidence(graph: Graph): TimeEvidence = TimeEvidence(
         graph.bases, graph.links, SqlInChunks.flat(graph.basisCodes, query = dao::recordsOn).toSet()
@@ -659,16 +806,22 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         field: FieldDefinition,
         reviewed: ConflictReview?
     ) {
-        val comparison = TemporalValueComparison(field)
-        val proposedKey = comparison.key(record.value())
-        val conflicts = dao.activeRecords(target.characterId, target.fieldId).filter {
-            it.code != record.code && it.basisCode == record.basisCode && it.phase == record.phase &&
-                comparison.key(it.value()) != proposedKey
-        }.associate { it.code to it.revision }
+        val conflicts = conflictingRecords(record, dao.activeRecords(target.characterId, target.fieldId),
+            TemporalValueComparison(field)::key).associate { it.code to it.revision }
         if (conflicts.isEmpty() && reviewed == null) return
         val basisRevision = checkNotNull(dao.basis(record.basisCode)).revision
         val expected = ConflictReview(record, conflicts, field, basisRevision)
         if (reviewed != expected) throw expected
+    }
+
+    private fun conflictingRecords(
+        record: TemporalAttributeRecord, records: List<TemporalAttributeRecord>, key: (Value) -> Any
+    ): List<TemporalAttributeRecord> {
+        val proposed = key(record.value())
+        return records.filter {
+            it.code != record.code && it.basisCode == record.basisCode && it.phase == record.phase &&
+                key(it.value()) != proposed
+        }
     }
 
     private suspend fun requireCalendar(code: String) {
