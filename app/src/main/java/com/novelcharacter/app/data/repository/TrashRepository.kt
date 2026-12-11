@@ -43,6 +43,7 @@ import com.novelcharacter.app.data.model.NovelFieldValue
 import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
+import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
@@ -348,7 +349,11 @@ class TrashRepository(
                 .map { it.code }.filter { it.isNotBlank() },
             revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP },
             colorOverrides = colorOverrides,
-            overrideFieldScope = scope
+            overrideFieldScope = scope,
+            temporalRecordRevisions = if (kind == TrashSnapshot.KIND_DELETE) {
+                db.temporalRecordDao().recordsForCharacter(character.id)
+                    .takeIf { it.isNotEmpty() }?.associate { it.code to it.revision }
+            } else null
         )
         insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
     }
@@ -1906,6 +1911,7 @@ class TrashRepository(
         val relationships: List<PlannedRelationship>,
         val memberships: List<FactionMembership>,
         val eventIds: List<Long>,
+        val temporalRecords: List<TemporalAttributeRecord>,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -2212,6 +2218,21 @@ class TrashRepository(
             }
         }
 
+        val temporalRevisions = if (mode == CharacterRestoreMode.REVIVE) data.temporalRecordRevisions.orEmpty() else emptyMap()
+        val detached = SqlInChunks.flat(temporalRevisions.keys, query = db.temporalRecordDao()::recordsByCode).filter {
+            it.characterId == null && it.characterCode == data.character.code && it.revision == temporalRevisions[it.code]
+        }
+        val temporalFields = SqlInChunks.flat(detached.mapNotNull { it.fieldDefinitionId }.distinct(),
+            query = db.fieldDefinitionDao()::getFieldsByIds).associateBy { it.id }
+        val temporalUniverse = if (detached.isNotEmpty() && novelId != RestoreTally.PENDING_ID) {
+            novelId?.let { db.novelDao().getNovelById(it)?.universeId }
+        } else null
+        val temporalRecords = detached.filter { record ->
+            val field = temporalFields[record.fieldDefinitionId]
+            field != null && field.entityType == FieldDefinition.ENTITY_CHARACTER && field.universeId == temporalUniverse &&
+                (novelId == null || novelId != RestoreTally.PENDING_ID)
+        }
+
         return CharacterPlan(
             data = data,
             novelId = novelId,
@@ -2220,6 +2241,7 @@ class TrashRepository(
             relationships = plannedRelationships,
             memberships = plannedMemberships,
             eventIds = plannedEvents.toList(),
+            temporalRecords = temporalRecords,
             losses = RestoreLossCounts(
                 fieldValues = skippedFieldValues,
                 mergedFieldValues = mergedFieldValues,
@@ -2231,6 +2253,7 @@ class TrashRepository(
                 changeEvents = clearedChangeEvents,
                 novelCleared = novelCleared,
                 nameBankLinks = lostNameBankLinks,
+                temporalRecordLinks = temporalRevisions.size - temporalRecords.size,
                 colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
@@ -2316,6 +2339,12 @@ class TrashRepository(
         // 같은 작업의 뒤 항목이 옛 코드로 이것을 찾을 수 있게 등록한다 — code가 재발급됐다면
         // 등록하지 않을 경우 뒤 항목이 살아 있던 남의 엔티티에 붙는다(오배정).
         session?.record(TrashSnapshot.TYPE_CHARACTER, data.character.code, targetId)
+
+        if (character.code == data.character.code) {
+            for (record in plan.temporalRecords) {
+                db.temporalRecordDao().updateRecord(record.copy(characterId = targetId, revision = record.revision + 1))
+            }
+        }
 
         db.characterFieldValueDao().insertAll(
             plan.fieldValues.map { it.copy(id = 0, characterId = targetId) }
@@ -2413,7 +2442,9 @@ class TrashRepository(
             restoredName = data.character.name,
             losses = plan.losses.copy(
                 duplicateRelationshipChanges = duplicateChanges,
-                nameBankLinks = lostNameBankLinks
+                nameBankLinks = lostNameBankLinks,
+                temporalRecordLinks = plan.losses.temporalRecordLinks +
+                    if (character.code != data.character.code) plan.temporalRecords.size else 0
             ),
             relinkedByCode = plan.relinkedByCode,
             duplicateRelationships = duplicateRelationships

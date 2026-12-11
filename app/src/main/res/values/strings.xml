@@ -756,6 +756,7 @@
     <string name="trash_restore_blocked_exists_grade_system">같은 등급 체계가 이미 있어 복원하지 않았습니다. 그 사이 다시 만든 것으로 보이며, 덮어쓰면 지금 체계를 잃게 됩니다.\n휴지통 항목은 그대로 남습니다 — 지금 체계와 비교한 뒤 필요하면 그쪽을 정리하고 다시 복원하세요.</string>
     <string name="trash_restore_blocked_exists_duel_axis">같은 대결 축이 이미 있어 복원하지 않았습니다. 그 사이 다시 만든 것으로 보이며, 덮어쓰면 지금 축과 쌓인 판을 잃게 됩니다.\n휴지통 항목은 그대로 남습니다 — 지금 축과 비교한 뒤 필요하면 그쪽을 정리하고 다시 복원하세요.</string>
     <string name="trash_skip_name_bank">- 이름 은행 사용 표시 %1$d개 (항목이 삭제됐거나 다른 캐릭터가 사용 중)</string>
+    <string name="trash_skip_temporal_links">- 연결하지 못한 시점 기록 %1$d개 (원본 또는 필드 참조가 달라짐)</string>
     <string name="trash_restore_legacy_note">\n※ 구버전 백업이라 안정 식별자가 없어 일부 참조는 id로만 판단했습니다.</string>
     <string name="trash_restore_note_title">복원 결과</string>
     <string name="trash_restore_reverted_supplement">되돌리면서 세력 소속 %1$d건과 상태변화 이력 %2$d건을 함께 되살렸습니다</string>

@@ -7,6 +7,7 @@ import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
@@ -17,6 +18,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.InvalidOr
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.data.repository.TrashRepository
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -264,6 +266,36 @@ class TemporalRecordRepositoryTest {
         } finally {
             destination.close()
         }
+    }
+
+    @Test fun characterTrashRevivalReattachesOnlyUnchangedTemporalRecords() = runBlocking {
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        val ownerRepository = CharacterRepository(
+            db, db.characterDao(), db.characterFieldValueDao(), db.characterStateChangeDao(),
+            db.characterTagDao(), db.characterRelationshipDao(), db.nameBankDao()
+        )
+        val before = Time.PeriodEnd("local", Date(2))
+        val after = Time.PeriodEnd("local", Date(4))
+        val expected = repo.create("attached", target, Kind.CHANGE, Content(before, Value.Text("Flame")))
+        repo.create("changed-after-delete", target, Kind.OBSERVATION, Content(after, Value.Text("Ignis")))
+        ownerRepository.deleteCharacter(character)
+        assertNull(db.temporalRecordDao().record("attached")?.characterId)
+        val retired = repo.withdraw("changed-after-delete", 0)
+        db.characterDao().insert(Character(id = target.characterId, name = "Flame", code = "different-person"))
+
+        val operationKey = db.trashSnapshotDao().getOperationsOldestFirst().single().opKey
+        val trash = TrashRepository(db)
+        val preview = trash.previewOperation(operationKey).single()
+        assertEquals(1, preview.losses.temporalRecordLinks)
+        val result = trash.restoreOperation(operationKey)
+        assertTrue(result.failed.isEmpty())
+        assertEquals(1, result.losses.temporalRecordLinks)
+        val revived = checkNotNull(db.characterDao().getCharacterByCode(character.code))
+        assertTrue(revived.id != target.characterId)
+        assertEquals(expected.copy(characterId = revived.id, revision = 1), db.temporalRecordDao().record("attached"))
+        assertEquals(retired, db.temporalRecordDao().record("changed-after-delete"))
+        val value = repo.resolve(target.copy(characterId = revived.id), after) as Result.Determined
+        assertEquals(Value.Text("Flame"), value.value)
     }
 
     private suspend inline fun <reified E : Throwable> failure(block: () -> Any?): E {

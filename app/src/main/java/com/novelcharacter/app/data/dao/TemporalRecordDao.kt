@@ -62,6 +62,12 @@ abstract class TemporalRecordDao {
     """)
     abstract suspend fun activeRecords(characterId: Long, fieldId: Long): List<TemporalAttributeRecord>
 
+    @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId")
+    abstract suspend fun recordsForCharacter(characterId: Long): List<TemporalAttributeRecord>
+
+    @Query("SELECT * FROM temporal_attribute_records WHERE code IN (:codes)")
+    abstract suspend fun recordsByCode(codes: List<String>): List<TemporalAttributeRecord>
+
     @Query("SELECT * FROM temporal_attribute_records WHERE basisCode IN (:basisCodes)")
     abstract suspend fun recordsOn(basisCodes: List<String>): List<TemporalAttributeRecord>
 

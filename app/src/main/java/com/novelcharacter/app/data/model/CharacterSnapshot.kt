@@ -69,5 +69,7 @@ data class CharacterSnapshot(
      * 백업 상태로 교체되고(백업에 짝이 없으면 지운다 = "색 없음"), 범위 밖은 건드리지 않는다.
      * null(옛 페이로드·삭제 백업) = 짝을 건드리지 않는다.
      */
-    val overrideFieldScope: List<Long>? = null
+    val overrideFieldScope: List<Long>? = null,
+    /** Stable codes and revisions of time records detached by this character's deletion. */
+    val temporalRecordRevisions: Map<String, Long>? = null
 )

@@ -596,6 +596,9 @@ class TrashFragment : Fragment() {
         if (losses.nameBankLinks > 0) {
             details.add(getString(R.string.trash_skip_name_bank, losses.nameBankLinks))
         }
+        if (losses.temporalRecordLinks > 0) {
+            details.add(getString(R.string.trash_skip_temporal_links, losses.temporalRecordLinks))
+        }
         return details.joinToString("\n")
     }
 
