@@ -73,7 +73,12 @@ import com.novelcharacter.app.data.dao.CharacterColorOverrideDao
 import com.novelcharacter.app.data.dao.NovelColorOverrideDao
 import com.novelcharacter.app.data.dao.EventColorOverrideDao
 import com.novelcharacter.app.data.dao.ColorNameMemoryDao
+import com.novelcharacter.app.data.dao.TemporalRecordDao
 import com.novelcharacter.app.data.model.ColorNameMemory
+import com.novelcharacter.app.data.model.TemporalAttributeRecord
+import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.CharacterColorOverride
 import com.novelcharacter.app.data.model.NovelColorOverride
 import com.novelcharacter.app.data.model.EventColorOverride
@@ -130,9 +135,13 @@ import com.novelcharacter.app.util.stringOr
         CharacterColorOverride::class,
         NovelColorOverride::class,
         EventColorOverride::class,
-        ColorNameMemory::class
+        ColorNameMemory::class,
+        TemporalCalendar::class,
+        TemporalBasis::class,
+        TemporalOrderLink::class,
+        TemporalAttributeRecord::class
     ],
-    version = 64,
+    version = 65,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -172,6 +181,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun novelColorOverrideDao(): NovelColorOverrideDao
     abstract fun eventColorOverrideDao(): EventColorOverrideDao
     abstract fun colorNameMemoryDao(): ColorNameMemoryDao
+    abstract fun temporalRecordDao(): TemporalRecordDao
 
     companion object {
         private const val TAG = "AppDatabase"
@@ -2440,14 +2450,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * **주인의 색** (2026.12.05 사용자 요청, 설계 `docs/color_owner_override_design_2026-12.md` 3장) —
-         * 캐릭터·작품·사건마다 한 색상 필드의 한 칸·한 말에 붙인 색. 표 셋, 각자 주인 FK CASCADE와
-         * 필드 FK CASCADE. 새 표만 만들므로 기존 행은 건드리지 않는다.
-         *
-         * SQL은 Room이 내보낸 `schemas/.../63.json`의 `createSql`과 글자까지 같아야 한다 —
-         * 다르면 열 때 스키마 검증이 실패한다.
-         */
+        private val MIGRATION_64_65 = object : Migration(64, 65) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Pass existing rows through unchanged. Only explicitly authored records use the new tables.
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_calendars (
+                        code TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_bases (
+                        code TEXT NOT NULL PRIMARY KEY, calendarCode TEXT,
+                        kind TEXT NOT NULL, year INTEGER, month INTEGER, day INTEGER, periodKey TEXT,
+                        revision INTEGER NOT NULL,
+                        FOREIGN KEY(calendarCode) REFERENCES temporal_calendars(code)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_temporal_bases_calendarCode_periodKey ON temporal_bases (calendarCode, periodKey)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_order_links (
+                        code TEXT NOT NULL PRIMARY KEY, earlierBasisCode TEXT NOT NULL, earlierPhase TEXT NOT NULL,
+                        laterBasisCode TEXT NOT NULL, laterPhase TEXT NOT NULL, revision INTEGER NOT NULL,
+                        withdrawn INTEGER NOT NULL,
+                        FOREIGN KEY(earlierBasisCode) REFERENCES temporal_bases(code),
+                        FOREIGN KEY(laterBasisCode) REFERENCES temporal_bases(code)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_order_links_earlierBasisCode ON temporal_order_links (earlierBasisCode)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_order_links_laterBasisCode ON temporal_order_links (laterBasisCode)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_attribute_records (
+                        code TEXT NOT NULL PRIMARY KEY, characterId INTEGER, characterCode TEXT NOT NULL,
+                        fieldDefinitionId INTEGER, fieldKeyAtCreation TEXT NOT NULL, fieldUniverseCode TEXT,
+                        basisCode TEXT NOT NULL, phase TEXT NOT NULL, kind TEXT NOT NULL, valueKind TEXT NOT NULL,
+                        rawText TEXT, note TEXT NOT NULL, revision INTEGER NOT NULL, withdrawn INTEGER NOT NULL,
+                        FOREIGN KEY(characterId) REFERENCES characters(id) ON DELETE SET NULL,
+                        FOREIGN KEY(fieldDefinitionId) REFERENCES field_definitions(id) ON DELETE SET NULL,
+                        FOREIGN KEY(basisCode) REFERENCES temporal_bases(code)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_attribute_records_characterId_fieldDefinitionId_withdrawn ON temporal_attribute_records (characterId, fieldDefinitionId, withdrawn)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_attribute_records_fieldDefinitionId ON temporal_attribute_records (fieldDefinitionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_attribute_records_basisCode ON temporal_attribute_records (basisCode)")
+            }
+        }
+
         /**
          * 자동 색 기억(설계 docs/color_name_memory_design_2026-12.md 2장) — 색 사전이 말에 처음 답한 색.
          * 새 표 하나뿐이다. 채우기는 앱이 켜질 때 저장된 색상 값을 훑어 한다(3장) — SQL로는 사전을 읽을 수 없다.
@@ -2461,6 +2508,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 주인의 색. 캐릭터·작품·사건마다 한 색상 필드의 한 칸·한 말에 붙인 색.
+         * 주인과 필드 FK는 CASCADE이며 기존 행은 바꾸지 않는다.
+         */
         private val MIGRATION_62_63 = object : Migration(62, 63) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 for ((table, owner, parent) in listOf(
@@ -2549,7 +2600,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_60_61,
             MIGRATION_61_62,
             MIGRATION_62_63,
-            MIGRATION_63_64
+            MIGRATION_63_64,
+            MIGRATION_64_65
         )
 
         fun getDatabase(context: Context): AppDatabase {

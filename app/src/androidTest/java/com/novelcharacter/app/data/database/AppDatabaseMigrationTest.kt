@@ -47,6 +47,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppDatabaseMigrationTest {
 
+    @Test fun temporalTablesKeepLegacyZeroAndOriginalText() {
+        helper.createDatabase(TEST_DB, 64).use { old ->
+            old.execSQL("""INSERT INTO characters
+                (id, name, firstName, lastName, anotherName, imagePaths, representativeImagePath,
+                 createdAt, updatedAt, memo, code, displayOrder, isPinned)
+                VALUES (1, 'Flame', '', '', '', '[]', '', 1, 1, '', 'char-flame', 0, 0)""")
+            old.execSQL("""INSERT INTO character_state_changes
+                (characterId, year, fieldKey, newValue, description, createdAt, code)
+                VALUES (1, 0, 'form', '  Ignis ', '  note ', 2, 'legacy-form')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 65, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT year, month, day, newValue, description, code FROM character_state_changes").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertTrue(it.isNull(1) && it.isNull(2))
+                assertEquals("  Ignis ", it.getString(3))
+                assertEquals("  note ", it.getString(4))
+                assertEquals("legacy-form", it.getString(5))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations
