@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
@@ -20,9 +21,11 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import com.novelcharacter.app.util.TemporalValueComparison
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -104,6 +107,34 @@ class TemporalRecordRepositoryTest {
         assertTrue(repo.resolve(target, boundary).constraints.isEmpty())
         repo.restore("change", 1)
         assertEquals(Value.Clear, (repo.resolve(target, Time.Occurrence(occurrence.code)) as Result.Determined).value)
+    }
+
+    @Test fun numericalMeaningIsSharedByTheConflictGateAndTheResolver() = runBlocking {
+        val fieldId = db.fieldDefinitionDao().insert(field.copy(key = "power", type = FieldType.NUMBER.name))
+        val numeric = target.copy(fieldId = fieldId)
+        val boundary = Time.PeriodEnd("local", Date(10))
+        repo.create("change", numeric, Kind.CHANGE, Content(boundary, Value.Text("20.00")))
+        repo.create("confirmation", numeric, Kind.OBSERVATION, Content(boundary, Value.Text(" 20 ")))
+        val result = repo.resolve(numeric, boundary) as Result.Determined
+        assertEquals(setOf("change", "confirmation"), result.records)
+        assertEquals("20.00", db.temporalRecordDao().record("change")?.rawText)
+        assertEquals(" 20 ", db.temporalRecordDao().record("confirmation")?.rawText)
+        val review = failure<ConflictReview> {
+            repo.create("disputed", numeric, Kind.OBSERVATION, Content(boundary, Value.Unknown))
+        }
+        assertEquals(mapOf("change" to 0L, "confirmation" to 0L), review.records)
+    }
+
+    @Test fun typedComparisonKeepsListOrderColorSlotsAndEmptyStates() {
+        val list = TemporalValueComparison(field.copy(type = FieldType.MULTI_TEXT.name))
+        assertEquals(list.key(Value.Text("Fire, Ice")), list.key(Value.Text("Fire,Ice")))
+        assertNotEquals(list.key(Value.Text("Fire, Ice")), list.key(Value.Text("Ice, Fire")))
+        assertNotEquals(list.key(Value.Text("")), list.key(Value.Clear))
+
+        val color = TemporalValueComparison(field.copy(type = FieldType.COLOR.name, config = """{"color":{"mode":"slots"}}"""))
+        assertEquals(color.key(Value.Text("Hair: #Fa0")), color.key(Value.Text("Hair: #FFAA00")))
+        assertNotEquals(color.key(Value.Text("Hair: #FA0")), color.key(Value.Text("Eyes: #FA0")))
+        assertNotEquals(color.key(Value.Text("Hair: amber")), color.key(Value.Text("Hair: #FA0")))
     }
 
     @Test fun removingOwnersRetainsTheRawFactWithoutAttachingToReplacementField() = runBlocking {

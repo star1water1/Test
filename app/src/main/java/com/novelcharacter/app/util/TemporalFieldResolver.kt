@@ -57,7 +57,8 @@ object TemporalFieldResolver {
         query: Boundary,
         facts: List<Fact>,
         anchors: Map<String, Anchor>,
-        order: List<Before> = emptyList()
+        order: List<Before> = emptyList(),
+        valueKey: (Value) -> Any = { it }
     ): Result {
         val factsByBoundary = facts.groupBy { it.at }
         val scope = selectScope(factsByBoundary.keys + query, order)
@@ -112,18 +113,21 @@ object TemporalFieldResolver {
         }
 
         val conflicts = linkedMapOf<Boundary, List<Alternative>>()
-        val values = linkedMapOf<Value, MutableSet<String>>()
-        if (definiteIds.isEmpty()) values[Value.NoRecord] = linkedSetOf()
+        val values = linkedMapOf<Any, Pair<Value, MutableSet<String>>>()
+        if (definiteIds.isEmpty()) values[valueKey(Value.NoRecord)] = Value.NoRecord to linkedSetOf()
         for (boundary in possible) {
-            val claims = factsByBoundary.getValue(boundary).groupBy { it.value }
+            val claims = factsByBoundary.getValue(boundary).groupBy { valueKey(it.value) }
             if (claims.size > 1) {
-                conflicts[boundary] = claims.map { (value, records) -> Alternative(value, records.mapTo(linkedSetOf()) { it.code }) }
+                conflicts[boundary] = claims.values.map { records ->
+                    Alternative(records.first().value, records.mapTo(linkedSetOf()) { it.code })
+                }
             } else {
-                val (value, records) = claims.entries.single()
-                records.mapTo(values.getOrPut(value) { linkedSetOf() }) { it.code }
+                val (key, records) = claims.entries.single()
+                val (_, codes) = values.getOrPut(key) { records.first().value to linkedSetOf() }
+                records.mapTo(codes) { it.code }
             }
         }
-        val alternatives = values.map { (value, codes) -> Alternative(value, codes.toSet()) }
+        val alternatives = values.values.map { (value, codes) -> Alternative(value, codes.toSet()) }
         return when {
             conflicts.isNotEmpty() -> Result.Conflict(conflicts, alternatives, constraintCodes)
             alternatives.size == 1 -> alternatives.single().let { Result.Determined(it.value, it.records, constraintCodes) }

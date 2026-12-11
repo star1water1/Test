@@ -19,6 +19,7 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import com.novelcharacter.app.util.TemporalValueComparison
 import java.util.UUID
 
 /** Transaction boundary for new ordinary-field facts. Legacy rows and profile projections have separate lifecycles. */
@@ -33,7 +34,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class Content(val time: Time, val value: Value, val note: String = "")
     data class ConcurrentEdit(val code: String) : IllegalStateException(code)
-    data class ConflictReview(val proposed: TemporalAttributeRecord, val records: Map<String, Long>) : IllegalStateException()
+    data class ConflictReview(
+        val proposed: TemporalAttributeRecord,
+        val records: Map<String, Long>,
+        val field: FieldDefinition,
+        val basisRevision: Long
+    ) : IllegalStateException()
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
     class BackupConflict : IllegalStateException()
 
@@ -65,7 +71,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             if (current != record) throw ConcurrentEdit(code)
             return@withTransaction current
         }
-        requireReviewedConflict(record, target, reviewedConflict)
+        requireReviewedConflict(record, target, field, reviewedConflict)
         dao.insertRecord(record)
         record
     }
@@ -79,14 +85,14 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = requireRevision(code, expectedRevision)
         require(!current.withdrawn)
         val target = current.target()
-        requireTarget(target)
+        val (_, field) = requireTarget(target)
         val (basis, phase) = storeTime(content.time)
         val revised = current.copy(
             basisCode = basis.code, phase = phase, valueKind = content.value.kind(),
             rawText = (content.value as? Value.Text)?.raw, note = content.note
         )
         if (revised == current) return@withTransaction current
-        requireReviewedConflict(revised, target, reviewedConflict)
+        requireReviewedConflict(revised, target, field, reviewedConflict)
         revised.copy(revision = current.revision + 1).also { dao.updateRecord(it) }
     }
 
@@ -104,8 +110,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = requireRevision(code, expectedRevision)
         require(current.withdrawn)
         val target = current.target()
-        requireTarget(target)
-        requireReviewedConflict(current, target, reviewedConflict)
+        val (_, field) = requireTarget(target)
+        requireReviewedConflict(current, target, field, reviewedConflict)
         current.copy(withdrawn = false, revision = current.revision + 1).also { dao.updateRecord(it) }
     }
 
@@ -133,7 +139,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = db.withTransaction {
-        requireTarget(target)
+        val (_, field) = requireTarget(target)
         val records = dao.activeRecords(target.characterId, target.fieldId)
         val codes = records.mapTo(linkedSetOf()) { it.basisCode }
         val query = when (time) {
@@ -150,7 +156,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             }
             is Time.NewOccurrence -> error("An occurrence must exist before it can be queried")
         }
-        loadGraph(codes).resolve(query, records)
+        loadGraph(codes).resolve(query, records, TemporalValueComparison(field)::key)
     }
 
     suspend fun backupSnapshot(): TemporalBackupSnapshot = db.withTransaction { readBackupSnapshot() }
@@ -260,15 +266,19 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun requireReviewedConflict(
         record: TemporalAttributeRecord,
         target: Target,
+        field: FieldDefinition,
         reviewed: ConflictReview?
     ) {
+        val comparison = TemporalValueComparison(field)
+        val proposedKey = comparison.key(record.value())
         val conflicts = dao.activeRecords(target.characterId, target.fieldId).filter {
-            it.code != record.code && it.basisCode == record.basisCode && it.phase == record.phase && it.value() != record.value()
+            it.code != record.code && it.basisCode == record.basisCode && it.phase == record.phase &&
+                comparison.key(it.value()) != proposedKey
         }.associate { it.code to it.revision }
         if (conflicts.isEmpty() && reviewed == null) return
-        if (reviewed == null || reviewed.proposed != record || reviewed.records != conflicts) {
-            throw ConflictReview(record, conflicts)
-        }
+        val basisRevision = checkNotNull(dao.basis(record.basisCode)).revision
+        val expected = ConflictReview(record, conflicts, field, basisRevision)
+        if (reviewed != expected) throw expected
     }
 
     private suspend fun requireCalendar(code: String) {
@@ -321,7 +331,11 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private class Graph(private val bases: Map<String, TemporalBasis>, private val links: Set<TemporalOrderLink>) {
         val basisCodes: Set<String> get() = bases.keys
 
-        fun resolve(query: Boundary, records: List<TemporalAttributeRecord>): TemporalFieldResolver.Result =
+        fun resolve(
+            query: Boundary,
+            records: List<TemporalAttributeRecord>,
+            valueKey: (Value) -> Any = { it }
+        ): TemporalFieldResolver.Result =
             TemporalFieldResolver.resolve(
                 query,
                 records.map { TemporalFieldResolver.Fact(it.code, it.kind, bases.getValue(it.basisCode).boundary(it.phase), it.value()) },
@@ -332,7 +346,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                         it.code, bases.getValue(it.earlierBasisCode).boundary(it.earlierPhase),
                         bases.getValue(it.laterBasisCode).boundary(it.laterPhase)
                     )
-                }
+                },
+                valueKey
             )
     }
 }
