@@ -2937,6 +2937,7 @@
     <string name="batch_filter_by_field">필드값별</string>
     <string name="batch_filter_add_to_selection">기존 선택에 추가</string>
     <string name="batch_filter_replace_selection">선택 교체</string>
+    <string name="batch_note_held_profiles">시점 기록의 자동 반영이 멈춘 캐릭터 %1$d명</string>
     <string name="batch_op_result_pin">고정 설정</string>
     <string name="batch_op_result_unpin">고정 해제</string>
     <string name="batch_op_result_change_novel">작품 변경</string>

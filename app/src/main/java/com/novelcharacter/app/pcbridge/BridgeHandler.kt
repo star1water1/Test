@@ -160,12 +160,32 @@ internal object BridgeHandler {
                 .put("preserved", outcome.preserved)
                 .put("keptGlobal", outcome.keptGlobal)
                 .put("updatedColorFields", JSONObject(outcome.updatedColorFields))
+                .put("phoneKept", outcome.phoneKept)
+                .put("differing", JSONArray(outcome.differing))
+                .put("formChanged", outcome.formChanged)
+                .put("base", outcome.base)
         )
+
+        is BridgeData.SaveOutcome.Conflicted -> {
+            val arr = JSONArray()
+            for (c in outcome.conflicts) {
+                arr.put(JSONObject().put("key", c.key).put("label", c.label).put("phone", c.phone).put("pc", c.pc)
+                    .put("placeable", c.placeable))
+            }
+            json(409, JSONObject().put("gate", BridgeMerge.GATE).put("items", arr))
+        }
+
+        BridgeData.SaveOutcome.Busy ->
+            json(409, JSONObject().put("message", "휴대폰에서 같은 캐릭터를 저장하고 있습니다. 잠시 뒤 다시 저장해 주십시오."))
 
         BridgeData.SaveOutcome.NotFound -> json(404, JSONObject().put("message", "그 캐릭터가 없습니다."))
 
         is BridgeData.SaveOutcome.BadBody ->
-            json(400, JSONObject().put("message", "보낸 내용을 읽지 못했습니다.").put("what", outcome.what))
+            json(400, JSONObject().put("message", when (outcome.what) {
+                "base" -> "이 화면은 앱이 바뀌기 전에 열렸습니다. 고친 내용을 따로 적어 두고 화면을 새로 고쳐 주십시오."
+                "novel" -> "고른 작품이 휴대폰에서 지워졌습니다. 다른 작품을 골라 주십시오."
+                else -> "보낸 내용을 읽지 못했습니다."
+            }).put("what", outcome.what))
 
         is BridgeData.SaveOutcome.Restricted -> {
             val arr = JSONArray()

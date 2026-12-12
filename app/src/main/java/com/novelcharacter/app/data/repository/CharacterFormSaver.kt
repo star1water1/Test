@@ -26,9 +26,12 @@ class CharacterFormSaver(
         leavingUniverse: Boolean,
         colorNames: Map<Long, Map<String, String>> = emptyMap(),
         /** 폼의 저장 전 짝(설계 color_owner_override 6-1-1) — 값과 같은 트랜잭션에서 적는다. */
-        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList()
+        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList(),
+        /** 쓰기 직전에 같은 트랜잭션에서 돈다. 던지면 아무것도 쓰지 않는다. */
+        beforeWrite: suspend () -> Unit = {}
     ): Saved {
         val saved = db.withTransaction {
+            beforeWrite()
             // This synchronizer belongs to this transaction. A shared synchronizer can hold its
             // mutex while waiting for Room, producing the inverse lock order of an atomic form save.
             val semantic = SemanticFieldSyncHelper(characters, universes, novels)

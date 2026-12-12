@@ -95,7 +95,10 @@ class TemporalProfileTest {
 
     @Test fun aValueTypedByTheAuthorWaitsUntilItAgreesWithTheRecordsOrIsReplaced() = runBlocking {
         repo.followRecords(read(field))
+        assertEquals(0, repo.countHeldProfiles(listOf(field.characterId), field.fieldId))
         type("Torch")
+        assertEquals(1, repo.countHeldProfiles(listOf(field.characterId, 999_999), field.fieldId))
+        assertEquals(0, repo.countHeldProfiles(listOf(field.characterId), field.fieldId + 1))
         standardYear(20)
         assertTrue(repo.reflectProfiles().isEmpty())
         assertEquals("Torch", value())

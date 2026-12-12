@@ -1120,6 +1120,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         }
     }.distinctUntilChanged()
 
+    /** How many of these characters keep this field's profile value over the recorded one. */
+    suspend fun countHeldProfiles(characterIds: List<Long>, fieldId: Long): Int = db.withTransaction {
+        val links = SqlInChunks.flat(characterIds, query = dao::profileLinksFor).filter { it.fieldDefinitionId == fieldId }
+        readProfiles(links.map { it.target() }, links).count { it.held }
+    }
+
     suspend fun readProfile(target: Target): ProfileReading? = db.withTransaction {
         readProfiles(listOf(target), dao.profileLinksFor(listOf(target.characterId))).singleOrNull()
     }

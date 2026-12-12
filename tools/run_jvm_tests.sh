@@ -472,6 +472,7 @@ $MAIN/pcbridge/BridgeAccessPolicy.kt
 $MAIN/pcbridge/BridgeRoute.kt
 $MAIN/pcbridge/BridgeImageRef.kt
 $MAIN/pcbridge/BridgeForm.kt
+$MAIN/pcbridge/BridgeMerge.kt
 $MAIN/pcbridge/BridgeRelationships.kt
 $MAIN/pcbridge/BridgeWeb.kt
 $STUBS/StatsHarnessStubs.kt
@@ -829,6 +830,7 @@ $TEST/pcbridge/BridgeAccessPolicyTest.kt
 $TEST/pcbridge/BridgeRouteTest.kt
 $TEST/pcbridge/BridgeImageRefTest.kt
 $TEST/pcbridge/BridgeFormTest.kt
+$TEST/pcbridge/BridgeMergeTest.kt
 $TEST/pcbridge/BridgeRelationshipsTest.kt
 $TEST/data/RelationshipRulesTest.kt
 $TEST/pcbridge/BridgeWebTest.kt

@@ -141,6 +141,14 @@ class BridgeWebTest {
         )
     }
 
+    /** 비교 관문과 필드 키의 짝. 갈리면 선택 화면이 뜨지 않거나 비교 기준이 엉뚱한 칸에 남는다. */
+    @Test
+    fun conflictGateAndFieldPrefix_matchTheServer() {
+        assertTrue(BridgeWeb.JS.contains("body.gate === '" + BridgeMerge.GATE + "'"))
+        assertTrue(BridgeWeb.JS.contains("key.indexOf('" + BridgeMerge.KEY_FIELD + "') === 0"))
+        assertTrue(BridgeWeb.JS.contains("key.slice(" + BridgeMerge.KEY_FIELD.length + ")"))
+    }
+
     /** 본문 사유 코드(`what`)마다 화면 문구가 있어야 한다 — 없으면 코드가 그대로 보인다. */
     @Test
     fun relationshipWhatCodes_allHaveWording() {

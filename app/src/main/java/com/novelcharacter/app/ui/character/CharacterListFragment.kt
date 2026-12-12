@@ -550,8 +550,11 @@ class CharacterListFragment : Fragment() {
                     if (result.skipped > 0) {
                         parts.add(getString(R.string.batch_note_skipped, result.skipped))
                     }
+                    if (result.heldProfiles > 0) {
+                        parts.add(getString(R.string.batch_note_held_profiles, result.heldProfiles))
+                    }
                     val hasNotice = result.move.hasRemoval || result.move.keptGlobalValues > 0 ||
-                        result.syncFailures > 0 || result.skipped > 0
+                        result.syncFailures > 0 || result.skipped > 0 || result.heldProfiles > 0
                     Snackbar.make(
                         binding.root, parts.joinToString(" · "),
                         if (hasNotice) Snackbar.LENGTH_LONG else Snackbar.LENGTH_SHORT
@@ -569,6 +572,7 @@ class CharacterListFragment : Fragment() {
                     }
                     if (result.syncFailures > 0) detailParts.add(getString(R.string.result_batch_sync_warning, result.syncFailures))
                     if (result.skipped > 0) detailParts.add(getString(R.string.batch_note_skipped, result.skipped))
+                    if (result.heldProfiles > 0) detailParts.add(getString(R.string.batch_note_held_profiles, result.heldProfiles))
                     val summary = getString(R.string.result_batch_summary, opLabel, result.affectedCount)
                     val detail = detailParts.joinToString(" / ").ifBlank { null }
                     if (result.syncFailures > 0) {

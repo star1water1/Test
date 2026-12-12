@@ -322,6 +322,25 @@ object BridgeForm {
         return out
     }
 
+    /** 한 필드가 보낸 값을 저장할 글자로. 비었으면 빈 글자다. */
+    fun text(field: FieldDefinition, submitted: Submitted?): String =
+        collect(listOf(field), submitted?.let { mapOf(field.id to it) }.orEmpty(), 0L).firstOrNull()?.value.orEmpty()
+
+    /**
+     * 저장된 값을 입력칸에 담았다가 **고치지 않고 돌려받은** 글자.
+     *
+     * 브라우저는 한 줄 칸에서 줄바꿈을 지우고, 고르는 칸은 목록에 없는 값을 `비움`으로 보인다.
+     */
+    fun echo(field: FieldDefinition, stored: String): String = text(field, when (val input = viewFor(field, stored, null).input) {
+        is Input.Line -> Submitted.Text(singleLine(input.value))
+        is Input.Numeric -> Submitted.Text(input.value)
+        is Input.Choice -> Submitted.Text(input.value.takeIf { it in input.options }.orEmpty())
+        is Input.Parts -> Submitted.Parts(input.parts.map { singleLine(it.value) })
+        is Input.Readonly -> null
+    })
+
+    fun singleLine(value: String): String = value.filterNot { it == '\n' || it == '\r' }
+
     private fun mergeSlotColors(field: FieldDefinition, submitted: Submitted.SlotColors): String {
         val raw = submitted.raw.trim()
         if (field.fieldType != FieldType.COLOR) return raw

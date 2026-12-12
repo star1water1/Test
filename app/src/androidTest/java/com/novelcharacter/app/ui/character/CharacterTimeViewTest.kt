@@ -1486,7 +1486,15 @@ class CharacterTimeViewTest {
             Thread.sleep(25)
         }
         var label: String? = null
-        scenario.onActivity { label = contextLabel(it) }
-        fail("The expected time view was not rendered. Last context: $label")
+        var timeline: String? = null
+        scenario.onActivity { activity ->
+            label = contextLabel(activity)
+            timeline = navHost(activity).childFragmentManager.primaryNavigationFragment?.view?.let { view ->
+                val list = view.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.timelineRecyclerView) ?: return@let null
+                "${view.findViewById<MaterialToolbar>(R.id.toolbar)?.title}, search '${view.findViewById<EditText>(R.id.searchEdit)?.text}', " +
+                    "${list.adapter?.itemCount} rows shown=${list.isShown}, '${view.findViewById<TextView>(R.id.emptyTitle)?.text}'"
+            }
+        }
+        fail("The expected time view was not rendered. Last context: $label. Timeline: $timeline")
     }
 }
