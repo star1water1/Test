@@ -1122,8 +1122,21 @@ class CharacterTimeViewTest {
         instrumentation.waitForIdleSync()
     }
 
+    /** A list dialog renders only the rows that fit, so on a small screen a later option exists only after scrolling. */
+    private fun scrollDialogList(forward: Boolean): Boolean {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        fun lists(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            if (node.isScrollable && node.className == "android.widget.ListView") yield(node)
+            for (index in 0 until node.childCount) node.getChild(index)?.let { yieldAll(lists(it)) }
+        }
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        return lists(root).firstOrNull()?.performAction(action) == true
+    }
+
     private fun awaitAccessibilityText(text: String, matchWhole: Boolean = true): AccessibilityNodeInfo {
         val deadline = SystemClock.elapsedRealtime() + 5_000
+        val scrollFrom = SystemClock.elapsedRealtime() + 600
+        var forward = true
         while (SystemClock.elapsedRealtime() < deadline) {
             instrumentation.uiAutomation.windows.asSequence()
                 .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
@@ -1135,6 +1148,11 @@ class CharacterTimeViewTest {
                     } == true
                 }
                 ?.let { return it }
+            // The option may simply not be drawn yet, so a list passed over while waiting is swept back again.
+            if (SystemClock.elapsedRealtime() >= scrollFrom) {
+                if (!scrollDialogList(forward)) forward = !forward
+                Thread.sleep(160)
+            }
             Thread.sleep(40)
         }
         error("The dialog option was not available: $text")
