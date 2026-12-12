@@ -70,6 +70,31 @@
             android:layout_height="wrap_content"
             android:visibility="gone" />
 
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/followRecords"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/temporal_profile_follow"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/followStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.App.Body"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/useRecordedValue"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_profile_use_recorded"
+            android:visibility="gone" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/resolveHistoryWorkYear"
             style="@style/Widget.App.Button.Outlined"

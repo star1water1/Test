@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
@@ -1216,6 +1217,63 @@ class CharacterTimeViewTest {
             }
         } finally {
             images.forEach { it.delete() }
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
+    fun aRecordedValueReachesTheProfileOnlyAfterItIsTurnedOn() = runBlocking {
+        val context = instrumentation.targetContext
+        val suffix = UUID.randomUUID().toString()
+        val universe = Universe(name = "Follow $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val novel = Novel(title = "Follow", universeId = universeId, standardYear = 4)
+        val novelId = db.novelDao().insert(novel)
+        val fieldId = db.fieldDefinitionDao().insert(FieldDefinition(universeId = universeId, key = "form", name = "Form", type = "TEXT"))
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId))
+        db.characterFieldValueDao().insert(CharacterFieldValue(characterId = characterId, fieldDefinitionId = fieldId, value = "Ember"))
+        val calendar = "follow-$suffix"
+        val repo = TemporalRecordRepository(db)
+        fun saved() = runBlocking { db.characterFieldValueDao().getValue(characterId, fieldId)?.value }
+        fun toggle(activity: MainActivity) = historyView(activity)?.findViewById<CompoundButton>(R.id.followRecords)
+        fun status(activity: MainActivity) = historyView(activity)?.findViewById<TextView>(R.id.followStatus)?.text?.toString().orEmpty()
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "Follow clock"))))
+            for ((year, value) in listOf(1 to "Spark", 9 to "Blaze")) repo.create("follow-$year-$suffix", Target(characterId, fieldId),
+                Kind.CHANGE, Content(Time.PeriodEnd(calendar, Date(year)), Value.Text(value)))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { toggle(it)?.isShown == true && toggle(it)?.isChecked == false }
+                assertEquals("Ember", saved())
+                scenario.onActivity { toggle(it)!!.performClick() }
+                clickAccessibilityText(context.getString(R.string.temporal_profile_replace))
+                await(scenario) { toggle(it)?.isChecked == true && saved() == "Spark" }
+
+                db.novelDao().update(checkNotNull(db.novelDao().getNovelById(novelId)).copy(standardYear = 9))
+                await(scenario) { saved() == "Blaze" && status(it) == context.getString(R.string.temporal_profile_following, 9) }
+
+                db.characterFieldValueDao().update(checkNotNull(db.characterFieldValueDao().getValue(characterId, fieldId)).copy(value = "Torch"))
+                await(scenario) { activity ->
+                    "Torch" in status(activity) && historyView(activity)!!.findViewById<View>(R.id.useRecordedValue).isShown &&
+                        activity.findViewById<TextView>(R.id.btnTemporalHistory).text ==
+                            context.getString(R.string.temporal_profile_held_count, 1)
+                }
+                assertEquals("Torch", saved())
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.useRecordedValue).performClick()) }
+                clickAccessibilityText(context.getString(R.string.temporal_profile_replace))
+                await(scenario) { saved() == "Blaze" && !historyView(it)!!.findViewById<View>(R.id.useRecordedValue).isShown }
+            }
+        } finally {
             db.withTransaction {
                 val sqlite = db.openHelper.writableDatabase
                 sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))

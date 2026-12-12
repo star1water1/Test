@@ -65,6 +65,10 @@ internal object WorldPackageTemporalTransfer {
             eventReferences = source.eventReferences?.map { reference ->
                 reference.copy(recordCode = records.getValue(reference.recordCode),
                     eventCode = if (reference.attached) events.getValue(reference.eventCode).code else reference.eventCode)
+            },
+            profileLinks = source.profileLinks?.map { link ->
+                link.copy(characterCode = characters.getValue(link.characterCode).code,
+                    fieldReference = link.fieldReference?.copy(universeCode = universeCode))
             }
         )
         TemporalRecordRepository(db).restoreWorldSnapshot(remapped, TemporalRecordRepository.SnapshotTargets(

@@ -43,6 +43,9 @@ data class TemporalName(val name: String = "", val lastName: String = "", val fi
     val displayName: String get() = Character(name = name, lastName = lastName, firstName = firstName).displayName
     val parts: List<String> get() = listOf(name, lastName, firstName)
 
+    /** A profile always has a main name; a record may give only the family and given names. */
+    fun forProfile(): TemporalName = if (name.isBlank()) copy(name = displayName) else this
+
     fun encode(): String = if (isBlank) "" else gson.toJson(parts)
 
     companion object {

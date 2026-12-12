@@ -12,6 +12,7 @@ data class WorldPackageTemporal(
     val images: List<String>? = null
 ) {
     val schemaVersion: Int get() = when {
+        !snapshot.profileLinks.isNullOrEmpty() -> WorldPackageEntries.PROFILE_LINK_SCHEMA_VERSION
         snapshot.hasCharacterAspects -> WorldPackageEntries.CHARACTER_ASPECT_SCHEMA_VERSION
         !snapshot.eventReferences.isNullOrEmpty() -> WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION
         else -> WorldPackageEntries.TEMPORAL_SCHEMA_VERSION

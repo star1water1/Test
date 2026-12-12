@@ -19,6 +19,10 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.catch
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -203,6 +207,17 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             if (!childFragmentManager.isStateSaved &&
                 childFragmentManager.findFragmentByTag(TemporalHistorySheet.TAG) == null
             ) TemporalHistorySheet.newInstance(characterId).showNow(childFragmentManager, TemporalHistorySheet.TAG)
+        }
+        val records = TemporalRecordRepository((requireActivity().application as NovelCharacterApp).database)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                records.observeHeldProfiles(characterId)
+                    .catch { error -> android.util.Log.e("CharacterDetail", "Reading held profile values", error) }
+                    .collect { held ->
+                        button.text = if (held == 0) getString(R.string.temporal_history_open)
+                            else getString(R.string.temporal_profile_held_count, held)
+                    }
+            }
         }
     }
 

@@ -14,6 +14,8 @@ import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.dao.TemporalRecordDao.EventReferenceDisplay
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
+import com.novelcharacter.app.data.model.TemporalProfileLink
+import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTimelineRow
 import com.novelcharacter.app.data.model.TemporalValueKind
@@ -28,6 +30,7 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.valueKey
 import java.util.UUID
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /** Transaction boundary for a character's dated field, name and image facts. Legacy rows and profile projections have separate lifecycles. */
@@ -222,6 +225,33 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     )
 
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
+
+    enum class ProfileGap { NO_WORK_YEAR, UNDETERMINED, IMAGE_MISSING }
+
+    /** An item's profile value beside what its records say at the end of the novel's standard year. */
+    data class ProfileReading(
+        val target: Target,
+        val subject: TemporalSubject,
+        val year: Int?,
+        /** In the stored form of a record; empty when the profile holds nothing. */
+        val profile: String,
+        /** What the profile would receive, or null while [gap] leaves nothing definite to place there. */
+        val recorded: String?,
+        val gap: ProfileGap?,
+        /** The value last placed on the profile, or null when this item does not follow its records. */
+        val applied: String?
+    ) {
+        val follows: Boolean get() = applied != null
+        val matches: Boolean get() = recorded != null && same(recorded, profile)
+        /** The author changed the profile directly, so a differing record waits for a decision. */
+        val held: Boolean get() = applied != null && recorded != null && !matches && !same(applied, profile)
+
+        private fun same(left: String, right: String): Boolean {
+            val key = subject.valueKey()
+            fun of(text: String) = key(if (text.isEmpty()) Value.Clear else Value.Text(text))
+            return of(left) == of(right)
+        }
+    }
 
     data class ObservationPoint(
         val occurrence: TemporalBasis?,
@@ -907,7 +937,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
         "temporal_calendars", "temporal_order_links", "temporal_novel_calendars", "character_field_values",
-        "temporal_event_references", "timeline_events"
+        "temporal_event_references", "timeline_events", "temporal_profile_links"
     ).map { historyAndWorkCalendar(characterId) }
 
     suspend fun history(characterId: Long): List<HistoryField> = historyAndWorkCalendar(characterId).fields
@@ -967,6 +997,110 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val time = currentWorkYearTime(owner) ?: return@withTransaction null
         val source = readObservationSource(target, time, atWorkYear = true) ?: return@withTransaction null
         WorkYearRead(time, source.savedProfile, readHistory(source))
+    }
+
+    /** How many items of this character keep a profile value their author typed over the recorded one. */
+    fun observeHeldProfiles(characterId: Long) = db.invalidationTracker.createFlow(
+        "characters", "novels", "field_definitions", "character_field_values", "temporal_attribute_records",
+        "temporal_bases", "temporal_order_links", "temporal_novel_calendars", "temporal_profile_links"
+    ).map {
+        db.withTransaction {
+            val links = dao.profileLinksFor(listOf(characterId))
+            readProfiles(links.map { it.target() }, links).count { it.held }
+        }
+    }.distinctUntilChanged()
+
+    suspend fun readProfile(target: Target): ProfileReading? = db.withTransaction {
+        readProfiles(listOf(target), dao.profileLinksFor(listOf(target.characterId))).singleOrNull()
+    }
+
+    /** Also answers a held value: the reviewed record replaces what the author had typed. */
+    suspend fun followRecords(reviewed: ProfileReading) = db.withTransaction {
+        val live = readProfile(reviewed.target)
+        if (live != reviewed) throw ConcurrentEdit(reviewed.subject.id)
+        placeOnProfile(live, requireNotNull(live.recorded))
+    }
+
+    suspend fun stopFollowing(target: Target, subject: TemporalSubject) = dao.removeProfileLink(target.characterId, subject.id)
+
+    /**
+     * Brings every following item up to date and returns the characters whose profile changed. A value the author
+     * typed stays, and so does the last value while the records leave the standard year undecided.
+     */
+    suspend fun reflectProfiles(): Set<Long> = db.withTransaction {
+        val links = dao.profileLinks()
+        val readings = readProfiles(links.map { it.target() }, links)
+        readings.filter { it.recorded != null && !it.held && (!it.matches || it.applied != it.recorded) }
+            .filter { placeOnProfile(it, checkNotNull(it.recorded)) }.mapTo(linkedSetOf()) { it.target.characterId }
+    }
+
+    private suspend fun readProfiles(targets: List<Target>, links: List<TemporalProfileLink>): List<ProfileReading> {
+        if (targets.isEmpty()) return emptyList()
+        val ids = targets.map { it.characterId }.distinct()
+        val characters = SqlInChunks.flat(ids, query = db.characterDao()::getCharactersByIds).associateBy { it.id }
+        val novels = characters.values.mapNotNull { it.novelId }.distinct()
+            .mapNotNull { db.novelDao().getNovelById(it) }.associateBy { it.id }
+        val years = novels.values.mapNotNull { novel ->
+            val calendar = dao.novelCalendar(novel.id)?.calendarCode ?: return@mapNotNull null
+            novel.standardYear?.let { novel.id to Boundary.PeriodEnd(calendar, Date(it)) }
+        }.toMap()
+        val fields = SqlInChunks.flat(targets.filter { it.aspect == TemporalAspect.FIELD }.map { it.fieldId }.distinct(),
+            query = db.fieldDefinitionDao()::getFieldsByIds).associateBy { it.id }
+        val values = SqlInChunks.flat(ids, query = db.characterFieldValueDao()::getValuesForCharacters)
+            .associate { (it.characterId to it.fieldDefinitionId) to it.value }
+        val records = SqlInChunks.flat(ids, query = dao::recordsForCharacters).filterNot { it.withdrawn }.groupBy { it.target() }
+        val applied = links.associate { (it.characterId to it.subject) to it.applied }
+        val roots = targets.flatMapTo(linkedSetOf()) { records[it].orEmpty().map { record -> record.basisCode } }
+        for (year in years.values.distinct()) dao.periodEnd(year.calendar, year.date.periodKey())?.let { roots.add(it.code) }
+        val graph = loadGraph(roots)
+        return targets.mapNotNull { target ->
+            val character = characters[target.characterId] ?: return@mapNotNull null
+            val novel = character.novelId?.let(novels::get)
+            val subject = when (target.aspect) {
+                TemporalAspect.FIELD -> fields[target.fieldId]?.takeIf { it.isTemporalFieldIn(novel?.universeId) }?.let(TemporalSubject::of)
+                TemporalAspect.NAME -> TemporalSubject.NAME
+                TemporalAspect.IMAGE -> TemporalSubject.IMAGE
+            } ?: return@mapNotNull null
+            val profile = when (target.aspect) {
+                TemporalAspect.FIELD -> values[character.id to target.fieldId].orEmpty()
+                TemporalAspect.NAME -> TemporalName.of(character).encode()
+                TemporalAspect.IMAGE -> character.representativeImagePath
+            }
+            val year = novel?.id?.let(years::get)
+            val result = year?.let { graph.resolve(it, records[target].orEmpty(), subject.valueKey()) }
+            val recorded = ((result as? TemporalFieldResolver.Result.Determined)?.value)?.let { subject.profileForm(it) }
+            val placed = if (target.aspect != TemporalAspect.IMAGE || recorded.isNullOrEmpty()) recorded else
+                CharacterRepresentativeImage.retain(recorded, CharacterRepresentativeImage.paths(character.imagePaths)).ifEmpty { null }
+            val gap = when {
+                year == null -> ProfileGap.NO_WORK_YEAR
+                recorded == null -> ProfileGap.UNDETERMINED
+                placed == null -> ProfileGap.IMAGE_MISSING
+                else -> null
+            }
+            ProfileReading(target, subject, novel?.standardYear, profile, placed, gap, applied[character.id to subject.id])
+        }
+    }
+
+    /** Returns whether the profile itself changed. */
+    private suspend fun placeOnProfile(reading: ProfileReading, recorded: String): Boolean {
+        val id = reading.target.characterId
+        if (!reading.matches) when (reading.subject.aspect) {
+            TemporalAspect.FIELD -> {
+                val values = db.characterFieldValueDao()
+                val current = values.getValue(id, reading.subject.fieldId)
+                when {
+                    recorded.isEmpty() -> values.deleteValue(id, reading.subject.fieldId)
+                    current != null -> values.update(current.copy(value = recorded))
+                    else -> values.insert(CharacterFieldValue(characterId = id, fieldDefinitionId = reading.subject.fieldId, value = recorded))
+                }
+            }
+            TemporalAspect.NAME -> checkNotNull(TemporalName.parse(recorded)).let {
+                db.characterDao().setName(id, it.name, it.lastName, it.firstName)
+            }
+            TemporalAspect.IMAGE -> db.characterDao().setRepresentativeImage(id, recorded)
+        }
+        dao.putProfileLink(TemporalProfileLink(id, reading.subject.id, reading.subject.aspect, reading.subject.definition?.id, recorded))
+        return !reading.matches
     }
 
     private suspend fun readHistory(source: ObservationSource): HistoryRead {
@@ -1085,7 +1219,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val references = SqlInChunks.flat(records.map { it.code }, query = dao::eventReferences)
         ScopedSnapshot(
             TemporalBackupSnapshot(calendars, graph.bases.values.sortedBy { it.code }, graph.links.sortedBy { it.code },
-                portable, bindings.takeIf { it.isNotEmpty() }, snapshotEventReferences(references, eventIds)),
+                portable, bindings.takeIf { it.isNotEmpty() }, snapshotEventReferences(references, eventIds),
+                snapshotProfileLinks(SqlInChunks.flat(characterIds, query = dao::profileLinksFor), includedFields)),
             records.count { it.fieldDefinitionId != null && it.fieldDefinitionId !in includedFields }
         )
     }
@@ -1108,8 +1243,9 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             eventReferences = snapshot.eventReferences?.takeIf { it.isNotEmpty() }?.sortedBy { it.recordCode }
         )
         val current = readBackupSnapshot()
-        if (incoming.withoutImageLocations() == current.withoutImageLocations()) return@withTransaction
-        if (!current.isEmpty) throw BackupConflict()
+        val present = incoming.withoutImageLocations().sameHistory(current.withoutImageLocations())
+        if (present && incoming.profileLinks.isNullOrEmpty()) return@withTransaction
+        if (!present && !current.isEmpty) throw BackupConflict()
 
         val characters = SqlInChunks.flat(
             incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode }.distinct(),
@@ -1122,7 +1258,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             query = db.novelDao()::getNovelsByCodes).associate { it.code to it.id }
         val events = SqlInChunks.flat(incoming.eventReferences.orEmpty().filter { it.attached }.map { it.eventCode }.distinct(),
             query = db.timelineDao()::getEventsByCodes).associate { requireNotNull(it.code) to it.id }
-        writeTemporalSnapshot(incoming, SnapshotTargets(characters, fields, novels, events))
+        val targets = SnapshotTargets(characters, fields, novels, events)
+        if (!present) writeTemporalSnapshot(incoming, targets)
+        else {
+            // The file's profile values arrive with it, so the values they last received do too.
+            incoming.requireValid()
+            writeProfileLinks(incoming, targets)
+        }
     }
 
     internal suspend fun restoreWorldSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) =
@@ -1156,6 +1298,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             val eventId = if (reference.attached) requireNotNull(targets.events[reference.eventCode]) else null
             dao.putEventReference(TemporalEventReference(reference.recordCode, eventId, reference.eventCode))
         }
+        writeProfileLinks(snapshot, targets)
+    }
+
+    private suspend fun writeProfileLinks(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) {
+        for (link in snapshot.profileLinks.orEmpty()) {
+            val fieldId = link.fieldReference?.let { requireNotNull(targets.fields[it]) }
+            dao.putProfileLink(TemporalProfileLink(requireNotNull(targets.characters[link.characterCode]),
+                fieldId?.toString() ?: link.aspect.name.lowercase(), link.aspect, fieldId, link.applied))
+        }
     }
 
     private suspend fun readBackupSnapshot(): TemporalBackupSnapshot {
@@ -1165,11 +1316,27 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val universes = if (fields.values.any { it.universeId != null }) {
             db.universeDao().getAllUniversesList().associate { it.id to it.code }
         } else emptyMap()
+        val references = fields.mapValues { it.value.reference(universes) }
         return TemporalBackupSnapshot(
             dao.allCalendars(), dao.allBases(), dao.allOrderLinks(),
-            records.map { record -> record.toSnapshotRecord(record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }) },
-            dao.novelCalendarReferences().takeIf { it.isNotEmpty() }, snapshotEventReferences(dao.allEventReferences())
+            records.map { record -> record.toSnapshotRecord(record.fieldDefinitionId?.let(references::getValue)) },
+            dao.novelCalendarReferences().takeIf { it.isNotEmpty() }, snapshotEventReferences(dao.allEventReferences()),
+            snapshotProfileLinks(dao.profileLinks(), references)
         )
+    }
+
+    /** A link always stands beside a record of the same item, so it uses that record's field reference. */
+    private suspend fun snapshotProfileLinks(
+        links: List<TemporalProfileLink>, fields: Map<Long, TemporalBackupSnapshot.FieldReference>
+    ): List<TemporalBackupSnapshot.ProfileLink>? {
+        val portable = links.filter { it.fieldDefinitionId == null || it.fieldDefinitionId in fields }
+        if (portable.isEmpty()) return null
+        val codes = SqlInChunks.flat(portable.map { it.characterId }.distinct(), query = db.characterDao()::getCharactersByIds)
+            .associate { it.id to it.code }
+        return portable.map { link ->
+            TemporalBackupSnapshot.ProfileLink(codes.getValue(link.characterId), link.aspect,
+                link.fieldDefinitionId?.let(fields::getValue), link.applied)
+        }.sortedWith(compareBy({ it.characterCode }, { it.aspect }, { it.fieldReference?.universeCode }, { it.fieldReference?.key }))
     }
 
     private suspend fun snapshotEventReferences(
@@ -1364,6 +1531,15 @@ private fun TemporalAttributeRecord.searchableValue(): List<String> = when (aspe
     TemporalAspect.FIELD -> listOfNotNull(rawText)
     TemporalAspect.NAME -> rawText?.let(TemporalName::parse)?.let { it.parts + it.displayName }.orEmpty()
     TemporalAspect.IMAGE -> emptyList()
+}
+
+private fun TemporalProfileLink.target() = TemporalRecordRepository.Target(characterId, fieldDefinitionId ?: 0L, aspect)
+
+/** The text a profile can hold for a determined value. An unknown value or an absent record has no such form. */
+private fun TemporalSubject.profileForm(value: Value): String? = when (value) {
+    is Value.Text -> if (aspect == TemporalAspect.NAME) TemporalName.parse(value.raw)?.forProfile()?.encode() else value.raw
+    Value.Clear -> if (aspect == TemporalAspect.NAME) null else ""
+    Value.Unknown, Value.NoRecord -> null
 }
 
 private fun Value.kind(): TemporalValueKind = when (this) {

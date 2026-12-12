@@ -18,5 +18,7 @@ data class TemporalTrashReference(
     val snapshotId: Long,
     val recordCode: String,
     val revision: Long,
-    val oldFieldId: Long?
+    val oldFieldId: Long?,
+    /** What the profile last received from this item when it followed its records; null when it did not. */
+    val profileApplied: String? = null
 )

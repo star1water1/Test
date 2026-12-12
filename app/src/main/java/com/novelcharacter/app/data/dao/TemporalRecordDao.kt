@@ -13,6 +13,7 @@ import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalTimelineRow
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import androidx.room.Upsert
@@ -36,6 +37,18 @@ private const val TIMELINE_ROW_ORDER = """
     ORDER BY calendar.name, b.calendarCode, b.year IS NULL, b.year,
              (b.kind = 'PERIOD_END' AND b.month IS NULL), b.month,
              (b.kind = 'PERIOD_END' AND b.day IS NULL), b.day, b.kind = 'PERIOD_END', r.code
+"""
+
+private const val PROFILE_LINK = """
+    LEFT JOIN temporal_profile_links link ON link.characterId = record.characterId
+        AND link.aspect = record.aspect AND link.fieldDefinitionId IS record.fieldDefinitionId
+"""
+/** A record whose other half is already in the trash takes over what that snapshot remembered. */
+private const val APPLIED_TO_PROFILE = """
+    CASE WHEN record.characterId IS NULL OR (record.aspect = 'FIELD' AND record.fieldDefinitionId IS NULL) THEN (
+        SELECT earlier.profileApplied FROM temporal_trash_references earlier
+        WHERE earlier.recordCode = record.code AND earlier.profileApplied IS NOT NULL LIMIT 1
+    ) ELSE link.applied END
 """
 
 @Dao
@@ -263,21 +276,24 @@ abstract class TemporalRecordDao {
     abstract suspend fun trashReferences(snapshotId: Long): List<TemporalTrashReference>
 
     @Query("""
-        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
-        SELECT :snapshotId, code, revision, NULL FROM temporal_attribute_records WHERE characterId = :characterId
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId, profileApplied)
+        SELECT :snapshotId, record.code, record.revision, NULL, $APPLIED_TO_PROFILE
+        FROM temporal_attribute_records record $PROFILE_LINK WHERE record.characterId = :characterId
     """)
     abstract suspend fun snapshotCharacterReferences(snapshotId: Long, characterId: Long)
 
     @Query("""
-        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
-        SELECT :snapshotId, code, revision, fieldDefinitionId FROM temporal_attribute_records WHERE fieldDefinitionId = :fieldId
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId, profileApplied)
+        SELECT :snapshotId, record.code, record.revision, record.fieldDefinitionId, $APPLIED_TO_PROFILE
+        FROM temporal_attribute_records record $PROFILE_LINK WHERE record.fieldDefinitionId = :fieldId
     """)
     abstract suspend fun snapshotFieldReferences(snapshotId: Long, fieldId: Long)
 
     @Query("""
-        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId)
-        SELECT :snapshotId, record.code, record.revision, field.id
-        FROM temporal_attribute_records AS record JOIN field_definitions AS field ON record.fieldDefinitionId = field.id
+        INSERT INTO temporal_trash_references (snapshotId, recordCode, revision, oldFieldId, profileApplied)
+        SELECT :snapshotId, record.code, record.revision, field.id, $APPLIED_TO_PROFILE
+        FROM temporal_attribute_records record JOIN field_definitions field ON record.fieldDefinitionId = field.id
+        $PROFILE_LINK
         WHERE field.universeId = :universeId
     """)
     abstract suspend fun snapshotUniverseFieldReferences(snapshotId: Long, universeId: Long)
@@ -293,6 +309,27 @@ abstract class TemporalRecordDao {
         WHERE code = :code AND revision = :revision AND fieldDefinitionId IS NULL
     """)
     abstract suspend fun attachField(code: String, revision: Long, fieldId: Long): Int
+
+    /** Needs both the character and the item back in place, so the later of two restores makes the link. */
+    @Query("""
+        INSERT OR IGNORE INTO temporal_profile_links (characterId, subject, aspect, fieldDefinitionId, applied)
+        SELECT characterId, CASE aspect WHEN 'FIELD' THEN CAST(fieldDefinitionId AS TEXT) ELSE LOWER(aspect) END,
+            aspect, fieldDefinitionId, :applied
+        FROM temporal_attribute_records
+        WHERE code = :code AND characterId IS NOT NULL AND (aspect != 'FIELD' OR fieldDefinitionId IS NOT NULL)
+    """)
+    abstract suspend fun restoreProfileLink(code: String, applied: String)
+
+    @Query("SELECT * FROM temporal_profile_links ORDER BY characterId, subject")
+    abstract suspend fun profileLinks(): List<TemporalProfileLink>
+
+    @Query("SELECT * FROM temporal_profile_links WHERE characterId IN (:characterIds)")
+    abstract suspend fun profileLinksFor(characterIds: List<Long>): List<TemporalProfileLink>
+
+    @Upsert abstract suspend fun putProfileLink(link: TemporalProfileLink)
+
+    @Query("DELETE FROM temporal_profile_links WHERE characterId = :characterId AND subject = :subject")
+    abstract suspend fun removeProfileLink(characterId: Long, subject: String)
 
     @Query("SELECT * FROM temporal_attribute_records WHERE basisCode IN (:basisCodes)")
     abstract suspend fun recordsOn(basisCodes: List<String>): List<TemporalAttributeRecord>

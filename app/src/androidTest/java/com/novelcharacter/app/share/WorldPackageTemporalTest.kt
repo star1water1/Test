@@ -239,6 +239,8 @@ class WorldPackageTemporalTest {
             repo.create("image-now-$suffix", image, Kind.OBSERVATION, Content(Time.PeriodEnd(clock, Date(2)), Value.Text(current.absolutePath)))
             repo.create("name-$suffix", Target(character, TemporalSubject.NAME), Kind.CHANGE,
                 Content(Time.PeriodEnd(clock, Date(1)), Value.Text(name)))
+            db.novelDao().update(checkNotNull(db.novelDao().getNovelById(work)).copy(standardYear = 2))
+            repo.followRecords(checkNotNull(repo.readProfile(image)))
 
             val reader = WorldPackageImporter(context)
             val folders = mutableMapOf<WorldPackageContents, File>()
@@ -249,7 +251,7 @@ class WorldPackageTemporalTest {
                 return (reader.read(result.file, folder) as WorldPackageImporter.ReadResult.Ok).contents.also { folders[it] = folder }
             }
             val contents = exported(images = true)
-            assertEquals(WorldPackageEntries.CHARACTER_ASPECT_SCHEMA_VERSION, contents.manifest.schemaVersion)
+            assertEquals(WorldPackageEntries.PROFILE_LINK_SCHEMA_VERSION, contents.manifest.schemaVersion)
             // The current image already travels with the character.
             assertEquals(listOf(past.absolutePath), contents.temporal?.images)
 
@@ -264,6 +266,10 @@ class WorldPackageTemporalTest {
                 if (source === contents) assertEquals(listOf(recorded.getValue(2).path), JSONArray(owner.imagePaths).let { paths ->
                     List(paths.length()) { paths.getString(it) }
                 })
+                // The copy follows its own records and starts in step with its own file.
+                val placed = checkNotNull(repo.readProfile(Target(owner.id, TemporalSubject.IMAGE)))
+                assertTrue(placed.follows && !placed.held)
+                if (source === contents) assertEquals(recorded.getValue(2).path, placed.applied)
                 return recorded
             }
             val copied = copyOf(contents)

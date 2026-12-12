@@ -125,6 +125,20 @@ jobs:
           disable-animations: true
           script: ./gradlew connectedDebugAndroidTest --no-daemon
 
+      # 보고서 아티팩트는 로그인해야 받을 수 있다. 실패한 시험과 이유를 주석으로도 남긴다.
+      - name: Annotate failed tests
+        if: failure() && steps.schemas.outputs.present == 'true'
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('app/build/outputs/androidTest-results/**/*.xml', recursive=True):
+              for case in ET.parse(path).iter('testcase'):
+                  for failure in case.findall('failure') + case.findall('error'):
+                      text = (failure.text or failure.get('message') or '')[:3000]
+                      text = text.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+                      print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
+          PY
+
       - name: Upload test reports
         if: always() && steps.schemas.outputs.present == 'true'
         uses: actions/upload-artifact@v4

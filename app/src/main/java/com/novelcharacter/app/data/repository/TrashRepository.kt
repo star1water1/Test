@@ -44,6 +44,7 @@ import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
 import com.novelcharacter.app.data.model.TemporalTrashReference
+import com.novelcharacter.app.data.dao.TemporalRecordDao
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
@@ -1912,6 +1913,14 @@ class TrashRepository(
         val unavailable: Int get() = expected - eligible.size
     }
 
+    /** The profile follows its records again once both the character and the item are back. */
+    private suspend fun reattach(reference: TemporalTrashReference, attach: suspend TemporalRecordDao.() -> Int): Int {
+        val dao = db.temporalRecordDao()
+        val attached = dao.attach()
+        if (attached > 0) reference.profileApplied?.let { dao.restoreProfileLink(reference.recordCode, it) }
+        return attached
+    }
+
     private suspend fun temporalRestoreLinks(
         snapshotId: Long,
         characterCode: String? = null,
@@ -2361,7 +2370,9 @@ class TrashRepository(
         session?.record(TrashSnapshot.TYPE_CHARACTER, data.character.code, targetId)
 
         val attachedCount = if (character.code == data.character.code) {
-            plan.temporalLinks.eligible.sumOf { db.temporalRecordDao().attachCharacter(it.recordCode, it.revision, targetId) }
+            plan.temporalLinks.eligible.sumOf { reference ->
+                reattach(reference) { attachCharacter(reference.recordCode, reference.revision, targetId) }
+            }
         } else 0
 
         db.characterFieldValueDao().insertAll(
@@ -2747,7 +2758,7 @@ class TrashRepository(
         val reattached = if (universe.code == source.code) {
             plan.temporalLinks.eligible.sumOf { reference ->
                 val id = newDefIdByOld[reference.oldFieldId]
-                if (id == null) 0 else db.temporalRecordDao().attachField(reference.recordCode, reference.revision, id)
+                if (id == null) 0 else reattach(reference) { attachField(reference.recordCode, reference.revision, id) }
             }
         } else 0
 
@@ -4463,7 +4474,7 @@ class TrashRepository(
         session?.record(TrashSnapshot.TYPE_FIELD_DEFINITION, fieldDefSessionKey(plan.data, plan.field), newId)
         val reattached = plan.temporalLinks.eligible.sumOf { reference ->
             if (reference.oldFieldId == plan.field.id) {
-                db.temporalRecordDao().attachField(reference.recordCode, reference.revision, newId)
+                reattach(reference) { attachField(reference.recordCode, reference.revision, newId) }
             } else 0
         }
 

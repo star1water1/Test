@@ -20,10 +20,14 @@ data class TemporalBackupSnapshot(
     val order: List<TemporalOrderLink>,
     val records: List<Record>,
     val novelCalendars: List<TemporalNovelCalendarReference>? = null,
-    val eventReferences: List<EventReference>? = null
+    val eventReferences: List<EventReference>? = null,
+    val profileLinks: List<ProfileLink>? = null
 ) {
     data class FieldReference(val universeCode: String?, val key: String)
     data class EventReference(val recordCode: String, val eventCode: String, val attached: Boolean)
+
+    /** An item whose profile value follows its records, with the value it last received. */
+    data class ProfileLink(val characterCode: String, val aspect: TemporalAspect, val fieldReference: FieldReference?, val applied: String)
 
     data class Record(
         val fact: TemporalAttributeRecord,
@@ -52,6 +56,10 @@ data class TemporalBackupSnapshot(
     val imagePaths: List<String>
         get() = records.mapNotNull { it.fact.takeIf { fact -> fact.aspect == TemporalAspect.IMAGE }?.rawText }.distinct()
 
+    /** Following is a setting beside the recorded history, and its last value moves without any record being edited. */
+    internal fun sameHistory(other: TemporalBackupSnapshot): Boolean =
+        copy(profileLinks = null) == other.copy(profileLinks = null)
+
     /** Image files get new locations on the device that receives them. Unlisted paths are kept as missing evidence. */
     internal fun withImagePaths(paths: Map<String, String>): TemporalBackupSnapshot = mapImages { paths[it] ?: it }
 
@@ -63,6 +71,8 @@ data class TemporalBackupSnapshot(
             val path = row.fact.rawText
             if (row.fact.aspect != TemporalAspect.IMAGE || path == null) row
             else row.copy(fact = row.fact.copy(rawText = location(path)))
+        }, profileLinks = profileLinks?.map { link ->
+            if (link.aspect != TemporalAspect.IMAGE || link.applied.isEmpty()) link else link.copy(applied = location(link.applied))
         })
 
     internal fun requireValid() {
@@ -130,6 +140,18 @@ data class TemporalBackupSnapshot(
         val referenced = hashSetOf<String>()
         for (reference in eventReferences.orEmpty()) {
             require(reference.recordCode in recordCodes && reference.eventCode.isNotBlank() && referenced.add(reference.recordCode))
+        }
+        requireProfileLinks()
+    }
+
+    private fun requireProfileLinks() {
+        val recorded = records.filter { it.hasCharacterReference && (it.fact.aspect != TemporalAspect.FIELD || it.fieldReference != null) }
+            .mapTo(hashSetOf()) { Triple(it.fact.characterCode, it.fact.aspect, it.fieldReference) }
+        val seen = hashSetOf<Triple<String, TemporalAspect, FieldReference?>>()
+        for (link in profileLinks.orEmpty()) {
+            val item = Triple(link.characterCode, link.aspect, link.fieldReference)
+            requirePresent(link.applied)
+            require(item in recorded && seen.add(item))
         }
     }
 

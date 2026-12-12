@@ -48,7 +48,8 @@ class ResetPlanTest {
         "temporal_calendars",
         "temporal_novel_calendars",
         "temporal_trash_references",
-        "temporal_event_references"
+        "temporal_event_references",
+        "temporal_profile_links"
     )
 
     @Test fun 모든_엔티티_테이블이_초기화_계획에_있다() {

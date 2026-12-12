@@ -409,7 +409,7 @@ class ExcelImportService(
     }
 
     private fun requireCompatibleBackup(snapshot: TemporalBackupSnapshot, current: TemporalBackupSnapshot) {
-        require(current.isEmpty || current == snapshot) {
+        require(current.isEmpty || current.sameHistory(snapshot)) {
             "현재 시점 기록과 다른 백업입니다. 빈 시점 저장소에서 복원해 주세요."
         }
     }

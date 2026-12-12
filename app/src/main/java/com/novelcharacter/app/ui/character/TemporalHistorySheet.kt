@@ -31,6 +31,8 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEn
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryField
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryRead
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ObservationSource
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.ProfileGap
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.ProfileReading
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
 import com.novelcharacter.app.data.repository.TemporalSubject
@@ -48,7 +50,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Displays saved facts and explicitly selected boundaries without changing the profile. */
+/** Displays saved facts at selected boundaries. The profile changes only for an item the author set to follow its records. */
 internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private sealed interface Query {
         data object WorkYear : Query
@@ -72,6 +74,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private var observationSource: ObservationSource? = null
     private var pageSize = ENTRY_PAGE_SIZE
     private var queryJob: Job? = null
+    private var profileReading: ProfileReading? = null
+    private var profileJob: Job? = null
+    private var savingProfile: Job? = null
     private var focusRecord: String? = null
     private var scrollToRecord: String? = null
     private var openedFromRecord: String? = null
@@ -141,6 +146,15 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     .showNow(manager, TemporalRecordEditDialog.TAG)
             }
         }
+        binding.followRecords.setOnClickListener {
+            // The switch shows what is stored, so it moves only after the change is saved.
+            val turnOn = binding.followRecords.isChecked
+            binding.followRecords.isChecked = !turnOn
+            val reading = profileReading ?: return@setOnClickListener
+            if (!turnOn) saveProfile { repository.stopFollowing(reading.target, reading.subject) }
+            else useRecordedValue(reading)
+        }
+        binding.useRecordedValue.setOnClickListener { profileReading?.let(::useRecordedValue) }
         binding.moreHistory.setOnClickListener { pageSize += ENTRY_PAGE_SIZE; renderEntries() }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -226,8 +240,84 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.chooseHistoryCalendar.text = if (currentCalendar == null) getString(R.string.temporal_history_choose_calendar)
             else getString(R.string.temporal_history_calendar, calendarLabel(currentCalendar, calendars))
         binding.resolveHistoryDate.isEnabled = currentCalendar != null
+        renderProfile()
         renderEntries()
         renderQuery()
+    }
+
+    private fun renderProfile() {
+        profileJob?.cancel()
+        val target = currentField()?.takeIf { it.canResolve && it.entries.isNotEmpty() }?.subject?.let { Target(characterId, it) }
+        if (target == null || profileReading?.target != target) showProfile(null)
+        if (target == null) return
+        profileJob = viewLifecycleOwner.lifecycleScope.launch {
+            val reading = try {
+                repository.readProfile(target)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e(TAG, "Reading profile state", error)
+                null
+            }
+            showProfile(reading)
+        }
+    }
+
+    private fun showProfile(reading: ProfileReading?) {
+        profileReading = reading
+        binding.followRecords.isVisible = reading != null
+        binding.followStatus.isVisible = reading != null
+        binding.useRecordedValue.isVisible = reading?.held == true
+        if (reading == null) return
+        binding.followRecords.isChecked = reading.follows
+        binding.followRecords.isEnabled = reading.follows || reading.recorded != null
+        val gap = when (reading.gap) {
+            ProfileGap.NO_WORK_YEAR -> getString(R.string.temporal_profile_no_year)
+            ProfileGap.UNDETERMINED -> getString(R.string.temporal_profile_undetermined)
+            ProfileGap.IMAGE_MISSING -> getString(R.string.temporal_profile_image_missing)
+            null -> null
+        }
+        binding.followStatus.text = when {
+            gap != null -> if (reading.follows) getString(R.string.temporal_profile_kept, gap) else gap
+            reading.held -> getString(R.string.temporal_profile_held, profileLabel(reading, reading.recorded.orEmpty()),
+                profileLabel(reading, reading.profile))
+            reading.follows -> getString(R.string.temporal_profile_following, reading.year)
+            else -> getString(R.string.temporal_profile_available, reading.year)
+        }
+    }
+
+    private fun profileLabel(reading: ProfileReading, value: String) = if (value.isEmpty()) {
+        getString(R.string.temporal_history_work_year_profile_missing)
+    } else requireContext().temporalValueLabel(Value.Text(value), reading.subject.aspect)
+
+    private fun useRecordedValue(reading: ProfileReading) {
+        val recorded = reading.recorded ?: return
+        val follow = { saveProfile { repository.followRecords(reading) } }
+        if (reading.matches) follow()
+        else MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.temporal_profile_replace_title)
+            .setMessage(getString(R.string.temporal_profile_replace_message, reading.year, profileLabel(reading, recorded),
+                profileLabel(reading, reading.profile)))
+            .setPositiveButton(R.string.temporal_profile_replace) { _, _ -> follow() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun saveProfile(change: suspend () -> Unit) {
+        if (savingProfile?.isActive == true) return
+        savingProfile = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                change()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: TemporalRecordRepository.ConcurrentEdit) {
+                Snackbar.make(binding.root, R.string.temporal_profile_changed, Snackbar.LENGTH_LONG).show()
+            } catch (error: Exception) {
+                Log.e(TAG, "Saving profile reflection", error)
+                Snackbar.make(binding.root, R.string.temporal_profile_error, Snackbar.LENGTH_LONG).show()
+            }
+            renderProfile()
+        }
     }
 
     private fun resolveDate() {

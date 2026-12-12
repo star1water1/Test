@@ -139,6 +139,22 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun profileLinkMigrationTurnsNothingOn() {
+        helper.createDatabase(TEST_DB, 69).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, rawText, note, revision, withdrawn)
+                VALUES ('fact', 'flame', 'name', 'basis', 'AT', 'OBSERVATION', 'TEXT', 'Ignis', '', 3, 0)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 70, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT (SELECT COUNT(*) FROM temporal_profile_links), (SELECT COUNT(*) FROM temporal_attribute_records)").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertEquals(1, it.getInt(1))
+            }
+        }
+    }
+
     @Test fun nameAndImageMigrationKeepsExistingRecordsAsFieldRecords() {
         helper.createDatabase(TEST_DB, 68).use { old ->
             old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")

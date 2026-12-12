@@ -79,6 +79,7 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalEventReference
+import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
@@ -145,9 +146,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalAttributeRecord::class,
         TemporalTrashReference::class,
         TemporalNovelCalendar::class,
-        TemporalEventReference::class
+        TemporalEventReference::class,
+        TemporalProfileLink::class
     ],
-    version = 69,
+    version = 70,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2456,6 +2458,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_69_70 = object : Migration(69, 70) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // No item follows its records until the author turns that on.
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_profile_links (
+                        characterId INTEGER NOT NULL, subject TEXT NOT NULL, aspect TEXT NOT NULL,
+                        fieldDefinitionId INTEGER, applied TEXT NOT NULL, PRIMARY KEY(characterId, subject),
+                        FOREIGN KEY(characterId) REFERENCES characters(id) ON DELETE CASCADE,
+                        FOREIGN KEY(fieldDefinitionId) REFERENCES field_definitions(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_profile_links_fieldDefinitionId ON temporal_profile_links(fieldDefinitionId)")
+                db.execSQL("ALTER TABLE temporal_trash_references ADD COLUMN profileApplied TEXT")
+            }
+        }
+
         private val MIGRATION_68_69 = object : Migration(68, 69) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Every earlier record describes a field.
@@ -2660,7 +2678,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_65_66,
             MIGRATION_66_67,
             MIGRATION_67_68,
-            MIGRATION_68_69
+            MIGRATION_68_69,
+            MIGRATION_69_70
         )
 
         fun getDatabase(context: Context): AppDatabase {
