@@ -1,5 +1,6 @@
 package com.novelcharacter.app.data.database
 
+import android.os.SystemClock
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.room.Room
@@ -32,6 +33,8 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.TemporalImageRecords
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
@@ -49,13 +52,14 @@ import org.junit.runner.RunWith
 class TemporalNameImageTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var db: AppDatabase
+    private val queries = ThreadPoolExecutor(4, 4, 1, TimeUnit.SECONDS, LinkedBlockingQueue())
     private lateinit var repo: TemporalRecordRepository
     private var flame = 0L
     private var form = 0L
     private val transition = Time.NewOccurrence("ignition", "local", null, Phase.AFTER)
 
     @Before fun setUp() = runBlocking {
-        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).setQueryExecutor(queries).build()
         repo = TemporalRecordRepository(db)
         flame = db.characterDao().insert(Character(name = "Flame", firstName = "Flame", code = "flame",
             imagePaths = """["/files/char_flame.png"]"""))
@@ -64,7 +68,17 @@ class TemporalNameImageTest {
         Unit
     }
 
-    @After fun close() = db.close()
+    /** 지켜보기를 그친 LiveData의 조회가 아직 돌고 있을 수 있다. 그 사이에 닫으면 다음 시험이 실패한 것으로 적힌다. */
+    @After fun close() {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        var quiet = 0
+        while (quiet < 3 && SystemClock.uptimeMillis() < deadline) {
+            quiet = if (queries.activeCount == 0 && queries.queue.isEmpty()) quiet + 1 else 0
+            Thread.sleep(20)
+        }
+        db.close()
+        queries.shutdown()
+    }
 
     @Test fun oneAuthoredChangeCarriesNameAndImageAndLeavesTheProfileAlone() = runBlocking {
         val profile = db.characterDao().getCharacterById(flame)
