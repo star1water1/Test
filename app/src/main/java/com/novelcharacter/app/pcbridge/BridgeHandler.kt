@@ -169,10 +169,10 @@ internal object BridgeHandler {
         is BridgeData.SaveOutcome.Conflicted -> {
             val arr = JSONArray()
             for (c in outcome.conflicts) {
-                arr.put(JSONObject().put("key", c.key).put("label", c.label).put("phone", c.phone).put("pc", c.pc)
+                arr.put(JSONObject().put("key", c.key).put("label", c.label).put("phone", c.now).put("pc", c.sent)
                     .put("placeable", c.placeable))
             }
-            json(409, JSONObject().put("gate", BridgeMerge.GATE).put("items", arr))
+            json(409, JSONObject().put("gate", BridgeForm.GATE_CONFLICT).put("items", arr))
         }
 
         BridgeData.SaveOutcome.Busy ->

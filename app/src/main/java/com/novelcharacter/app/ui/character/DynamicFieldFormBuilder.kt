@@ -291,6 +291,8 @@ class DynamicFieldFormBuilder(
         // 켬으로 돌아가고, 그 저장이 이력을 다시 세운다. 키가 `__`로 시작해 필드 id와 부딪치지
         // 않는다(R-40 — 같은 꾸러미의 다른 표식과 같은 관행).
         deathWhileAliveLinked?.let { outState.putBoolean(STATE_DEATH_LINK_KEY, it) }
+        openedDeathLink?.let { outState.putBoolean(STATE_OPENED_DEATH_LINK, it) }
+        outState.putString(STATE_OPENED_VALUES, openedValuesDraft())
         colorNameDraft()?.let { outState.putString(STATE_COLOR_NAMES, it) }
         ownerColorEdits.encode()?.let { outState.putString(STATE_OWNER_COLORS, it) }
         outState.putString(STATE_COLOR_EDITORS, colorEditorDraft())
@@ -321,6 +323,7 @@ class DynamicFieldFormBuilder(
         if (fieldValues.isNotEmpty()) fieldValues[STATE_FORMAT_KEY] = FORMAT_SPINNER_VALUE.toString()
         if (fieldValues.isNotEmpty()) colorNameDraft()?.let { fieldValues[STATE_COLOR_NAMES] = it }
         if (fieldValues.isNotEmpty()) fieldValues[STATE_COLOR_EDITORS] = colorEditorDraft()
+        if (fieldValues.isNotEmpty()) fieldValues[STATE_OPENED_VALUES] = openedValuesDraft()
         // '되돌림'(지움 표시)까지 초안에 담는다 — 빼면 다시 열 때 저장된 짝이 되살아난다(6-1-1).
         if (fieldValues.isNotEmpty()) ownerColorEdits.encode()?.let { fieldValues[STATE_OWNER_COLORS] = it }
         return fieldValues
@@ -875,6 +878,42 @@ class DynamicFieldFormBuilder(
     private var formGeneration = 0
 
     /**
+     * 폼을 채울 때 저장돼 있던 값 — 필드 id → (원문, 칸에 담긴 모양). 저장이 고친 칸만 가리는 기준이다
+     * ([com.novelcharacter.app.data.repository.CharacterFormMerger]). 칸의 값과 수명이 같아야 하므로
+     * 폼을 지으면 비우고, 값을 채우거나 되살릴 때 함께 세운다.
+     */
+    private val openedValues = linkedMapOf<Long, Pair<String, String>>()
+    private var openedDeathLink: Boolean? = null
+
+    private fun rememberOpened(ids: Collection<Long>, stored: Map<Long, String>) {
+        val shown = collectFieldValues(0L).associate { it.fieldDefinitionId to it.value }
+        for (id in ids) openedValues[id] = stored[id].orEmpty() to shown[id].orEmpty()
+    }
+
+    private fun openedValuesDraft(): String = org.json.JSONObject().apply {
+        openedValues.forEach { (id, value) -> put(id.toString(), org.json.JSONArray(listOf(value.first, value.second))) }
+    }.toString()
+
+    /**
+     * 저장이 견줄 필드 — 폼이 그린 칸마다 연 때의 값과 지금 값. 값을 채운 적이 없는 칸은
+     * 빈 칸에서 시작한 것으로 본다: 손대지 않았으면 저장된 값을 두고, 적었는데 이미 다른 값이 있으면 묻는다.
+     */
+    fun fieldEdits(): List<com.novelcharacter.app.data.repository.CharacterFormMerger.FieldEdit> {
+        val sent = collectFieldValues(0L).associate { it.fieldDefinitionId to it.value }
+        return fieldDefinitions.filter { it.id in fieldInputMap && it.fieldType != FieldType.CALCULATED }.map { field ->
+            val opened = openedValues[field.id] ?: ("" to "")
+            com.novelcharacter.app.data.repository.CharacterFormMerger.FieldEdit(
+                field.id,
+                com.novelcharacter.app.data.repository.CharacterFormMerger.Edit(opened.first, opened.second, sent[field.id].orEmpty()),
+                field.name
+            )
+        }
+    }
+
+    /** 사망 이력 연동 토글을 사용자가 바꿨으면 그 값, 아니면 null — 손대지 않은 저장이 다른 곳의 값을 덮지 않는다. */
+    fun deathLinkForSave(): Boolean? = deathWhileAliveLinked.takeIf { it != openedDeathLink }
+
+    /**
      * DB에 저장된 필드값을 폼 위젯에 채운다.
      *
      * **조회 중에 폼이 다시 지어졌으면 아무것도 쓰지 않는다.** [fieldDefinitions]와
@@ -899,6 +938,8 @@ class DynamicFieldFormBuilder(
             val widget = fieldInputMap[field.id] ?: continue
             bindSavedValue(widget, savedValue)
         }
+        openedDeathLink = deathWhileAliveLinked
+        rememberOpened(fieldInputMap.keys.toList(), valueMap.mapValues { it.value.value })
     }
 
     /** 저장된 값 한 칸을 위젯에 얹는다 — 전체 적재와 [reloadFieldValues]가 같은 규칙을 쓴다. */
@@ -932,13 +973,16 @@ class DynamicFieldFormBuilder(
      * 남아 있으면 이어서 누른 '저장'이 그 옛 값으로 이력을 **도로 덮는다**(PR #469 리뷰). 그래서
      * 이력 저장이 끝나면 그 동기화가 손대는 칸만 DB 값으로 맞춘다.
      *
+     * @param mayWrite 값을 읽고 온 뒤 칸에 쓰기 직전에 묻는다. 거짓이면 아무것도 쓰지 않는다.
      * @return 화면의 값이 실제로 바뀐 필드 — 부르는 쪽이 사용자에게 알린다(조용히 칸을 바꾸지 않는다)
      */
-    suspend fun reloadFieldValues(characterId: Long, fieldIds: Set<Long>): List<FieldDefinition> {
+    suspend fun reloadFieldValues(
+        characterId: Long, fieldIds: Set<Long>, mayWrite: () -> Boolean = { true }
+    ): List<FieldDefinition> {
         if (fieldIds.isEmpty()) return emptyList()
         val generation = formGeneration
         val values = viewModel.getValuesByCharacterList(characterId).associateBy { it.fieldDefinitionId }
-        if (generation != formGeneration) return emptyList()
+        if (generation != formGeneration || !mayWrite()) return emptyList()
         val before = collectFieldValues(characterId).associateBy({ it.fieldDefinitionId }, { it.value })
         val changed = mutableListOf<FieldDefinition>()
         for (field in fieldDefinitions) {
@@ -949,6 +993,7 @@ class DynamicFieldFormBuilder(
             bindSavedValue(widget, saved)
             changed += field
         }
+        rememberOpened(fieldIds.filter { it in fieldInputMap }, values.mapValues { it.value.value })
         return changed
     }
 
@@ -977,8 +1022,28 @@ class DynamicFieldFormBuilder(
         if (choice.index >= 0) selectQuietly(widget, choice.index)
     }
 
+    /**
+     * 갓 지은 폼에 보존된 입력값을 얹는다. 기준이 함께 담기지 않은 옛 초안이면 지금 저장된 값을 먼저 채워
+     * 기준으로 삼는다 — 기준이 없으면 빈 칸에서 시작한 것으로 읽혀 되살린 값마다 묻게 된다.
+     */
+    suspend fun restoreOnto(characterId: Long, saved: Bundle) {
+        if (characterId > 0 && !saved.containsKey(STATE_OPENED_VALUES)) loadFieldValues(characterId)
+        restoreFieldValues(saved)
+    }
+
     /** 회전/드래프트로 보존된 입력값을 폼 위젯에 복원한다 */
     fun restoreFieldValues(saved: Bundle) {
+        // 되살린 칸의 기준도 그때의 것이다. 이 칸이 없던 옛 초안은 지금 폼의 기준을 그대로 쓴다.
+        saved.getString(STATE_OPENED_VALUES)?.let { encoded ->
+            runCatching {
+                val opened = org.json.JSONObject(encoded)
+                for (key in opened.keys()) {
+                    val pair = opened.getJSONArray(key)
+                    openedValues[key.toLong()] = pair.getString(0) to pair.getString(1)
+                }
+            }
+        }
+        if (saved.containsKey(STATE_OPENED_DEATH_LINK)) openedDeathLink = saved.getBoolean(STATE_OPENED_DEATH_LINK)
         saved.getBundle(STATE_PALETTE_LOCKS)?.let(paletteLockOverrides::putAll)
         if (saved.containsKey(STATE_OWNER_COLORS)) {
             ownerColorEdits = com.novelcharacter.app.util.color.OwnerColorEdits.decode(saved.getString(STATE_OWNER_COLORS))
@@ -1081,6 +1146,8 @@ class DynamicFieldFormBuilder(
         clearPaletteUndo()
         container.removeAllViews()
         fieldInputMap.clear()
+        openedValues.clear()
+        openedDeathLink = null
         colorPaletteHeaders.clear()
         palettePickerActions.clear()
         deathLinkButtons.clear()
@@ -1814,6 +1881,8 @@ class DynamicFieldFormBuilder(
         private const val STATE_COLOR_NAMES = "__color_names"
         private const val STATE_OWNER_COLORS = "__owner_colors"
         private const val STATE_PALETTE_LOCKS = "__palette_locks"
+        private const val STATE_OPENED_VALUES = "__opened_values"
+        private const val STATE_OPENED_DEATH_LINK = "__opened_death_link"
 
         /** 스피너를 **값**으로 적는 형식. 표식이 없거나 이보다 작으면 옛 판(위치)이다. */
         const val FORMAT_SPINNER_VALUE = 1

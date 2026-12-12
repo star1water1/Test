@@ -55,7 +55,13 @@ object CharacterDraftPrefs {
          * **nullable인 것이 그 규약의 요구다** — null = *고른 적 없다*(자동 대조만 받는다).
          * 옛 드래프트에는 이 칸이 없어 Gson이 null을 주입하는데, 그것이 정확히 옳은 뜻이다(R-2).
          */
-        val nameBankEntryId: Long? = null
+        val nameBankEntryId: Long? = null,
+        /**
+         * 폼을 연 때 저장돼 있던 값([CharacterFormBase]). 며칠 뒤 되살려도 그 사이 다른 곳에서 바뀐 값을
+         * 옛 값으로 덮지 않으려면 초안이 이것을 함께 들고 있어야 한다. null이면 이 칸이 없던 초안이다 —
+         * 지금 값을 기준으로 읽는다(초안의 값이 모두 고친 값이 된다).
+         */
+        val base: CharacterFormBase? = null
     )
 
     private fun prefs(context: Context) =

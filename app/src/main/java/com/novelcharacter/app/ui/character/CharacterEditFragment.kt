@@ -50,6 +50,7 @@ import com.novelcharacter.app.ui.namebank.NameSuggestSheet
 import com.novelcharacter.app.ui.namebank.NameSuggestViewModel
 import com.novelcharacter.app.ui.timeline.EventEditDialogFragment
 import com.novelcharacter.app.util.CharacterDraftPrefs
+import com.novelcharacter.app.util.CharacterFormBase
 import com.novelcharacter.app.util.LatestOnlyLauncher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -214,6 +215,15 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
      */
     private var novelSpinnerTouched = false
 
+    /**
+     * 이 폼을 연 때 저장돼 있던 값 — 저장이 고친 항목만 쓰는 기준이다([CharacterFormBase]). 적재가 끝나기
+     * 전과 새 캐릭터에서는 null이다. **폼 상태의 하나다**(R-41) — `saveFormState`·`collectDraft`·`applyDraft`.
+     */
+    private var formBase: CharacterFormBase? = null
+
+    /** 회전·화면 이동 복귀가 되살린 기준. 되살린 칸은 지금 값이 아니라 이것과 견줘야 한다. */
+    private var restoredBase: CharacterFormBase? = null
+
     // 보충 모드
     private var supplementMode = false
     private var supplementIndex = 0
@@ -296,6 +306,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         // (사용자가 명시적으로 고른 조작이 말없이 무시되는 것 — 개발 의도 2번의 정면 위반).
         outState.putStringArrayList(STATE_PENDING_DELETES, ArrayList(imageStrip.pendingDeletes))
         outState.putString(STATE_REPRESENTATIVE, imageStrip.representativePath)
+        (formBase ?: restoredBase)?.let { outState.putString(STATE_BASE, it.encode()) }
 
         // "은행에서 이 항목을 골랐다"도 폼 상태다 (B-124 ⓐ · R-41). 이름 글자만 살아남고
         // 어느 항목을 골랐는지가 사라지면 저장이 자동 대조로 조용히 강등된다 —
@@ -342,7 +353,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             pendingDeletePaths = imageStrip.pendingDeletes,
             representativePath = imageStrip.representativePath,
             // R-41 — 새 폼 상태 필드는 세 자리에 함께 등재한다(여기가 둘째).
-            nameBankEntryId = pendingNameBankEntryId
+            nameBankEntryId = pendingNameBankEntryId,
+            base = formBase
         )
     }
 
@@ -398,6 +410,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         draft.representativePath?.let { imageStrip.setRepresentativePath(it) }
         // R-41 — 세 자리 중 셋째. null은 *고른 적 없다*이지 *고르기를 취소했다*가 아니다.
         draft.nameBankEntryId?.let { pendingNameBankEntryId = it }
+        // 초안의 값은 초안을 쓰던 때의 기준과 견준다. null은 이 칸이 없던 초안이다 — 지금 값이 기준이 된다.
+        if (characterId != -1L) draft.base?.let { formBase = it }
 
         // 동적 필드: 회전 복원과 동일한 지연 소비 메커니즘(pendingFieldValues) 재사용.
         // **빈 값 묶음은 보관하지 않는다** — 폼 적재 전에 담긴 드래프트가 그 모양인데,
@@ -633,6 +647,9 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()
                 override fun editingCharacterId() = characterId
                 override fun existingCharacter() = existingCharacter
+                // 저장 게이트가 닫혀 있으면 폼이 아직 이 캐릭터의 값으로 다 서지 않았다.
+                override fun openedForm() = formBase.takeIf { saveGateOpen }
+                override fun fieldEdits() = formBuilder.fieldEdits()
                 override fun onSavingChanged(saving: Boolean) {
                     if (_binding == null) return
                     // **저장 게이트를 함께 본다** — 이 신호는 이제 `LiveData` 관측으로 오고,
@@ -670,7 +687,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
                     }
                 }
                 override fun requestedNameBankEntryId() = pendingNameBankEntryId
-                override fun deathWhileAliveLinked() = formBuilder.deathWhileAliveLinked
+                override fun deathWhileAliveLinked() = formBuilder.deathLinkForSave()
                 override fun onNameBankLinkApplied() {
                     // 한 저장이 한 번만 쓴다 — 남겨 두면 다음 저장이 옛 선택을 다시 걸려 든다.
                     pendingNameBankEntryId = null
@@ -688,6 +705,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         // 폼이 DB로 롤백됐다. 회전은 둘 다 있고 내용이 같다([saveFormState] 한 벌).
         val restoreSource = savedInstanceState ?: pendingViewState
         pendingViewState = null
+        formBase = null
+        restoredBase = CharacterFormBase.decode(restoreSource?.getString(STATE_BASE))
 
         // Restore imagePaths from saved state (빈 칸만 뺀다 — restorablePaths KDoc)
         restoreSource?.getStringArrayList("imagePaths")?.let { saved ->
@@ -996,7 +1015,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
                         val clean = pendingFieldValuesClean
                         if (clean) suppressFieldDirty = true
                         try {
-                            formBuilder.restoreFieldValues(saved)
+                            formBuilder.restoreOnto(characterId, saved)
                         } finally {
                             if (clean) suppressFieldDirty = false
                         }
@@ -1050,11 +1069,11 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         if (_binding == null) return
 
         // ── 적재 창 (안에 suspend 없음) ──────────────────────────────────────
+        val tagLine = MultiValueInput.format(tags) { it.tag }
         hydrationGuard.beginHydration()
         existingCharacter?.let { fillForm(it) }
-        if (hydrationGuard.mayWrite(InitialHydrationGuard.KEY_TAGS)) {
-            binding.editTags.setText(MultiValueInput.format(tags) { it.tag })
-        }
+        if (hydrationGuard.mayWrite(InitialHydrationGuard.KEY_TAGS)) binding.editTags.setText(tagLine)
+        formBase = existingCharacter?.let { baseOf(CharacterFormBase.of(it, tagLine)) }
         hydrationGuard.endHydration()
         // ────────────────────────────────────────────────────────────────────
 
@@ -1064,6 +1083,25 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         // `onPause`의 드래프트 기록도 사라진다. 유실을 조용하게 만들던 자리가 이 한 줄이었다.
         if (!hydrationGuard.hasEarlyEdits()) hasUnsavedChanges = false
         updateSaveButtonState()
+    }
+
+    /** 방금 채운 칸은 지금 값이 기준이고, 되살린 값이 남은 칸은 그 값을 채웠던 때가 기준이다. */
+    private fun baseOf(now: CharacterFormBase): CharacterFormBase {
+        val restored = restoredBase ?: return now
+        val g = hydrationGuard
+        fun <T> pick(key: String, value: (CharacterFormBase) -> T): T = value(if (g.mayWrite(key)) now else restored)
+        val images = if (restoredFromSavedState || !g.mayWrite(InitialHydrationGuard.KEY_IMAGES)) restored else now
+        return CharacterFormBase(
+            name = pick(InitialHydrationGuard.KEY_NAME) { it.name },
+            firstName = pick(InitialHydrationGuard.KEY_FIRST_NAME) { it.firstName },
+            lastName = pick(InitialHydrationGuard.KEY_LAST_NAME) { it.lastName },
+            anotherName = pick(InitialHydrationGuard.KEY_ANOTHER_NAME) { it.anotherName },
+            memo = pick(InitialHydrationGuard.KEY_MEMO) { it.memo },
+            tags = pick(InitialHydrationGuard.KEY_TAGS) { it.tags },
+            novelId = pick(InitialHydrationGuard.KEY_NOVEL) { it.novelId },
+            imagePaths = images.imagePaths,
+            representativePath = images.representativePath
+        )
     }
 
     /**
@@ -1621,6 +1659,9 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
         fun watcherFor(key: String) = object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                // 값을 다 채우기 전에 떠난 화면의 빈 칸이 되살아난 것이다 — 적재가 채우게 둔다. 만진 칸으로
+                // 세면 빈 값이 남고, 그대로 저장하면 사용자가 지운 것으로 읽힌다.
+                if (restoringViewState && !restoredHadUnsaved && characterId != -1L && restoredBase == null) return
                 // 적재 중의 프로그램적 setText는 사용자 편집이 아니다 — 더티도 세우지 않는다
                 // (기존 캐릭터를 열기만 해도 미저장이 되던 가짜 양성을 여기서도 막는다).
                 if (!hydrationGuard.onFieldChanged(key)) return
@@ -1768,6 +1809,9 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
 
         /** 대표 이미지 지정 (B-170의 형제) — 회전만 해도 풀리던 ☆. */
         const val STATE_REPRESENTATIVE = "representativePath"
+
+        /** 폼을 연 때 저장돼 있던 값([CharacterFormBase]) — 되살린 칸은 그때의 값과 견준다. */
+        const val STATE_BASE = "formBase"
 
         /** 미저장 입력 전체(드래프트 JSON) — 화면 이동·회전 복귀의 무음 복원 재료 (B-169). */
         const val STATE_DRAFT = "silentRestoreDraft"

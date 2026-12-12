@@ -21,7 +21,7 @@ import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.pcbridge.BridgeData
 import com.novelcharacter.app.pcbridge.BridgeData.SaveOutcome
-import com.novelcharacter.app.pcbridge.BridgeMerge.Conflict
+import com.novelcharacter.app.util.FormMerge.Conflict
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,7 +94,7 @@ class BridgeSaveTest {
 
     private suspend fun open() = Form(JSONObject(checkNotNull(bridge.characterJson(hero))))
     private fun answers(conflicts: List<Conflict>, use: (Conflict) -> String) = JSONObject().put("items", JSONArray(conflicts.map {
-        JSONObject().put("key", it.key).put("phone", it.phone).put("pc", it.pc).put("use", use(it))
+        JSONObject().put("key", it.key).put("phone", it.now).put("pc", it.sent).put("use", use(it))
     }))
     private fun saved(outcome: SaveOutcome) = outcome as? SaveOutcome.Saved ?: throw AssertionError("$outcome")
 
@@ -145,6 +145,17 @@ class BridgeSaveTest {
         // 옛 세계관의 칸을 그대로 든 폼으로 한 번 더 저장해도 새 세계관의 값이 지워지지 않는다.
         assertTrue(saved(form.save()).formChanged)
         assertEquals(mapOf(30L to "gold\nlong", 31L to "green"), values())
+    }
+
+    @Test fun enteringAWorldFromNoneCarriesTheValues() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 40, universeId = null, key = "hair", name = "hair", type = FieldType.TEXT.name))
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 41, universeId = null, key = "eye", name = "eye", type = FieldType.TEXT.name))
+        db.characterDao().update(character().copy(novelId = null))
+        db.characterFieldValueDao().replaceAllByCharacter(hero, listOf(40L to "gold", 41L to "blue").map { (id, value) ->
+            CharacterFieldValue(characterId = hero, fieldDefinitionId = id, value = value) })
+        saved(open().type("novelId", 10).type(41, "green").save())
+        // PC에서 고친 칸은 새 값을 쓰고, 옛 값은 지우지 않고 무소속 칸에 보관한다(앱의 이동과 같은 규칙).
+        assertEquals(mapOf(20L to "gold", 21L to "green", 41L to "blue"), values())
     }
 
     @Test fun anEditWithNoPlaceIsAskedAboutInsteadOfDropped() = runBlocking {

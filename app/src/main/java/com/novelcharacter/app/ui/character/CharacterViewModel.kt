@@ -178,7 +178,9 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         val characterId: Long,
         val imageDeletes: Pair<Int, Int>?,
         val preservedFields: Int = 0,
-        val keptGlobalFields: Int = 0
+        val keptGlobalFields: Int = 0,
+        /** 다른 곳에서 바뀌어 그대로 둔 항목 수. */
+        val keptElsewhere: Int = 0
     )
 
     private val formSaver by lazy {
@@ -187,8 +189,14 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun persistForm(character: Character, values: List<CharacterFieldValue>, tags: List<String>,
         coveredIds: Set<Long>, updating: Boolean, crossUniverseId: Long?, leavingUniverse: Boolean,
         colorNames: Map<Long, Map<String, String>> = emptyMap(),
-        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList()) =
-        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors)
+        ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList(),
+        beforeWrite: suspend () -> Unit = {}) =
+        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors, beforeWrite)
+
+    /** 폼이 고친 항목만 쓰게 하는 비교 — PC 폼과 같은 클래스다. */
+    val formMerger by lazy {
+        com.novelcharacter.app.data.repository.CharacterFormMerger(characterRepository, novelRepository, universeRepository, formFields)
+    }
 
     private val formWrite: com.novelcharacter.app.util.RetainedWrite<FormSaveReceipt> =
         com.novelcharacter.app.util.RetainedWrite(viewModelScope) { running ->
