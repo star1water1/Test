@@ -9,6 +9,7 @@ import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventBasis
 import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
@@ -61,8 +62,11 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_event_references ORDER BY recordCode")
     abstract suspend fun allEventReferences(): List<TemporalEventReference>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM temporal_event_references WHERE eventId IS NOT NULL)")
-    abstract suspend fun hasAttachedEventReferences(): Boolean
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM temporal_event_references WHERE eventId IS NOT NULL) OR
+            EXISTS(SELECT 1 FROM temporal_event_bases WHERE eventId IS NOT NULL)
+    """)
+    abstract suspend fun hasAttachedEvents(): Boolean
 
     @Query("SELECT * FROM temporal_event_references WHERE recordCode IN (:recordCodes)")
     abstract suspend fun eventReferences(recordCodes: List<String>): List<TemporalEventReference>
@@ -89,6 +93,44 @@ abstract class TemporalRecordDao {
         WHERE deletionSnapshotId = :snapshotId AND eventId IS NULL
     """)
     abstract suspend fun restoreEventReferences(snapshotId: Long, eventId: Long, eventCode: String): Int
+
+    @Query("DELETE FROM temporal_event_references WHERE eventId = :eventId AND recordCode IN (:recordCodes)")
+    abstract suspend fun removeEventReferences(eventId: Long, recordCodes: List<String>)
+
+    @Query("SELECT * FROM temporal_event_bases WHERE basisCode = :basisCode")
+    abstract suspend fun eventBasis(basisCode: String): TemporalEventBasis?
+
+    @Query("SELECT * FROM temporal_event_bases WHERE eventId = :eventId")
+    abstract suspend fun eventBasisOf(eventId: Long): TemporalEventBasis?
+
+    @Query("SELECT * FROM temporal_event_bases WHERE basisCode IN (:basisCodes)")
+    abstract suspend fun eventBases(basisCodes: List<String>): List<TemporalEventBasis>
+
+    @Query("SELECT * FROM temporal_event_bases ORDER BY basisCode")
+    abstract suspend fun allEventBases(): List<TemporalEventBasis>
+
+    @Upsert abstract suspend fun putEventBasis(link: TemporalEventBasis)
+
+    @Query("DELETE FROM temporal_event_bases WHERE basisCode = :basisCode")
+    abstract suspend fun removeEventBasis(basisCode: String)
+
+    @Query("UPDATE temporal_event_bases SET deletionSnapshotId = :snapshotId WHERE eventId = :eventId")
+    abstract suspend fun captureEventBasis(eventId: Long, snapshotId: Long)
+
+    @Query("""
+        UPDATE temporal_event_bases SET eventId = :eventId, eventCode = :eventCode, deletionSnapshotId = NULL
+        WHERE deletionSnapshotId = :snapshotId AND eventId IS NULL
+    """)
+    abstract suspend fun restoreEventBasis(snapshotId: Long, eventId: Long, eventCode: String): Int
+
+    data class TimeOwner(val basisCode: String, val eventId: Long?, val description: String?)
+
+    @Query("""
+        SELECT link.basisCode, link.eventId, event.description
+        FROM temporal_event_bases link LEFT JOIN timeline_events event ON event.id = link.eventId
+        WHERE link.basisCode IN (:basisCodes)
+    """)
+    abstract suspend fun timeOwners(basisCodes: List<String>): List<TimeOwner>
 
     @Query("SELECT * FROM temporal_calendars ORDER BY code")
     abstract suspend fun allCalendars(): List<TemporalCalendar>
@@ -243,15 +285,21 @@ abstract class TemporalRecordDao {
 
     /** Counts the same live records that [recordsReferencing] lists. */
     @Query("""
-        SELECT reference.eventId, COUNT(*) AS recordCount FROM temporal_event_references reference
-        JOIN temporal_attribute_records record ON record.code = reference.recordCode
-        WHERE reference.eventId IS NOT NULL AND record.withdrawn = 0 AND record.characterId IS NOT NULL
-        GROUP BY reference.eventId
+        SELECT link.eventId, COUNT(*) AS recordCount FROM (
+            SELECT eventId, recordCode FROM temporal_event_references
+            UNION
+            SELECT owner.eventId, owned.code AS recordCode FROM temporal_event_bases owner
+            JOIN temporal_attribute_records owned ON owned.basisCode = owner.basisCode
+        ) link
+        JOIN temporal_attribute_records record ON record.code = link.recordCode
+        WHERE link.eventId IS NOT NULL AND record.withdrawn = 0 AND record.characterId IS NOT NULL
+        GROUP BY link.eventId
     """)
     abstract fun observeEventReferenceCounts(): Flow<List<EventReferenceCount>>
 
     @Query(TIMELINE_ROWS +
-        " AND r.code IN (SELECT recordCode FROM temporal_event_references WHERE eventId = :eventId) " + TIMELINE_ROW_ORDER)
+        " AND (r.code IN (SELECT recordCode FROM temporal_event_references WHERE eventId = :eventId) " +
+        "OR r.basisCode IN (SELECT basisCode FROM temporal_event_bases WHERE eventId = :eventId)) " + TIMELINE_ROW_ORDER)
     abstract suspend fun recordsReferencing(eventId: Long): List<TemporalTimelineRow>
 
     @Query(TIMELINE_ROWS + """

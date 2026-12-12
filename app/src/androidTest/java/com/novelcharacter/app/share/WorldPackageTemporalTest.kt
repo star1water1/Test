@@ -288,6 +288,48 @@ class WorldPackageTemporalTest {
         }
     }
 
+    @Test
+    fun recordsThatHappenedAtAnEventTravelWithIt() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val repo = TemporalRecordRepository(db)
+        val oldTime = repo.backupSnapshot()
+        val worlds = mutableListOf<Long>()
+        val extract = File(context.cacheDir, "event-package-$suffix").apply { mkdirs() }
+        var file: File? = null
+        try {
+            val world = db.universeDao().insert(Universe(name = "War $suffix", code = "war-$suffix")).also(worlds::add)
+            val work = db.novelDao().insert(Novel(title = "War book", universeId = world, standardYear = 1350))
+            val person = db.characterDao().insert(Character(name = "Flame", novelId = work))
+            val field = db.fieldDefinitionDao().insert(FieldDefinition(universeId = world, key = "rank", name = "Rank", type = "TEXT"))
+            val clock = "war-clock-$suffix"
+            repo.applyNovelCalendar(repo.planNovelCalendar(work, CalendarSelection.Create(TemporalCalendar(clock, "War clock"))))
+            val event = TimelineEvent(year = 1300, month = 5, day = 3, description = "War", universeId = world, code = "war-event-$suffix")
+            val eventId = db.timelineDao().insert(event)
+            val record = repo.create("war-rank-$suffix", Target(person, field), Kind.CHANGE,
+                Content(Time.NewOccurrence("war-basis-$suffix", clock, null, Phase.AFTER), Value.Text("Captain")))
+            val links = TemporalEventReferenceRepository(db)
+            links.change(links.choices(person, record.code, 0).source, EventSelection(eventId, event.code, occurs = true))
+
+            val exported = WorldPackageExporter(context, db).export(WorldPackageExporter.ExportConfig(world, includeImages = false))
+            file = exported.file
+            assertEquals(0, exported.temporal?.unresolvedEventReferences)
+            val reader = WorldPackageImporter(context)
+            val contents = (reader.read(exported.file, extract) as WorldPackageImporter.ReadResult.Ok).contents
+            assertEquals(WorldPackageEntries.EVENT_BASIS_SCHEMA_VERSION, contents.manifest.schemaVersion)
+            val copied = reader.import(contents, WorldPackageImporter.Mode.AS_NEW, null, extract, emptySet())
+            val copy = db.universeDao().getAllUniversesList().single { it.name == copied.universeName }.also { worlds.add(it.id) }
+            val copiedEvent = db.timelineDao().getEventsByUniverseList(copy.id).single()
+            val copiedBasis = checkNotNull(db.temporalRecordDao().eventBasisOf(copiedEvent.id))
+            assertNotEquals("war-basis-$suffix", copiedBasis.basisCode)
+            assertEquals("Captain", db.temporalRecordDao().recordsOn(listOf(copiedBasis.basisCode)).single().rawText)
+            assertEquals(eventId, db.temporalRecordDao().eventBasis("war-basis-$suffix")?.eventId)
+        } finally {
+            removeFixture(worlds, emptyList(), oldTime, repo)
+            extract.deleteRecursively()
+            file?.parentFile?.deleteRecursively()
+        }
+    }
+
     private suspend fun removeFixture(
         worlds: List<Long>, trashIds: List<Long>, oldTime: TemporalBackupSnapshot, repo: TemporalRecordRepository
     ) {

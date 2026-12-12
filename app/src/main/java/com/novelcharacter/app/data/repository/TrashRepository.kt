@@ -768,6 +768,7 @@ class TrashRepository(
         )
         val snapshotId = insertSnapshot(TrashSnapshot.TYPE_EVENT, event.description, snapshot, emptyList())
         db.temporalRecordDao().captureEventReferences(event.id, snapshotId)
+        db.temporalRecordDao().captureEventBasis(event.id, snapshotId)
     }
 
     /**
@@ -3760,6 +3761,8 @@ class TrashRepository(
         // 등록하지 않을 경우 뒤 항목이 살아 있던 남의 엔티티에 붙는다(오배정).
         session?.record(TrashSnapshot.TYPE_EVENT, source.code, newId)
         db.temporalRecordDao().restoreEventReferences(plan.snapshotId, newId, requireNotNull(event.code))
+        // 그 사이 기록의 날짜를 따로 고쳤으면 연결이 풀려 있어 여기서 다시 잇지 않는다.
+        db.temporalRecordDao().restoreEventBasis(plan.snapshotId, newId, requireNotNull(event.code))
 
         if (plan.fieldValues.isNotEmpty()) {
             db.eventFieldValueDao().insertAll(plan.fieldValues.map { it.copy(id = 0, eventId = newId) })

@@ -78,6 +78,7 @@ import com.novelcharacter.app.data.model.ColorNameMemory
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventBasis
 import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
@@ -147,9 +148,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalTrashReference::class,
         TemporalNovelCalendar::class,
         TemporalEventReference::class,
+        TemporalEventBasis::class,
         TemporalProfileLink::class
     ],
-    version = 71,
+    version = 72,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2458,6 +2460,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_71_72 = object : Migration(71, 72) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 날짜가 같다는 이유로 기존 기록을 사건에 묶지 않는다. 연결은 사용자가 고를 때 생긴다.
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_event_bases (
+                        basisCode TEXT NOT NULL PRIMARY KEY, eventId INTEGER, eventCode TEXT NOT NULL, deletionSnapshotId INTEGER,
+                        FOREIGN KEY(basisCode) REFERENCES temporal_bases(code) ON DELETE CASCADE,
+                        FOREIGN KEY(eventId) REFERENCES timeline_events(id) ON DELETE SET NULL,
+                        FOREIGN KEY(deletionSnapshotId) REFERENCES trash_snapshots(id) ON DELETE SET NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_temporal_event_bases_eventId ON temporal_event_bases (eventId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_event_bases_deletionSnapshotId ON temporal_event_bases (deletionSnapshotId)")
+            }
+        }
+
         private val MIGRATION_70_71 = object : Migration(70, 71) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 종전에는 관련 인물 전원이 당사자였다. 날짜로 확인되는 인물만 당사자로 옮기고 나머지는 미정으로 둔다.
@@ -2697,7 +2715,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_66_67,
             MIGRATION_67_68,
             MIGRATION_68_69,
-            MIGRATION_69_70, MIGRATION_70_71
+            MIGRATION_69_70, MIGRATION_70_71, MIGRATION_71_72
         )
 
         fun getDatabase(context: Context): AppDatabase {

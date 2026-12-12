@@ -66,6 +66,10 @@ internal object WorldPackageTemporalTransfer {
                 reference.copy(recordCode = records.getValue(reference.recordCode),
                     eventCode = if (reference.attached) events.getValue(reference.eventCode).code else reference.eventCode)
             },
+            eventBases = source.eventBases?.map { link ->
+                link.copy(basisCode = bases.getValue(link.basisCode),
+                    eventCode = if (link.attached) events.getValue(link.eventCode).code else link.eventCode)
+            },
             profileLinks = source.profileLinks?.map { link ->
                 link.copy(characterCode = characters.getValue(link.characterCode).code,
                     fieldReference = link.fieldReference?.copy(universeCode = universeCode))

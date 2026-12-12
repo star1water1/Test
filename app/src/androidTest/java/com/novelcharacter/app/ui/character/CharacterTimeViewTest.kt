@@ -612,6 +612,8 @@ class CharacterTimeViewTest {
         val event = db.timelineDao().insert(TimelineEvent(year = 0, description = eventLabel))
         val repo = TemporalRecordRepository(db)
         val memo = "Independent confirmation $suffix"
+        instrumentation.targetContext.getSharedPreferences("timeline_ui_state", android.content.Context.MODE_PRIVATE)
+            .edit().remove("center_year").commit()
         try {
             db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(eventId = event, novelId = novel))
             repo.registerCalendar(TemporalCalendar(calendar, "Timeline clock"))
@@ -693,6 +695,11 @@ class CharacterTimeViewTest {
                 val context = instrumentation.targetContext
                 val date = context.getString(R.string.temporal_history_with_calendar, eventRow.calendarType, context.temporalDateLabel(0, null, null))
                 clickAccessibilityText(context.getString(R.string.temporal_reference_event_option, date, eventLabel))
+                scenario.onActivity {
+                    val dialog = historyAlert(it, TemporalEventReferenceDialog.TAG)!!
+                    assertTrue(dialog.findViewById<CompoundButton>(R.id.eventOccurs)!!.isChecked)
+                    dialog.findViewById<View>(R.id.eventCites)!!.performClick()
+                }
                 commitHistoryAction(scenario, TemporalEventReferenceDialog.TAG, R.string.save)
                 await(scenario) { historyRow(it, memo)?.text?.contains(eventLabel) == true }
                 assertEquals(event, db.temporalRecordDao().eventReference(confirmation.code)?.eventId)
@@ -736,6 +743,80 @@ class CharacterTimeViewTest {
                 db.novelDao().deleteById(novel)
                 db.fieldDefinitionDao().getFieldById(form)?.let { db.fieldDefinitionDao().delete(it) }
                 db.fieldDefinitionDao().getFieldById(title)?.let { db.fieldDefinitionDao().delete(it) }
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
+    fun aChangeWrittenAtAnEventFollowsItUntilTheLinkIsEnded() = runBlocking<Unit> {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val context = instrumentation.targetContext
+        val name = "Flame $suffix"
+        val universe = Universe(name = name)
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "War $suffix", universeId = universeId, standardYear = 1350))
+        val characterId = db.characterDao().insert(Character(name = name, novelId = novelId))
+        val form = db.fieldDefinitionDao().insert(FieldDefinition(universeId = universeId, key = "form", name = "Form", type = FieldType.TEXT.name))
+        val war = TimelineEvent(year = 1300, month = 5, day = 3, description = "War $suffix", universeId = universeId, code = "war-$suffix")
+        val event = db.timelineDao().insert(war)
+        val calendar = "war-clock-$suffix"
+        val repo = TemporalRecordRepository(db)
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "War calendar"))))
+            val eventLabel = context.temporalEventLabel(war)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun openHistory() {
+                    await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                    scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                }
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                openHistory()
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalChange)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalChange).performClick()) }
+                await(scenario) { it.findViewById<View>(R.id.changeEvent)?.isEnabled == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.changeEvent).performClick()) }
+                clickAccessibilityText(eventLabel)
+                await(scenario) { it.findViewById<View>(R.id.changeDateInputs)?.isShown == false }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.addChangeField).performClick()) }
+                clickAccessibilityText("Form")
+                await(scenario) { it.findViewById<LinearLayout>(R.id.changeItems)?.childCount == 1 }
+                scenario.onActivity { it.findViewById<LinearLayout>(R.id.changeItems).getChildAt(0).findViewById<View>(R.id.changeAfterValue)
+                    .findViewById<EditText>(R.id.editNewValue).setText("Ignis") }
+                scenario.recreate()
+                val chosen = context.getString(R.string.temporal_change_event_chosen, eventLabel)
+                await(scenario) { it.findViewById<View>(R.id.reviewChange)?.isEnabled == true &&
+                    it.findViewById<TextView>(R.id.changeEvent).text.toString() == chosen && !it.findViewById<View>(R.id.changeDateInputs).isShown }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.reviewChange).performClick()) }
+                awaitAccessibilityText(context.getString(R.string.temporal_change_event_chosen, war.description), matchWhole = false)
+                clickAccessibilityText(context.getString(R.string.save))
+                openHistory()
+
+                val occurs = context.getString(R.string.temporal_event_occurs_current, war.description)
+                historyAction(scenario, occurs, R.string.temporal_record_correct_date)
+                clickAccessibilityText(context.getString(R.string.confirm))
+                historyAction(scenario, occurs, R.string.temporal_reference_event_title)
+                await(scenario) { historyAlert(it, TemporalEventReferenceDialog.TAG)?.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled == true }
+                scenario.onActivity { historyAlert(it, TemporalEventReferenceDialog.TAG)!!.findViewById<View>(R.id.eventCites)!!.performClick() }
+                await(scenario) { historyAlert(it, TemporalEventReferenceDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.recreate()
+                await(scenario) { historyAlert(it, TemporalEventReferenceDialog.TAG)?.findViewById<CompoundButton>(R.id.eventCites)?.isChecked == true }
+                commitHistoryAction(scenario, TemporalEventReferenceDialog.TAG, R.string.save)
+                await(scenario) { historyRow(it, context.getString(R.string.temporal_reference_event_current, war.description)) != null }
+            }
+            val entry = repo.history(characterId).single { it.definition?.id == form }.entries.single()
+            assertEquals(listOf(1300, 5, 3), listOf(entry.basis.year, entry.basis.month, entry.basis.day))
+            assertEquals(null, entry.timeOwner)
+            assertEquals(null, db.temporalRecordDao().eventBasisOf(event))
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                sqlite.execSQL("DELETE FROM timeline_events WHERE id = ?", arrayOf(event))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
                 sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
             }
         }

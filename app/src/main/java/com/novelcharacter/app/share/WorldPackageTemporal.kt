@@ -1,6 +1,8 @@
 package com.novelcharacter.app.share
 
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import com.novelcharacter.app.data.repository.recordedDate
+import com.novelcharacter.app.data.repository.withDate
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.TemporalAspect
 
@@ -12,6 +14,7 @@ data class WorldPackageTemporal(
     val images: List<String>? = null
 ) {
     val schemaVersion: Int get() = when {
+        !snapshot.eventBases.isNullOrEmpty() -> WorldPackageEntries.EVENT_BASIS_SCHEMA_VERSION
         !snapshot.profileLinks.isNullOrEmpty() -> WorldPackageEntries.PROFILE_LINK_SCHEMA_VERSION
         snapshot.hasCharacterAspects -> WorldPackageEntries.CHARACTER_ASPECT_SCHEMA_VERSION
         !snapshot.eventReferences.isNullOrEmpty() -> WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION
@@ -26,7 +29,7 @@ data class WorldPackageTemporal(
     fun summary(): Summary = Summary(
         snapshot.records.size, snapshot.order.size,
         snapshot.bases.size - snapshot.records.map { it.fact.basisCode }.distinct().size, detachedFieldLinks,
-        snapshot.eventReferences.orEmpty().count { !it.attached }
+        snapshot.eventReferences.orEmpty().count { !it.attached } + snapshot.eventBases.orEmpty().count { !it.attached }
     )
 
     internal fun requireScope(contents: WorldPackageContents) {
@@ -63,6 +66,12 @@ data class WorldPackageTemporal(
         val eventsByCode = contents.events.groupBy { it.code }
         for (reference in snapshot.eventReferences.orEmpty()) {
             if (reference.attached) require(eventsByCode[reference.eventCode]?.size == 1)
+        }
+        val basesByCode = snapshot.bases.associateBy { it.code }
+        for (owned in snapshot.eventBases.orEmpty().filter { it.attached }) {
+            val event = requireNotNull(eventsByCode[owned.eventCode]?.singleOrNull())
+            val basis = basesByCode.getValue(owned.basisCode)
+            require(basis == basis.withDate(event.recordedDate()))
         }
         val neighbors = mutableMapOf<String, MutableSet<String>>()
         for (link in snapshot.order) {

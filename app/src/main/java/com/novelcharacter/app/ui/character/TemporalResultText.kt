@@ -6,6 +6,7 @@ import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.repository.TemporalName
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
@@ -59,6 +60,12 @@ internal fun Context.temporalDateLabel(year: Int?, month: Int?, day: Int?): Stri
     month == null -> getString(R.string.year_label_format, year)
     day == null -> getString(R.string.temporal_history_year_month, year, month)
     else -> getString(R.string.temporal_history_year_month_day, year, month, day)
+}
+
+internal fun Context.temporalEventLabel(event: TimelineEvent): String {
+    val date = temporalDateLabel(event.year, event.month, event.day)
+    val coordinate = if (event.calendarType.isBlank()) date else getString(R.string.temporal_history_with_calendar, event.calendarType, date)
+    return getString(R.string.temporal_reference_event_option, coordinate, event.description.take(120))
 }
 
 internal class TemporalEvidenceText(private val context: Context, items: List<HistoryTimeBasis>) {

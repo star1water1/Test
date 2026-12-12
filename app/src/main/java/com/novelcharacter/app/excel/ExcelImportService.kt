@@ -35,6 +35,7 @@ import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.CalculatedCellEcho
@@ -1317,8 +1318,8 @@ class ExcelImportService(
                 }
                 if (shouldDelete(effectiveOptions.timeline, timelineSpec(emptyList()))) {
                     val eventColorBlockers = OverwriteGuard.cascadeBlockers(listOf(ownerColorChild("event_color_overrides", ColorOverrideSheet.Kind.EVENT)))
-                    if (db.temporalRecordDao().hasAttachedEventReferences()) {
-                        result.warnings.add("시점 기록의 참고 사건을 보존하기 위해 기존 사건을 유지했습니다. 파일의 사건 행은 기존 사건에 병합됩니다")
+                    if (db.temporalRecordDao().hasAttachedEvents()) {
+                        result.warnings.add("시점 기록과 연결된 사건을 보존하기 위해 기존 사건을 유지했습니다. 파일의 사건 행은 기존 사건에 병합됩니다")
                     } else if (eventColorBlockers.isEmpty()) {
                         db.timelineDao().deleteAllCrossRefs()
                         db.timelineDao().deleteAllEvents()
@@ -1780,7 +1781,6 @@ class ExcelImportService(
             // 당사자 열이 없던 파일은 함께 들어온 출생·사망 날짜로 당사자를 정한다.
             db.timelineDao().settleLifeSubjects()
             reportUndecidedLifeEvents(result)
-            reportLifeEventYearMismatches(result)
             if (temporalSnapshot != null) {
                 try {
                     temporalRecords.restoreBackup(temporalSnapshot.withImagePaths(imagePathRemap))
@@ -1789,6 +1789,17 @@ class ExcelImportService(
                     throw IllegalStateException("시점 기록과 시간 근거를 복원하지 못했습니다. 백업의 참조를 확인해 주세요.", failure)
                 }
             }
+            // 파일이 옮긴 사건의 '이 사건 때 발생' 기록도 같은 날짜로 옮긴다.
+            val kept = TemporalEventTimes(db).followOrRevert()
+            if (kept.isNotEmpty()) {
+                val names = kept.take(3).joinToString(", ") { "'${it.description.take(30)}'" }
+                result.warnings.add(
+                    "사건 ${kept.size}건($names${if (kept.size > 3) " 등" else ""})은 새 날짜가 시점 기록에 적어 둔 앞뒤 순서와 맞지 않아 " +
+                        "원래 날짜를 유지했습니다 — 그 기록의 시간 근거에서 순서를 고친 뒤 다시 가져오세요"
+                )
+            }
+            // 사건 날짜가 확정된 뒤에 견준다.
+            reportLifeEventYearMismatches(result)
         }
 
         // 값 장부를 여기서 놓는다 — **일이 끝났으면 들고 있지 않는다** (B-72 ②).

@@ -131,9 +131,13 @@ class TemporalEvidenceDialog : DialogFragment() {
         val builder = MaterialAlertDialogBuilder(requireContext()).setTitle(label)
             .setNegativeButton(R.string.close, null)
         val occurrence = item.basis.kind == TemporalBasisKind.OCCURRENCE
-        builder.setMessage(listOfNotNull(details, getString(if (occurrence) R.string.temporal_evidence_occurrence
-            else R.string.temporal_evidence_fixed_period)).joinToString("\n\n"))
-        if (occurrence) builder.setPositiveButton(R.string.temporal_record_correct_date) { _, _ ->
+        val owner = item.owner?.takeIf { it.eventId != null }
+        builder.setMessage(listOfNotNull(details, when {
+            owner != null -> getString(R.string.temporal_event_owns_date, owner.description.orEmpty().take(120))
+            occurrence -> getString(R.string.temporal_evidence_occurrence)
+            else -> getString(R.string.temporal_evidence_fixed_period)
+        }).joinToString("\n\n"))
+        if (occurrence && owner == null) builder.setPositiveButton(R.string.temporal_record_correct_date) { _, _ ->
             val manager = childFragmentManager
             if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
                 TemporalBasisEditDialog.newInstance(item.basis, label).showNow(manager, TemporalBasisEditDialog.TAG)

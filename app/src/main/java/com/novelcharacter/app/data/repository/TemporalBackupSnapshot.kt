@@ -21,10 +21,14 @@ data class TemporalBackupSnapshot(
     val records: List<Record>,
     val novelCalendars: List<TemporalNovelCalendarReference>? = null,
     val eventReferences: List<EventReference>? = null,
-    val profileLinks: List<ProfileLink>? = null
+    val profileLinks: List<ProfileLink>? = null,
+    val eventBases: List<EventBasis>? = null
 ) {
     data class FieldReference(val universeCode: String?, val key: String)
     data class EventReference(val recordCode: String, val eventCode: String, val attached: Boolean)
+
+    /** The occurrence whose date an event decides. Unattached when the event is gone or outside the exported scope. */
+    data class EventBasis(val basisCode: String, val eventCode: String, val attached: Boolean)
 
     /** An item whose profile value follows its records, with the value it last received. */
     data class ProfileLink(val characterCode: String, val aspect: TemporalAspect, val fieldReference: FieldReference?, val applied: String)
@@ -140,6 +144,13 @@ data class TemporalBackupSnapshot(
         val referenced = hashSetOf<String>()
         for (reference in eventReferences.orEmpty()) {
             require(reference.recordCode in recordCodes && reference.eventCode.isNotBlank() && referenced.add(reference.recordCode))
+        }
+        val owned = eventBases.orEmpty()
+        require(owned.distinctBy { it.basisCode }.size == owned.size)
+        require(owned.filter { it.attached }.let { attached -> attached.distinctBy { it.eventCode }.size == attached.size })
+        for (link in owned) {
+            val basis = requireNotNull(basesByCode[link.basisCode])
+            require(link.eventCode.isNotBlank() && basis.kind == TemporalBasisKind.OCCURRENCE && basis.calendarCode != null && basis.year != null)
         }
         requireProfileLinks()
     }

@@ -88,6 +88,7 @@ object ResetPlan {
         cascade("character_field_values", via = "characters"),
         cascade("temporal_trash_references", via = "trash_snapshots"),
         cascade("temporal_event_references", via = "temporal_attribute_records"),
+        cascade("temporal_event_bases", via = "temporal_bases"),
         cascade("temporal_profile_links", via = "characters"),
         cascade("natural_batch_row_changes", via = "natural_batch_operations"),
         cascade("character_tags", via = "characters"),

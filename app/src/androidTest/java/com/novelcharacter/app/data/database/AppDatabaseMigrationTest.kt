@@ -187,6 +187,20 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun sharedDatesDoNotTieExistingRecordsToEvents() {
+        helper.createDatabase(TEST_DB, 71).use { old ->
+            old.execSQL("""INSERT INTO timeline_events (id, year, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES (10, 1300, '', 'War', '', 0, 0, 1, 'war')""")
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 1300, 2)")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 72, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT COUNT(*) FROM temporal_event_bases").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+            migrated.query("SELECT year, revision FROM temporal_bases").use {
+                assertTrue(it.moveToFirst()); assertEquals(1300, it.getInt(0)); assertEquals(2, it.getInt(1))
+            }
+        }
+    }
+
     @Test fun nameAndImageMigrationKeepsExistingRecordsAsFieldRecords() {
         helper.createDatabase(TEST_DB, 68).use { old ->
             old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")

@@ -55,6 +55,7 @@ import com.novelcharacter.app.data.model.Universe
  * - 9: temporal_history.json에 이름·대표 이미지의 시점 원본 포함. 옛 앱은 이것을 속성 기록으로 잘못 읽는다.
  *   캐릭터의 현재 이미지 목록에 없는 기록 이미지는 `images/temporal_*`에 담는다(순서는 [WorldPackageTemporal.images]).
  * - 10: temporal_history.json에 프로필이 기록을 따라가는 항목 포함. 옛 앱은 이 설정을 말없이 버린다.
+ * - 11: temporal_history.json에 '이 사건 때 발생' 연결 포함. 옛 앱은 이 연결을 버려 사건을 옮겨도 기록이 남는다.
  *
  * **v6 유지 (2026.08.25): `faction_relationships.json`의 `code` 칸도 판올림이 아니다.**
  * 세력 간 관계가 안정 식별자를 갖게 되면서(스키마 v58) 그 칸을 DTO에 더했는데, **옛 규칙으로
@@ -87,7 +88,8 @@ object WorldPackageEntries {
     const val EVENT_REFERENCE_SCHEMA_VERSION = 8
     const val CHARACTER_ASPECT_SCHEMA_VERSION = 9
     const val PROFILE_LINK_SCHEMA_VERSION = 10
-    const val CURRENT_SCHEMA_VERSION = PROFILE_LINK_SCHEMA_VERSION
+    const val EVENT_BASIS_SCHEMA_VERSION = 11
+    const val CURRENT_SCHEMA_VERSION = EVENT_BASIS_SCHEMA_VERSION
 
     const val MANIFEST = "manifest.json"
     const val UNIVERSE = "universe.json"

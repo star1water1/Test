@@ -84,6 +84,8 @@ class EventEditDialogFragment : DialogFragment() {
         suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<TimelineEvent>
         /** 사건 날짜와 다르게 기록된 당사자 — 저장 전에 무엇을 따를지 묻는다. */
         suspend fun getDateConflicts(draft: TimelineEventWriter.Draft): List<TimelineEventWriter.DateConflict>
+        /** 시점 기록에 적어 둔 순서 때문에 이 날짜로 옮길 수 없는 사건. */
+        suspend fun getOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?): List<TimelineEvent>
         fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift? = null)
     }
 
@@ -811,12 +813,33 @@ class EventEditDialogFragment : DialogFragment() {
                         originalUniverseId = event.universeId
                     )
                 } else {
-                    provider.saveEvent(resolved)
-                    dismissAllowingStateLoss()
+                    saveUnlessOrderConflicts(provider, resolved, null)
                 }
             }
         }
         }
+        }
+    }
+
+    /** 옮길 수 없으면 창을 닫지 않는다. 닫은 뒤에 알리면 고친 내용이 사라진다. */
+    private fun saveUnlessOrderConflicts(
+        provider: DataProvider, draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?
+    ) {
+        lifecycleScope.launch {
+            val blocked = provider.getOrderConflicts(draft, shift)
+            if (blocked.isEmpty()) {
+                provider.saveEvent(draft, shift)
+                dismissAllowingStateLoss()
+                return@launch
+            }
+            releaseSaveGuard()
+            val ctx = context ?: return@launch
+            val names = blocked.take(5).joinToString("\n") { "· ${it.description.take(60)}" }
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.event_order_conflict_title)
+                .setMessage(getString(R.string.event_order_conflict_message, names))
+                .setPositiveButton(R.string.confirm, null)
+                .show()
         }
     }
 
@@ -913,22 +936,17 @@ class EventEditDialogFragment : DialogFragment() {
         val direction = if (delta > 0) "${delta}년 뒤로" else "${-delta}년 앞으로"
         val items = mutableListOf(getString(R.string.shift_this_only))
         val actions = mutableListOf<() -> Unit>()
-        actions.add {
-            provider.saveEvent(draft)
-            dismissAllowingStateLoss()
-        }
+        actions.add { saveUnlessOrderConflicts(provider, draft, null) }
         if (afterCount > 0) {
             items.add(getString(R.string.shift_after_events, afterCount, direction))
             actions.add {
-                provider.saveEvent(draft, TimelineEventWriter.Shift(later = true, delta, originalNovelIds, originalUniverseId))
-                dismissAllowingStateLoss()
+                saveUnlessOrderConflicts(provider, draft, TimelineEventWriter.Shift(later = true, delta, originalNovelIds, originalUniverseId))
             }
         }
         if (beforeCount > 0) {
             items.add(getString(R.string.shift_before_events, beforeCount, direction))
             actions.add {
-                provider.saveEvent(draft, TimelineEventWriter.Shift(later = false, delta, originalNovelIds, originalUniverseId))
-                dismissAllowingStateLoss()
+                saveUnlessOrderConflicts(provider, draft, TimelineEventWriter.Shift(later = false, delta, originalNovelIds, originalUniverseId))
             }
         }
 

@@ -2,7 +2,6 @@ package com.novelcharacter.app.data.repository
 
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.asLiveData
-import androidx.room.withTransaction
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.dao.TimelineDao
 import com.novelcharacter.app.data.model.Character

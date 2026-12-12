@@ -20,10 +20,13 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDra
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeField
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangePlan
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeScope
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.EventPoint
 import com.novelcharacter.app.data.repository.TemporalSubject
+import com.novelcharacter.app.data.repository.recordedDate
 import com.novelcharacter.app.databinding.FragmentTemporalChangeBinding
 import com.novelcharacter.app.databinding.ItemTemporalChangeFieldBinding
 import com.novelcharacter.app.ui.character.TemporalValueMode as Mode
+import com.novelcharacter.app.ui.common.showSearchableChoice
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.cappedScrollView
@@ -36,6 +39,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
     private data class Input(val mode: Mode, val raw: String = "", val color: String? = null)
     private data class FieldDraft(val subject: TemporalSubject, val before: Input, val after: Input)
     private data class CalendarDraft(val code: String?, val usesWorkCalendar: Boolean)
+    private data class EventKey(val id: Long, val code: String?)
 
     private val repository by lazy {
         TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database)
@@ -47,6 +51,8 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
     private var available: ChangeContext? = null
     private var scope: ChangeScope? = null
     private var calendar: CalendarDraft? = null
+    private var eventKey: EventKey? = null
+    private var events = emptyList<EventPoint>()
     private lateinit var operationId: UUID
     private var binding: FragmentTemporalChangeBinding? = null
     private var prompt: AlertDialog? = null
@@ -57,6 +63,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         operationId = state?.getString(OPERATION)?.let(UUID::fromString) ?: UUID.randomUUID()
         scope = state?.getString(SCOPE)?.let { gson.fromJson(it, ChangeScope::class.java) }
         calendar = state?.getString(CALENDAR)?.let { gson.fromJson(it, CalendarDraft::class.java) }
+        eventKey = state?.getString(EVENT)?.let { gson.fromJson(it, EventKey::class.java) }
         restoredFields = state?.getStringArrayList(FIELDS).orEmpty().map { gson.fromJson(it, FieldDraft::class.java) }
     }
 
@@ -64,8 +71,9 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         val form = FragmentTemporalChangeBinding.bind(view)
         binding = form
         form.changeToolbar.setNavigationOnClickListener { findNavController().navigateUp() }
-        form.changeUndated.setOnCheckedChangeListener { _, checked -> form.changeDateInputs.root.isVisible = !checked }
-        form.changeDateInputs.root.isVisible = !form.changeUndated.isChecked
+        form.changeUndated.setOnCheckedChangeListener { _, _ -> renderDate() }
+        renderDate()
+        form.changeEvent.setOnClickListener { chooseEvent() }
         form.changeCalendar.setOnClickListener { chooseCalendar() }
         form.addChangeField.setOnClickListener { chooseField() }
         form.reviewChange.setOnClickListener { review() }
@@ -83,6 +91,10 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             return@perform
         }
         available = current
+        events = repository.eventPoints(characterId)
+        // An event that is gone leaves the date to the author again, with a word about why.
+        val eventGone = eventKey != null && chosenEvent() == null
+        if (eventGone) eventKey = null
         binding?.changeTarget?.text = current.characterName
         if (scope == null) {
             scope = current.scope
@@ -110,7 +122,30 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
                 if (replacement != null) row.reload(replacement)
             }
         }
-        showStatus()
+        renderDate()
+        showStatus(R.string.temporal_reference_event_missing.takeIf { eventGone })
+    }
+
+    private fun chosenEvent(): EventPoint? = eventKey?.let { key -> events.firstOrNull { it.event.id == key.id && it.event.code == key.code } }
+
+    /** An event that already has recorded changes was given its calendar by the first of them. */
+    private fun effectiveCalendar(): CalendarDraft? = chosenEvent()?.basis?.let { CalendarDraft(it.calendarCode, usesWorkCalendar = false) } ?: calendar
+
+    private fun chooseEvent() {
+        val labels = listOf(getString(R.string.temporal_change_event_none)) + events.map { requireContext().temporalEventLabel(it.event) }
+        requireContext().showSearchableChoice(getString(R.string.temporal_reference_event_choose), labels) { index ->
+            eventKey = events.getOrNull(index - 1)?.event?.let { EventKey(it.id, it.code) }
+            renderDate()
+            showStatus()
+            renderControls()
+        }
+    }
+
+    private fun renderDate() {
+        val form = binding ?: return
+        val free = eventKey == null
+        form.changeUndated.isVisible = free
+        form.changeDateInputs.root.isVisible = free && !form.changeUndated.isChecked
     }
 
     private fun chooseCalendar() {
@@ -256,8 +291,13 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
 
     private fun submission(): ChangeDraft? {
         val form = binding ?: return null
-        val chosen = calendar
-        val date = if (form.changeUndated.isChecked) null else run {
+        val chosen = effectiveCalendar()
+        val event = chosenEvent()
+        if (event != null && chosen?.code == null) {
+            showStatus(R.string.temporal_change_calendar_needed)
+            return null
+        }
+        val date = event?.event?.recordedDate() ?: if (form.changeUndated.isChecked) null else run {
             if (chosen?.code == null) {
                 showStatus(R.string.temporal_change_calendar_needed)
                 return null
@@ -270,7 +310,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         }
         val changes = fields.values.map { it.submission() ?: return null }
         if (changes.isEmpty()) return null
-        return ChangeDraft(operationId, scope ?: return null, chosen?.code, chosen?.usesWorkCalendar == true, date, changes)
+        return ChangeDraft(operationId, scope ?: return null, chosen?.code, chosen?.usesWorkCalendar == true, date, changes, event)
     }
 
     private fun showReview(plan: ChangePlan) {
@@ -284,6 +324,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
                 date.day == null -> getString(R.string.temporal_history_year_month, date.year, date.month)
                 else -> getString(R.string.temporal_history_year_month_day, date.year, date.month, date.day)
             })
+            plan.draft.event?.let { appendLine(getString(R.string.temporal_change_event_chosen, it.event.description.take(120))) }
             appendLine()
             for ((change, result) in plan.draft.fields.zip(plan.fields)) {
                 val aspect = change.subject.aspect
@@ -355,11 +396,15 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         val form = binding ?: return
         val context = available
         val enabled = !busy && context != null
-        form.changeCalendar.isEnabled = enabled
+        val point = chosenEvent()
+        form.changeCalendar.isEnabled = enabled && point?.basis == null
+        form.changeEvent.isEnabled = enabled && events.isNotEmpty()
+        form.changeEvent.text = point?.let { getString(R.string.temporal_change_event_chosen, requireContext().temporalEventLabel(it.event)) }
+            ?: getString(R.string.temporal_change_event)
         form.addChangeField.isEnabled = enabled && context?.subjects.orEmpty().any { it.id !in fields }
         form.reviewChange.isEnabled = enabled && fields.isNotEmpty()
         form.refreshChangeContext.isEnabled = !busy
-        val current = calendar
+        val current = effectiveCalendar()
         val selection = context?.calendars?.firstOrNull { it.code == current?.code }
         form.changeCalendar.text = when {
             current == null -> getString(R.string.temporal_history_choose_calendar)
@@ -389,6 +434,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         outState.putString(OPERATION, operationId.toString())
         outState.putString(SCOPE, scope?.let(gson::toJson))
         outState.putString(CALENDAR, calendar?.let(gson::toJson))
+        outState.putString(EVENT, eventKey?.let(gson::toJson))
         val drafts = if (binding == null) restoredFields else fields.values.map { it.snapshot() }
         outState.putStringArrayList(FIELDS, ArrayList(drafts.map(gson::toJson)))
     }
@@ -408,6 +454,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         private const val OPERATION = "operation"
         private const val SCOPE = "scope"
         private const val CALENDAR = "calendar"
+        private const val EVENT = "event"
         private const val FIELDS = "fields"
     }
 }

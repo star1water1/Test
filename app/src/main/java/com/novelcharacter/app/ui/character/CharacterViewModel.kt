@@ -15,6 +15,7 @@ import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
 import com.novelcharacter.app.util.toastAndLogResult
 import com.novelcharacter.app.data.repository.CharacterRepository
+import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.NameBankLinkOutcome
 import com.novelcharacter.app.util.EpochMemo
@@ -2887,6 +2888,9 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun eventParticipants(eventId: Long) = eventWriter.participants(eventId)
     suspend fun eventDateConflicts(draft: TimelineEventWriter.Draft) = eventWriter.dateConflicts(draft)
     suspend fun eventLifeInfo(event: TimelineEvent) = eventWriter.lifeInfo(event)
+    suspend fun eventOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) =
+        eventWriter.orderConflicts(draft, shift)
+    suspend fun eventDatedRecords(eventId: Long) = eventWriter.datedRecords(eventId)
 
     fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift? = null) = viewModelScope.launch {
         val adding = draft.event.id == 0L
@@ -2899,7 +2903,8 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         } catch (e: Exception) {
             Log.e("CharacterViewModel", "Failed to save event", e)
             reportResult(_result, OpResult.failure(OpResult.CAT_EVENT, app.getString(
-                if (adding) R.string.result_event_save_failed else R.string.result_event_update_failed), e.message))
+                if (adding) R.string.result_event_save_failed else R.string.result_event_update_failed),
+                if (e is TemporalEventTimes.OrderBlocked) app.getString(R.string.event_order_conflict_detail) else e.message))
         }
     }
 

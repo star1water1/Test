@@ -16,6 +16,8 @@ internal object TemporalBackupSheet {
     private const val FORMAT_WITH_EVENT_REFERENCES = "TemporalBackup/3"
     private const val FORMAT_WITH_CHARACTER_ASPECTS = "TemporalBackup/4"
     private const val FORMAT_WITH_PROFILE_LINKS = "TemporalBackup/5"
+    private const val FORMAT_WITH_EVENT_BASES = "TemporalBackup/6"
+    private val fieldOnlyFormats = setOf(FORMAT_WITHOUT_NOVEL_CALENDARS, FORMAT_WITH_NOVEL_CALENDARS, FORMAT_WITH_EVENT_REFERENCES)
     private val version = SpreadsheetVersion.EXCEL2007
     private val gson = Gson()
 
@@ -40,8 +42,8 @@ internal object TemporalBackupSheet {
     fun read(workbook: ImportWorkbook): TemporalBackupSnapshot? {
         val sheet = workbook.getSheet(NAME) ?: return null
         val format = sheet.text(0, 0)
-        require(format in setOf(FORMAT_WITHOUT_NOVEL_CALENDARS, FORMAT_WITH_NOVEL_CALENDARS, FORMAT_WITH_EVENT_REFERENCES,
-            FORMAT_WITH_CHARACTER_ASPECTS, FORMAT_WITH_PROFILE_LINKS))
+        require(format in fieldOnlyFormats ||
+            format in setOf(FORMAT_WITH_CHARACTER_ASPECTS, FORMAT_WITH_PROFILE_LINKS, FORMAT_WITH_EVENT_BASES))
         require(sheet.lastRowNum in 1 until version.maxRows)
         val encoded = buildString {
             for (index in 1..sheet.lastRowNum) {
@@ -53,11 +55,12 @@ internal object TemporalBackupSheet {
         val payload = Base64.getDecoder().decode(encoded)
         require(digest(payload) == sheet.text(0, 1))
         val stored = requireNotNull(gson.fromJson(payload.toString(Charsets.UTF_8), TemporalBackupSnapshot::class.java))
-        val snapshot = if (format in setOf(FORMAT_WITH_CHARACTER_ASPECTS, FORMAT_WITH_PROFILE_LINKS)) stored else stored.fromFieldOnlyFormat()
+        val snapshot = if (format in fieldOnlyFormats) stored.fromFieldOnlyFormat() else stored
         return snapshot.also { require(format == formatOf(it)) }
     }
 
     private fun formatOf(snapshot: TemporalBackupSnapshot): String = when {
+        !snapshot.eventBases.isNullOrEmpty() -> FORMAT_WITH_EVENT_BASES
         !snapshot.profileLinks.isNullOrEmpty() -> FORMAT_WITH_PROFILE_LINKS
         snapshot.hasCharacterAspects -> FORMAT_WITH_CHARACTER_ASPECTS
         !snapshot.eventReferences.isNullOrEmpty() -> FORMAT_WITH_EVENT_REFERENCES

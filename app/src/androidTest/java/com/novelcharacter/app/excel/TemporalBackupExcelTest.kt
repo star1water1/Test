@@ -124,7 +124,7 @@ class TemporalBackupExcelTest {
                 XSSFWorkbook().use { workbook ->
                     ExcelExporter(context, incoming).populateWorkbook(workbook)
                     val result = ExcelImportService(installed, context).importAll(DomImportWorkbook(workbook), strategy = ImportStrategy.OVERWRITE)
-                    assertTrue(result.warnings.any { "참고 사건" in it })
+                    assertTrue(result.warnings.any { "연결된 사건" in it })
                     assertEquals(existingId, installed.temporalRecordDao().eventReference("ignis")?.eventId)
                     assertEquals(existing.description, installed.timelineDao().getEventById(existingId)?.description)
                     assertNotNull(installed.timelineDao().getEventByCode("another"))

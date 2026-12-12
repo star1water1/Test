@@ -33,6 +33,13 @@
                 android:textAppearance="@style/TextAppearance.App.Title" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/changeEvent"
+                style="@style/Widget.App.Button.Outlined"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/temporal_change_event" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/changeCalendar"
                 style="@style/Widget.App.Button.Outlined"
                 android:layout_width="match_parent"

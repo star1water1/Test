@@ -14,6 +14,10 @@ private const val CHARACTER_EVENT_ROLES = """
     SELECT reference.eventId, 1 AS fromRecord FROM temporal_event_references reference
     JOIN temporal_attribute_records record ON record.code = reference.recordCode
     WHERE record.characterId = :characterId AND record.withdrawn = 0 AND reference.eventId IS NOT NULL
+    UNION
+    SELECT owner.eventId, 1 AS fromRecord FROM temporal_event_bases owner
+    JOIN temporal_attribute_records owned ON owned.basisCode = owner.basisCode
+    WHERE owned.characterId = :characterId AND owned.withdrawn = 0 AND owner.eventId IS NOT NULL
 """
 private const val CHARACTER_RELATED_EVENT_IDS = "SELECT eventId FROM (" + CHARACTER_EVENT_ROLES + ")"
 

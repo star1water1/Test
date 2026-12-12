@@ -11,8 +11,12 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventBasis
 import com.novelcharacter.app.data.model.TemporalEventReference
+import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.data.dao.TemporalRecordDao.EventReferenceDisplay
+import com.novelcharacter.app.data.dao.TemporalRecordDao.TimeOwner
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.CharacterFieldValue
@@ -71,8 +75,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val calendarCode: String?,
         val usesWorkCalendar: Boolean,
         val date: Date?,
-        val fields: List<ChangeField>
+        val fields: List<ChangeField>,
+        /** What happened at an event takes the event's date and shares the event's basis. */
+        val event: EventPoint? = null
     )
+
+    /** [basis] is null until the first record of the event gives it a calendar. */
+    data class EventPoint(val event: TimelineEvent, val basis: TemporalBasis?)
 
     data class ChangeField(
         val subject: TemporalSubject,
@@ -126,6 +135,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     ) : IllegalStateException()
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
     class BackupConflict : IllegalStateException()
+    /** The date belongs to an event. Moving the event or ending the link changes it. */
+    class OwnedByEvent : IllegalStateException()
 
     data class BasisDatePlan(
         val original: TemporalBasis,
@@ -153,7 +164,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val record: TemporalAttributeRecord,
         val basis: TemporalBasis,
         val calendar: TemporalCalendar?,
-        val relatedEvent: EventReferenceDisplay? = null
+        val relatedEvent: EventReferenceDisplay? = null,
+        val timeOwner: TimeOwner? = null
     ) {
         val value: Value get() = record.value()
     }
@@ -189,7 +201,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val calendar: TemporalCalendar?,
         val activeRecords: Int,
         val withdrawnRecords: Int,
-        val otherRecords: Int
+        val otherRecords: Int,
+        val owner: TimeOwner? = null
     )
 
     data class HistoryTimeEvidence(val bases: List<HistoryTimeBasis>, val links: List<TemporalOrderLink>)
@@ -444,7 +457,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     suspend fun planChange(draft: ChangeDraft): ChangePlan = db.withTransaction {
         val basis = validateChange(draft)
         val proposed = changeRecords(draft, basis)
-        verifyMatchingChange(basis, proposed)
+        verifyMatchingChange(draft, basis, proposed)
         readChangePlan(draft, basis, proposed)
     }
 
@@ -453,17 +466,31 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val draft = plan.draft
         val proposedBasis = validateChange(draft)
         val proposedRecords = changeRecords(draft, proposedBasis)
-        if (verifyMatchingChange(proposedBasis, proposedRecords)) return@withTransaction proposedRecords
+        if (verifyMatchingChange(draft, proposedBasis, proposedRecords)) return@withTransaction proposedRecords
         if (readChangePlan(draft, proposedBasis, proposedRecords) != plan) throw ConcurrentEdit(proposedBasis.code)
-        dao.insertBasis(proposedBasis)
+        if (draft.event?.basis == null) dao.insertBasis(proposedBasis)
+        draft.event?.takeIf { it.basis == null }?.event?.let { event ->
+            val code = event.code?.takeIf { it.isNotBlank() } ?: generateEntityCode().also { db.timelineDao().assignEventCode(event.id, it) }
+            dao.putEventBasis(TemporalEventBasis(proposedBasis.code, event.id, code))
+        }
         proposedRecords.onEach { dao.insertRecord(it) }
     }
 
+    /** The events a change of this character can happen at, most recent first. */
+    suspend fun eventPoints(characterId: Long): List<EventPoint> = db.withTransaction {
+        val scope = readChangeScope(characterId)?.second ?: return@withTransaction emptyList()
+        val events = db.timelineDao().eventsEligibleForRecordReference(scope.universeId, scope.novelId)
+        val owned = dao.allEventBases().associate { it.eventId to it.basisCode }
+        val bases = SqlInChunks.flat(events.mapNotNull { owned[it.id] }, query = dao::bases).associateBy { it.code }
+        events.map { EventPoint(it, owned[it.id]?.let(bases::getValue)) }
+    }
+
     private suspend fun verifyMatchingChange(
-        basis: TemporalBasis, records: List<TemporalAttributeRecord>
+        draft: ChangeDraft, basis: TemporalBasis, records: List<TemporalAttributeRecord>
     ): Boolean {
         val stored = dao.basis(basis.code) ?: return false
-        val authored = dao.recordsOn(listOf(basis.code)).filter { it.code.startsWith("${basis.code}:") }
+        val authored = dao.recordsOn(listOf(basis.code)).filter { it.code.startsWith("${draft.operationId}:") }
+        if (authored.isEmpty() && draft.event != null) return false
         if (stored != basis || authored.toSet() != records.toSet()) throw ConcurrentEdit(basis.code)
         return true
     }
@@ -491,14 +518,25 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 throw ConcurrentEdit(operation)
             }
         }
-        return TemporalBasis(operation, draft.calendarCode, TemporalBasisKind.OCCURRENCE, draft.date?.year,
+        val basis = TemporalBasis(operation, draft.calendarCode, TemporalBasisKind.OCCURRENCE, draft.date?.year,
             draft.date?.month, draft.date?.day, periodKey = null)
+        val point = draft.event ?: return basis
+        require(draft.date == point.event.recordedDate() && draft.calendarCode != null)
+        val event = db.timelineDao().getEventById(point.event.id)
+        if (event == null || event.recordedDate() != draft.date || !db.canRecordUse(event, current.universeId, current.novelId)) {
+            throw ConcurrentEdit(operation)
+        }
+        val owned = dao.eventBasisOf(event.id)?.let { checkNotNull(dao.basis(it.basisCode)) }
+        // A retry after its own success finds the basis it created.
+        if (owned != point.basis && owned != basis) throw ConcurrentEdit(operation)
+        if (owned != null && owned.calendarCode != draft.calendarCode) throw ConcurrentEdit(operation)
+        return owned ?: basis
     }
 
     private fun changeRecords(draft: ChangeDraft, basis: TemporalBasis): List<TemporalAttributeRecord> = buildList {
         for (field in draft.fields) {
             fun record(value: Value, phase: Phase, kind: Kind, suffix: String, note: String = ""): TemporalAttributeRecord =
-                newRecord("${basis.code}:${field.subject.id}:$suffix", draft.scope.characterId, draft.scope.characterCode,
+                newRecord("${draft.operationId}:${field.subject.id}:$suffix", draft.scope.characterId, draft.scope.characterCode,
                     field.subject, draft.scope.universeCode, basis.code, phase, kind, value, note)
             field.before?.let { add(record(it, Phase.BEFORE, Kind.OBSERVATION, "before")) }
             add(record(field.after, Phase.AFTER, Kind.CHANGE, "after", field.note))
@@ -511,7 +549,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val fields = draft.fields.map { field ->
             val subject = field.subject
             val records = activeRecords(draft.scope.characterId, subject)
-                .filterNot { it.basisCode == basis.code && it.code.startsWith("${basis.code}:") }
+                .filterNot { it.basisCode == basis.code && it.code.startsWith("${draft.operationId}:") }
             val graph = loadGraph(records.mapTo(linkedSetOf()) { it.basisCode }).withBasis(basis)
             val additions = proposedRecords.filter { it.aspect == subject.aspect && it.fieldDefinitionId == subject.definition?.id }
             val before = basis.boundary(Phase.BEFORE)
@@ -851,11 +889,30 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         current.problem?.let { throw InvalidOrder(it) }
         val revised = current.original.withDate(current.date)
         if (revised == current.original) return@withTransaction current.original
+        // A deleted event brought back later must not take over a date corrected in the meantime.
+        dao.removeEventBasis(basis.code)
         revised.copy(revision = revised.revision + 1).also { dao.updateBasis(it) }
+    }
+
+    /** Which of these occurrences, at the dates given here, take part in a contradiction. */
+    internal suspend fun contradicted(revised: Collection<TemporalBasis>): Set<String> = db.withTransaction {
+        val proposed = revised.associateBy { it.code }
+        val checked = hashSetOf<String>()
+        val found = linkedSetOf<String>()
+        for (basis in revised) {
+            if (basis.code in checked) continue
+            val stored = loadGraph(setOf(basis.code))
+            val connected = stored.basisCodes.mapNotNull(proposed::get)
+            checked.addAll(stored.basisCodes)
+            val graph = connected.fold(stored) { graph, item -> graph.withBasis(item) }
+            if (graph.orderProblem(basis.boundary(Phase.AT)) != null) connected.mapTo(found) { it.code }
+        }
+        found
     }
 
     private suspend fun basisDatePlan(basis: TemporalBasis, date: Date?): BasisDatePlan {
         require(basis.kind == TemporalBasisKind.OCCURRENCE)
+        if (dao.eventBasis(basis.code)?.eventId != null) throw OwnedByEvent()
         val graph = loadGraph(setOf(basis.code))
         val revised = basis.withDate(date)
         val problem = graph.withBasis(revised).orderProblem(revised.boundary(Phase.AT))
@@ -895,7 +952,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     )
 
     fun observeHistoryTimeEvidence(characterId: Long) = db.invalidationTracker.createFlow(
-        "temporal_attribute_records", "temporal_bases", "temporal_order_links", "temporal_calendars"
+        "temporal_attribute_records", "temporal_bases", "temporal_order_links", "temporal_calendars",
+        "temporal_event_bases", "timeline_events"
     ).map { historyTimeEvidence(characterId) }
 
     /** @param aspectNames what the screen calls a record that has no field name, so that word can be searched. */
@@ -925,10 +983,11 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             .associate { it.basisCode to it.recordCount }
         val calendars = SqlInChunks.flat(graph.bases.values.mapNotNullTo(linkedSetOf()) { it.calendarCode }, query = dao::calendars)
             .associateBy { it.code }
+        val owners = SqlInChunks.flat(graph.basisCodes, query = dao::timeOwners).associateBy { it.basisCode }
         val bases = graph.bases.values.map { basis ->
             val own = ownRecords[basis.code].orEmpty()
             HistoryTimeBasis(basis, calendars[basis.calendarCode], own.count { !it.withdrawn },
-                own.count { it.withdrawn }, recordsByBasis.getOrDefault(basis.code, 0) - own.size)
+                own.count { it.withdrawn }, recordsByBasis.getOrDefault(basis.code, 0) - own.size, owners[basis.code])
         }.sortedWith(compareBy<HistoryTimeBasis> { it.calendar?.name }.thenBy { it.basis.year == null }
             .thenBy { it.basis.year }.thenBy { it.basis.month }.thenBy { it.basis.day }.thenBy { it.basis.code })
         HistoryTimeEvidence(bases, graph.links.sortedWith(compareBy<TemporalOrderLink> { it.withdrawn }.thenBy { it.code }))
@@ -937,7 +996,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
         "temporal_calendars", "temporal_order_links", "temporal_novel_calendars", "character_field_values",
-        "temporal_event_references", "timeline_events", "temporal_profile_links"
+        "temporal_event_references", "temporal_event_bases", "timeline_events", "temporal_profile_links"
     ).map { historyAndWorkCalendar(characterId) }
 
     suspend fun history(characterId: Long): List<HistoryField> = historyAndWorkCalendar(characterId).fields
@@ -957,6 +1016,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             .associateBy { it.id }
         val bases = SqlInChunks.flat(records.mapTo(linkedSetOf()) { it.basisCode }, query = dao::bases)
             .associateBy { it.code }
+        val owners = SqlInChunks.flat(bases.keys, query = dao::timeOwners).associateBy { it.basisCode }
 
         val fields = records.groupBy { record ->
             val fieldId = record.fieldDefinitionId
@@ -975,7 +1035,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 first.fieldUniverseCode,
                 group.map { record ->
                     val basis = bases.getValue(record.basisCode)
-                    HistoryEntry(record, basis, basis.calendarCode?.let(calendars::get), relatedEvents[record.code])
+                    HistoryEntry(record, basis, basis.calendarCode?.let(calendars::get), relatedEvents[record.code],
+                        owners[basis.code])
                 }.sortedWith(compareByDescending<HistoryEntry> { it.basis.year }
                     .thenByDescending { it.basis.month }.thenByDescending { it.basis.day }
                     .thenBy { it.record.code }),
@@ -1220,7 +1281,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         ScopedSnapshot(
             TemporalBackupSnapshot(calendars, graph.bases.values.sortedBy { it.code }, graph.links.sortedBy { it.code },
                 portable, bindings.takeIf { it.isNotEmpty() }, snapshotEventReferences(references, eventIds),
-                snapshotProfileLinks(SqlInChunks.flat(characterIds, query = dao::profileLinksFor), includedFields)),
+                snapshotProfileLinks(SqlInChunks.flat(characterIds, query = dao::profileLinksFor), includedFields),
+                snapshotEventBases(SqlInChunks.flat(graph.basisCodes, query = dao::eventBases), eventIds)),
             records.count { it.fieldDefinitionId != null && it.fieldDefinitionId !in includedFields }
         )
     }
@@ -1240,7 +1302,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             order = snapshot.order.sortedBy { it.code },
             records = snapshot.records.sortedBy { it.fact.code },
             novelCalendars = snapshot.novelCalendars?.takeIf { it.isNotEmpty() }?.sortedBy { it.novelCode },
-            eventReferences = snapshot.eventReferences?.takeIf { it.isNotEmpty() }?.sortedBy { it.recordCode }
+            eventReferences = snapshot.eventReferences?.takeIf { it.isNotEmpty() }?.sortedBy { it.recordCode },
+            eventBases = snapshot.eventBases?.takeIf { it.isNotEmpty() }?.sortedBy { it.basisCode }
         )
         val current = readBackupSnapshot()
         val present = incoming.withoutImageLocations().sameHistory(current.withoutImageLocations())
@@ -1256,7 +1319,9 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             .mapNotNull { (reference, matches) -> matches.singleOrNull()?.let { reference to it.id } }.toMap()
         val novels = SqlInChunks.flat(incoming.novelCalendars.orEmpty().map { it.novelCode }.distinct(),
             query = db.novelDao()::getNovelsByCodes).associate { it.code to it.id }
-        val events = SqlInChunks.flat(incoming.eventReferences.orEmpty().filter { it.attached }.map { it.eventCode }.distinct(),
+        val eventCodes = incoming.eventReferences.orEmpty().filter { it.attached }.map { it.eventCode } +
+            incoming.eventBases.orEmpty().filter { it.attached }.map { it.eventCode }
+        val events = SqlInChunks.flat(eventCodes.distinct(),
             query = db.timelineDao()::getEventsByCodes).associate { requireNotNull(it.code) to it.id }
         val targets = SnapshotTargets(characters, fields, novels, events)
         if (!present) writeTemporalSnapshot(incoming, targets)
@@ -1298,6 +1363,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             val eventId = if (reference.attached) requireNotNull(targets.events[reference.eventCode]) else null
             dao.putEventReference(TemporalEventReference(reference.recordCode, eventId, reference.eventCode))
         }
+        for (owned in snapshot.eventBases.orEmpty()) {
+            val eventId = if (owned.attached) requireNotNull(targets.events[owned.eventCode]) else null
+            dao.putEventBasis(TemporalEventBasis(owned.basisCode, eventId, owned.eventCode))
+        }
         writeProfileLinks(snapshot, targets)
     }
 
@@ -1321,7 +1390,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             dao.allCalendars(), dao.allBases(), dao.allOrderLinks(),
             records.map { record -> record.toSnapshotRecord(record.fieldDefinitionId?.let(references::getValue)) },
             dao.novelCalendarReferences().takeIf { it.isNotEmpty() }, snapshotEventReferences(dao.allEventReferences()),
-            snapshotProfileLinks(dao.profileLinks(), references)
+            snapshotProfileLinks(dao.profileLinks(), references), snapshotEventBases(dao.allEventBases())
         )
     }
 
@@ -1350,6 +1419,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             val code = event?.code?.takeIf { it.isNotBlank() } ?: reference.eventCode
             val attached = event != null && (eventScope == null || event.id in eventScope)
             TemporalBackupSnapshot.EventReference(reference.recordCode, code, attached)
+        }
+    }
+
+    private suspend fun snapshotEventBases(
+        owned: List<TemporalEventBasis>, eventScope: Set<Long>? = null
+    ): List<TemporalBackupSnapshot.EventBasis>? {
+        if (owned.isEmpty()) return null
+        val events = SqlInChunks.flat(owned.mapNotNull { it.eventId }, query = db.timelineDao()::getEventsByIds).associateBy { it.id }
+        return owned.sortedBy { it.basisCode }.map { link ->
+            val event = events[link.eventId]
+            TemporalBackupSnapshot.EventBasis(link.basisCode, event?.code?.takeIf { it.isNotBlank() } ?: link.eventCode,
+                event != null && (eventScope == null || event.id in eventScope))
         }
     }
 
@@ -1504,7 +1585,7 @@ private fun FieldDefinition.isTemporalFieldIn(universeId: Long?): Boolean =
 
 private fun TemporalBasis.date(): Date? = year?.let { Date(it, month, day) }
 
-private fun TemporalBasis.withDate(date: Date?) = copy(year = date?.year, month = date?.month, day = date?.day)
+internal fun TemporalBasis.withDate(date: Date?) = copy(year = date?.year, month = date?.month, day = date?.day)
 
 private fun TemporalBasis.boundary(phase: Phase): Boundary = when (kind) {
     TemporalBasisKind.OCCURRENCE -> Boundary.Around(code, phase)

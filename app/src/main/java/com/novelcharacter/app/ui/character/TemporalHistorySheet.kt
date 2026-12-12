@@ -406,7 +406,12 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             }
             if (dateAction != null) add(dateAction to {
                 val manager = childFragmentManager
-                if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
+                val owner = entry.timeOwner?.takeIf { it.eventId != null }
+                if (owner != null) {
+                    MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.temporal_record_correct_date)
+                        .setMessage(getString(R.string.temporal_event_owns_date, owner.description.orEmpty().take(120)))
+                        .setPositiveButton(R.string.confirm, null).show()
+                } else if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
                     val editor = if (basis.kind == TemporalBasisKind.OCCURRENCE) {
                         TemporalBasisEditDialog.newInstance(basis, boundaryLabel(basis, Phase.AT, entry.calendar?.name))
                     } else TemporalBasisEditDialog.periodRecord(characterId, entry, entryLabel(entry))
@@ -590,6 +595,10 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         return buildList {
             add(label)
             if (record.note.isNotBlank()) add(record.note)
+            entry.timeOwner?.let { owner ->
+                add(owner.description?.let { getString(R.string.temporal_event_occurs_current, it.take(120)) }
+                    ?: getString(R.string.temporal_reference_event_missing))
+            }
             entry.relatedEvent?.let { event ->
                 add(event.description?.let { getString(R.string.temporal_reference_event_current, it.take(120)) }
                     ?: getString(R.string.temporal_reference_event_missing))

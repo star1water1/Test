@@ -49,6 +49,7 @@ class ResetPlanTest {
         "temporal_novel_calendars",
         "temporal_trash_references",
         "temporal_event_references",
+        "temporal_event_bases",
         "temporal_profile_links"
     )
 

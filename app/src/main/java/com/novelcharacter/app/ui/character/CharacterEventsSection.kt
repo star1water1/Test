@@ -152,8 +152,9 @@ class CharacterEventsSection(
                 fragment.getString(R.string.event_delete_confirm, event.description)
             }
             val lifeInfo = viewModel.eventLifeInfo(event)
+            val datedRecords = viewModel.eventDatedRecords(event.id)
             if (!fragment.isAdded) return@launch
-            EventDeleteDialog.show(fragment.requireContext(), event, message, lifeInfo) { viewModel.deleteEvent(event, it) }
+            EventDeleteDialog.show(fragment.requireContext(), event, message, lifeInfo, datedRecords) { viewModel.deleteEvent(event, it) }
         }
     }
 
@@ -172,6 +173,8 @@ class CharacterEventsSection(
                 override suspend fun getEventFieldValuesForEvent(eventId: Long) = viewModel.getEventFieldValuesForEvent(eventId)
                 override suspend fun insertEventField(field: FieldDefinition) = viewModel.insertEventField(field)
                 override suspend fun getDateConflicts(draft: TimelineEventWriter.Draft) = viewModel.eventDateConflicts(draft)
+                override suspend fun getOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) =
+                    viewModel.eventOrderConflicts(draft, shift)
                 override fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) {
                     viewModel.saveEvent(draft, shift)
                 }

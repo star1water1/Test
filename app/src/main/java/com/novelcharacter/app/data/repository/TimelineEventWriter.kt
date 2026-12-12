@@ -20,6 +20,8 @@ import com.novelcharacter.app.util.SqlInChunks
  * - 당사자([EventParticipant.isSubject])로 정한 인물에게만 쓰고,
  * - 사건 날짜와 다르게 고쳐 둔 값은 사용자가 맞추기로 고른 때([Draft.adoptDates])에만 덮고,
  * - 사용자가 고른 인물([delete]의 retract)이 아니면 지우지 않는다.
+ *
+ * '이 사건 때 발생'으로 적은 시점 기록도 같은 트랜잭션에서 사건 날짜를 따른다([TemporalEventTimes]).
  */
 class TimelineEventWriter(
     private val db: AppDatabase,
@@ -45,7 +47,9 @@ class TimelineEventWriter(
         /** 사건과 다른 날짜가 적혀 있어 그대로 둔 인물. */
         val keptDates: Int,
         /** 더는 당사자가 아니지만 출생·사망 정보가 남아 있는 인물. */
-        val leftInfo: Int
+        val leftInfo: Int,
+        /** 사건 날짜를 따라 옮긴 시점 기록. */
+        val movedRecords: Int = 0
     )
 
     /** 사건 날짜와 어긋나는 기록 — 저장 전에 무엇을 덮을지 묻는 재료. */
@@ -58,6 +62,7 @@ class TimelineEventWriter(
 
     private val timeline = db.timelineDao()
     private val changes = db.characterStateChangeDao()
+    private val times = TemporalEventTimes(db)
 
     // 이 클래스만 쓰는 인스턴스다. 화면과 나눠 쓰면 잠금을 쥔 화면은 이 트랜잭션을, 이 트랜잭션은
     // 그 잠금을 기다려 둘 다 멈춘다.
@@ -92,10 +97,23 @@ class TimelineEventWriter(
         val preserved = draft.fieldSubmission?.let {
             EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), eventId, it)
         } ?: 0
-        if (shift != null && before != null) follows += moveOthers(eventId, before.year, shift)
+        if (shift != null && before != null) follows += moveOthers(shifted(eventId, before.year, shift))
         val kept = applyDates(follows, draft.adoptDates)
-        Saved(eventId, preserved, kept, infoLeftBehind(before, refs, draft))
+        Saved(eventId, preserved, kept, infoLeftBehind(before, refs, draft), times.follow())
     }
+
+    /**
+     * 이 날짜로 옮기면 시점 기록에 적어 둔 앞뒤 순서와 어긋나는 사건. 비어 있지 않으면 [save]가 거부하므로
+     * 편집 창은 저장하고 닫기 전에 묻는다.
+     */
+    suspend fun orderConflicts(draft: Draft, shift: Shift? = null): List<TimelineEvent> = db.withTransaction {
+        val before = stored(draft.event.id).first ?: return@withTransaction emptyList()
+        val others = shift?.let { shifted(before.id, before.year, it) }.orEmpty().map { it.second }
+        times.blocked(others + draft.event)
+    }
+
+    /** 사건을 지워도 그 날짜로 남는 시점 기록의 수. */
+    suspend fun datedRecords(eventId: Long): Int = times.liveRecords(eventId)
 
     /** 사건을 지우면 함께 지울 수 있는 정보. 당사자로 정한 인물만 해당한다. */
     suspend fun lifeInfo(event: TimelineEvent): List<LifeInfo> = db.withTransaction {
@@ -152,17 +170,20 @@ class TimelineEventWriter(
     private fun mayFollow(recorded: CharacterStateChange, follow: Follow): Boolean =
         LifeEventDates.agrees(recorded, follow.before ?: follow.now) || LifeEventDates.agrees(recorded, follow.now)
 
-    private suspend fun moveOthers(eventId: Long, oldYear: Int, shift: Shift): List<Follow> {
+    private suspend fun shifted(eventId: Long, oldYear: Int, shift: Shift): List<Pair<TimelineEvent, TimelineEvent>> {
         val scope = when {
             shift.novelIds.isNotEmpty() -> shift.novelIds.flatMap { timeline.getEventsByNovelList(it) }.distinctBy { it.id }
             shift.universeId != null -> timeline.getEventsByUniverseList(shift.universeId)
             else -> timeline.getAllEventsList()
         }
-        val moved = scope.filter { it.id != eventId && if (shift.later) it.year >= oldYear else it.year <= oldYear }
+        return scope.filter { it.id != eventId && if (shift.later) it.year >= oldYear else it.year <= oldYear }
             .mapNotNull { event ->
                 val year = event.year.toLong() + shift.delta
                 if (year in Int.MIN_VALUE..Int.MAX_VALUE) event to event.copy(year = year.toInt()) else null
             }
+    }
+
+    private suspend fun moveOthers(moved: List<Pair<TimelineEvent, TimelineEvent>>): List<Follow> {
         if (moved.isEmpty()) return emptyList()
         timeline.updateAll(moved.map { it.second })
         val life = moved.filter { LifeEventDates.stateKeyOf(it.second.eventType) != null }.associateBy { it.second.id }

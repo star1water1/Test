@@ -35,11 +35,13 @@ internal object LifeInfoText {
 internal object EventDeleteDialog {
     fun show(
         context: Context, event: TimelineEvent, message: String,
-        lifeInfo: List<TimelineEventWriter.LifeInfo>, onDelete: (Set<Long>) -> Unit
+        lifeInfo: List<TimelineEventWriter.LifeInfo>, datedRecords: Int, onDelete: (Set<Long>) -> Unit
     ) {
+        val notice = if (datedRecords == 0) message
+            else "$message\n\n${context.getString(R.string.event_delete_dated_records, datedRecords)}"
         val builder = MaterialAlertDialogBuilder(context).setTitle(R.string.delete).setNegativeButton(R.string.cancel, null)
         if (lifeInfo.isEmpty()) {
-            builder.setMessage(message).setPositiveButton(R.string.delete) { _, _ -> onDelete(emptySet()) }.show()
+            builder.setMessage(notice).setPositiveButton(R.string.delete) { _, _ -> onDelete(emptySet()) }.show()
             return
         }
         val density = context.resources.displayMetrics.density
@@ -57,7 +59,7 @@ internal object EventDeleteDialog {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(24), px(8), px(24), 0)
-            addView(text(message, R.style.TextAppearance_App_Body, 0))
+            addView(text(notice, R.style.TextAppearance_App_Body, 0))
             addView(text(context.getString(
                 if (event.eventType == TimelineEvent.TYPE_BIRTH) R.string.event_delete_life_birth else R.string.event_delete_life_death
             ), R.style.TextAppearance_App_BodyStrong, 16))
@@ -77,6 +79,7 @@ internal object EventSaveNotice {
     fun of(context: Context, adding: Boolean, saved: TimelineEventWriter.Saved): String = listOfNotNull(
         context.getString(if (adding) R.string.result_event_added else R.string.result_event_updated),
         saved.keptDates.takeIf { it > 0 }?.let { context.getString(R.string.event_saved_kept_dates, it) },
-        saved.leftInfo.takeIf { it > 0 }?.let { context.getString(R.string.event_saved_left_info, it) }
+        saved.leftInfo.takeIf { it > 0 }?.let { context.getString(R.string.event_saved_left_info, it) },
+        saved.movedRecords.takeIf { it > 0 }?.let { context.getString(R.string.event_saved_moved_records, it) }
     ).joinToString("\n")
 }

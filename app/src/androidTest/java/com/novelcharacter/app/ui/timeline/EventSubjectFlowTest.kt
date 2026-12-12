@@ -22,11 +22,23 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterStateChange
+import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -117,6 +129,58 @@ class EventSubjectFlowTest {
             db.timelineDao().getAllEventsList().filter { it.code == code }.forEach { db.timelineDao().delete(it) }
             for (person in listOf(victim, witness)) db.characterDao().deleteById(person)
             db.novelDao().getNovelById(novel)?.let { db.novelDao().delete(it) }
+            db.universeDao().getUniverseById(world)?.let { db.universeDao().delete(it) }
+        }
+    }
+
+    /** 시점 기록의 순서와 어긋나는 날짜는 저장하지 않고, 편집 창과 입력을 그대로 둔다. */
+    @Test fun aDateThatBreaksAStatedOrderStaysInTheEditor() = runBlocking<Unit> {
+        val calendar = "clock-$suffix"
+        val world = db.universeDao().insert(Universe(name = "World $suffix"))
+        val novel = db.novelDao().insert(Novel(title = "Book $suffix", universeId = world))
+        val person = db.characterDao().insert(Character(name = victimName, novelId = novel))
+        val field = db.fieldDefinitionDao().insert(FieldDefinition(universeId = world, key = "form", name = "Form", type = "TEXT"))
+        val war = TimelineEvent(year = 1300, month = 5, day = 3, description = "War $suffix", universeId = world, code = "war-$suffix")
+        val id = db.timelineDao().insert(war)
+        db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(id, novel))
+        val records = TemporalRecordRepository(db)
+        suspend fun month() = db.timelineDao().getEventById(id)?.month
+        try {
+            records.registerCalendar(TemporalCalendar(calendar, "Clock $suffix"))
+            suspend fun change(code: String, date: Date) = records.create("$code-$suffix", Target(person, field), Kind.CHANGE,
+                Content(Time.NewOccurrence("$code-basis-$suffix", calendar, date, Phase.AFTER), Value.Text(code)))
+            val first = change("first", Date(1300))
+            change("second", Date(1300, 6))
+            val links = TemporalEventReferenceRepository(db)
+            links.change(links.choices(person, first.code, 0).source, EventSelection(id, war.code, occurs = true))
+            records.createOrder("order-$suffix", Time.Occurrence("first-basis-$suffix", Phase.AFTER), Time.Occurrence("second-basis-$suffix", Phase.BEFORE))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.timelineFragment) }
+                await(scenario) { timeline(it)?.view != null }
+                edit(scenario, checkNotNull(db.timelineDao().getEventById(id)))
+                await(scenario) { dialogView(it)?.findViewById<TextView>(R.id.editMonth)?.text?.toString() == "5" }
+                scenario.onActivity { dialogView(it)!!.findViewById<TextView>(R.id.editMonth).text = "7" }
+                save(scenario)
+                awaitText(text(R.string.event_order_conflict_title))
+                screenshot("order")
+                tapText(text(R.string.confirm))
+                assertEquals(5, month())
+                await(scenario) { dialogView(it)?.findViewById<TextView>(R.id.editMonth)?.text?.toString() == "7" }
+                scenario.onActivity { dialogView(it)!!.findViewById<TextView>(R.id.editMonth).text = "4" }
+                save(scenario)
+                awaitData { month() == 4 }
+                awaitClosed(scenario)
+                assertEquals(4, db.temporalRecordDao().basis("first-basis-$suffix")?.month)
+            }
+        } finally {
+            val sqlite = db.openHelper.writableDatabase
+            sqlite.execSQL("DELETE FROM temporal_order_links WHERE code = ?", arrayOf("order-$suffix"))
+            sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(person))
+            sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+            sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            sqlite.execSQL("DELETE FROM timeline_events WHERE id = ?", arrayOf(id))
+            db.characterDao().deleteById(person)
+            db.novelDao().deleteById(novel)
             db.universeDao().getUniverseById(world)?.let { db.universeDao().delete(it) }
         }
     }
