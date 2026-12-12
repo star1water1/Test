@@ -216,7 +216,7 @@
     <string name="temporal_profile_image_missing">기록된 이미지가 캐릭터의 이미지 목록에 없어 프로필에 반영하지 않습니다. 캐릭터 편집에서 이미지를 추가해 주세요.</string>
     <string name="temporal_profile_kept">%1$s\n프로필은 마지막 값을 유지합니다.</string>
     <string name="temporal_profile_use_recorded">기록값으로 바꾸기</string>
-    <string name="temporal_profile_replace_title">프로필 값을 바꿀까요?</string>
+    <string name="temporal_profile_replace_title">프로필 값 바꾸기</string>
     <string name="temporal_profile_replace_message">%1$d년까지의 기록값 · %2$s\n지금 프로필 값 · %3$s\n\n지금 값도 맞다면 취소하고, 작품 기준연도를 보면서 ‘이 시점의 값 확인’으로 기록해 주세요.</string>
     <string name="temporal_profile_replace">바꾸기</string>
     <string name="temporal_profile_changed">그사이 기록이나 프로필이 바뀌었습니다. 새 값을 확인해 주세요.</string>
