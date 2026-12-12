@@ -1,6 +1,7 @@
 package com.novelcharacter.app.data.repository
 
 import androidx.lifecycle.LiveData
+import androidx.lifecycle.asLiveData
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.dao.TimelineDao
@@ -9,6 +10,7 @@ import com.novelcharacter.app.data.model.EventNovelName
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
+import kotlinx.coroutines.flow.map
 
 class TimelineRepository(
     private val db: AppDatabase,
@@ -128,8 +130,11 @@ class TimelineRepository(
     suspend fun getEventIdsByNovel(novelId: Long): List<Long> =
         timelineDao.getEventIdsByNovel(novelId)
 
-    suspend fun getEventIdsForCharacter(characterId: Long): List<Long> =
-        timelineDao.getEventIdsForCharacter(characterId)
+    /** 사건 id → 그 사건을 참고한 살아 있는 시점 기록 수. 참고가 없는 사건은 담지 않는다. */
+    val eventReferenceCounts: LiveData<Map<Long, Int>> = db.temporalRecordDao().observeEventReferenceCounts()
+        .map { rows -> rows.associate { it.eventId to it.recordCount } }.asLiveData()
+
+    fun observeCharacterEventRoles(characterId: Long) = timelineDao.observeCharacterEventRoles(characterId)
 
     suspend fun updateEventNovels(eventId: Long, novelIds: List<Long>) =
         timelineDao.replaceEventNovels(eventId, novelIds)

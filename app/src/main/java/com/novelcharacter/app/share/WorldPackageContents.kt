@@ -51,6 +51,7 @@ import com.novelcharacter.app.data.model.Universe
  *   그 매핑은 [WorldPackageDuels]가 단일 소스다. **v1~v5 패키지는 그대로 읽히고**
  *   임포터가 "대결이 없는 형식"임을 고지한다(그 고지가 B-118 ⓐ의 재사용이다).
  * - 7: temporal_history.json 필수. 시점 기록이나 작품 달력 연결이 있는 패키지에 사용한다.
+ * - 8: temporal_history.json에 시점 원본의 참고 사건 연결 포함. 범위 밖 사건은 미연결 코드만 보존한다.
  *
  * **v6 유지 (2026.08.25): `faction_relationships.json`의 `code` 칸도 판올림이 아니다.**
  * 세력 간 관계가 안정 식별자를 갖게 되면서(스키마 v58) 그 칸을 DTO에 더했는데, **옛 규칙으로
@@ -80,7 +81,8 @@ data class WorldPackageManifest(
 object WorldPackageEntries {
     const val BASE_SCHEMA_VERSION = 6
     const val TEMPORAL_SCHEMA_VERSION = 7
-    const val CURRENT_SCHEMA_VERSION = TEMPORAL_SCHEMA_VERSION
+    const val EVENT_REFERENCE_SCHEMA_VERSION = 8
+    const val CURRENT_SCHEMA_VERSION = EVENT_REFERENCE_SCHEMA_VERSION
 
     const val MANIFEST = "manifest.json"
     const val UNIVERSE = "universe.json"

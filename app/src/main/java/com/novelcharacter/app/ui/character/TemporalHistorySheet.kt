@@ -99,6 +99,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                 Snackbar.make(binding.root, it, Snackbar.LENGTH_SHORT).show()
             }
         }
+        binding.openTemporalChange.isVisible = requireArguments().getBoolean(CAN_AUTHOR, true)
         binding.openTemporalChange.setOnClickListener {
             val fieldId = currentField()?.takeIf { it.canResolve && (selectedExplicitly || it.entries.isNotEmpty()) }
                 ?.definition?.id ?: 0L
@@ -292,6 +293,13 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                 }
             })
             add(R.string.temporal_evidence_title to { openTimeEvidence(basis.code) })
+            add(R.string.temporal_reference_event_title to {
+                val manager = childFragmentManager
+                if (!manager.isStateSaved && manager.findFragmentByTag(TemporalEventReferenceDialog.TAG) == null) {
+                    TemporalEventReferenceDialog.newInstance(characterId, entry.record.code, entry.record.revision)
+                        .showNow(manager, TemporalEventReferenceDialog.TAG)
+                }
+            })
         }
         MaterialAlertDialogBuilder(requireContext())
             .setTitle(boundaryLabel(basis, entry.record.phase, entry.calendar?.name))
@@ -425,7 +433,14 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         val state = if (record.withdrawn) getString(R.string.temporal_history_withdrawn, kind) else kind
         val label = getString(R.string.temporal_history_entry, state, boundaryLabel(entry.basis, record.phase, entry.calendar?.name),
             requireContext().temporalValueLabel(entry.value))
-        return if (record.note.isBlank()) label else getString(R.string.temporal_history_entry_note, label, record.note)
+        return buildList {
+            add(label)
+            if (record.note.isNotBlank()) add(record.note)
+            entry.relatedEvent?.let { event ->
+                add(event.description?.let { getString(R.string.temporal_reference_event_current, it.take(120)) }
+                    ?: getString(R.string.temporal_reference_event_missing))
+            }
+        }.joinToString("\n")
     }
 
     private fun boundaryLabel(basis: TemporalBasis, phase: Phase, calendarName: String?): String =
@@ -468,6 +483,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         const val TAG = "TemporalHistorySheet"
         private const val CHARACTER = "character"
         private const val FOCUS_RECORD = "focusRecord"
+        private const val CAN_AUTHOR = "canAuthor"
         private const val OPENED_FROM_RECORD = "openedFromRecord"
         private const val FIELD = "field"
         private const val FIELD_EXPLICIT = "fieldExplicit"
@@ -485,8 +501,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         private const val PAGE_SIZE = "pageSize"
         private const val ENTRY_PAGE_SIZE = 20
 
-        fun newInstance(characterId: Long, recordCode: String? = null) = TemporalHistorySheet().apply {
-            arguments = bundleOf(CHARACTER to characterId, FOCUS_RECORD to recordCode)
+        fun newInstance(characterId: Long, recordCode: String? = null, canAuthor: Boolean = true) = TemporalHistorySheet().apply {
+            arguments = bundleOf(CHARACTER to characterId, FOCUS_RECORD to recordCode, CAN_AUTHOR to canAuthor)
         }
     }
 }

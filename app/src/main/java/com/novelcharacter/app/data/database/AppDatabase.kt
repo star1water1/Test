@@ -78,6 +78,7 @@ import com.novelcharacter.app.data.model.ColorNameMemory
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
@@ -143,9 +144,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalOrderLink::class,
         TemporalAttributeRecord::class,
         TemporalTrashReference::class,
-        TemporalNovelCalendar::class
+        TemporalNovelCalendar::class,
+        TemporalEventReference::class
     ],
-    version = 67,
+    version = 68,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2454,6 +2456,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_67_68 = object : Migration(67, 68) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_event_references (
+                        recordCode TEXT NOT NULL PRIMARY KEY, eventId INTEGER, eventCode TEXT NOT NULL, deletionSnapshotId INTEGER,
+                        FOREIGN KEY(recordCode) REFERENCES temporal_attribute_records(code) ON DELETE CASCADE,
+                        FOREIGN KEY(eventId) REFERENCES timeline_events(id) ON DELETE SET NULL,
+                        FOREIGN KEY(deletionSnapshotId) REFERENCES trash_snapshots(id) ON DELETE SET NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_event_references_eventId ON temporal_event_references (eventId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_event_references_deletionSnapshotId ON temporal_event_references (deletionSnapshotId)")
+            }
+        }
+
         private val MIGRATION_66_67 = object : Migration(66, 67) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -2634,7 +2651,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_63_64,
             MIGRATION_64_65,
             MIGRATION_65_66,
-            MIGRATION_66_67
+            MIGRATION_66_67,
+            MIGRATION_67_68
         )
 
         fun getDatabase(context: Context): AppDatabase {

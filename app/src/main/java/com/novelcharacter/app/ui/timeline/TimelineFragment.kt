@@ -33,6 +33,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineE
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
 import com.novelcharacter.app.ui.character.TemporalHistorySheet
+import com.novelcharacter.app.ui.character.openEventReferenceRecords
 import com.novelcharacter.app.ui.timeline.TimelineViewModel.Content
 import com.novelcharacter.app.util.FieldValueFixRoute
 import com.novelcharacter.app.util.notifyResult
@@ -234,21 +235,19 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                 showEditEventDialog(event)
             },
             onLongClick = { event ->
-                val items = mutableListOf(
-                    getString(R.string.edit),
-                    getString(R.string.delete),
-                    getString(R.string.set_as_standard_year)
-                )
+                val references = adapter.recordReferenceCounts[event.id] ?: 0
+                val actions = buildList<Pair<String, () -> Unit>> {
+                    add(getString(R.string.edit) to { showEditEventDialog(event) })
+                    if (references > 0) add(getString(R.string.temporal_reference_records_open, references) to {
+                        openEventReferenceRecords(event, canAuthor = true)
+                    })
+                    add(getString(R.string.delete) to { confirmDeleteEvent(event) })
+                    add(getString(R.string.set_as_standard_year) to { showSetStandardYearDialog(event) })
+                }
                 val title = "${getString(R.string.event_year_format, event.year)} — ${event.description.take(50)}"
                 MaterialAlertDialogBuilder(requireContext())
                     .setTitle(title)
-                    .setItems(items.toTypedArray()) { _, which ->
-                        when (which) {
-                            0 -> showEditEventDialog(event)
-                            1 -> confirmDeleteEvent(event)
-                            2 -> showSetStandardYearDialog(event)
-                        }
-                    }
+                    .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
                     .show()
             },
             coroutineScope = viewLifecycleOwner.lifecycleScope,
@@ -700,6 +699,10 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         viewModel.content.observe(viewLifecycleOwner, ::renderTimelineContent)
         viewModel.recordWindow.observe(viewLifecycleOwner) { renderRecordWindow() }
         viewModel.recordRows.observe(viewLifecycleOwner) { renderTimelineRecords() }
+        viewModel.eventReferenceCounts.observe(viewLifecycleOwner) { adapter.recordReferenceCounts = it }
+        viewModel.characterEventRoles.observe(viewLifecycleOwner) { roles ->
+            adapter.recordReferenceEventIds = roles.filter { it.fromRecord }.mapTo(hashSetOf()) { it.eventId }
+        }
 
         // Observe display list (검색 결과에 표시 순서를 입힌 것 — B-47)
         viewModel.displayEvents.observe(viewLifecycleOwner) { events ->

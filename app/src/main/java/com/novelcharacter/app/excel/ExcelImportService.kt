@@ -1312,7 +1312,9 @@ class ExcelImportService(
                 }
                 if (shouldDelete(effectiveOptions.timeline, timelineSpec(emptyList()))) {
                     val eventColorBlockers = OverwriteGuard.cascadeBlockers(listOf(ownerColorChild("event_color_overrides", ColorOverrideSheet.Kind.EVENT)))
-                    if (eventColorBlockers.isEmpty()) {
+                    if (db.temporalRecordDao().hasAttachedEventReferences()) {
+                        result.warnings.add("시점 기록의 참고 사건을 보존하기 위해 기존 사건을 유지했습니다. 파일의 사건 행은 기존 사건에 병합됩니다")
+                    } else if (eventColorBlockers.isEmpty()) {
                         db.timelineDao().deleteAllCrossRefs()
                         db.timelineDao().deleteAllEvents()
                     } else {

@@ -13,6 +13,7 @@ internal object TemporalBackupSheet {
     const val NAME = "시점 기록 백업"
     private const val FORMAT_WITHOUT_NOVEL_CALENDARS = "TemporalBackup/1"
     private const val FORMAT_WITH_NOVEL_CALENDARS = "TemporalBackup/2"
+    private const val FORMAT_WITH_EVENT_REFERENCES = "TemporalBackup/3"
     private val version = SpreadsheetVersion.EXCEL2007
     private val gson = Gson()
 
@@ -24,7 +25,7 @@ internal object TemporalBackupSheet {
         require(chunks.size < version.maxRows)
         val sheet = workbook.createSheet(NAME)
         sheet.createRow(0).apply {
-            val format = if (snapshot.novelCalendars.isNullOrEmpty()) FORMAT_WITHOUT_NOVEL_CALENDARS else FORMAT_WITH_NOVEL_CALENDARS
+            val format = formatOf(snapshot)
             createCell(0).setCellValue(ExcelCellText.encode(format))
             createCell(1).setCellValue(ExcelCellText.encode(digest(payload)))
         }
@@ -37,7 +38,7 @@ internal object TemporalBackupSheet {
     fun read(workbook: ImportWorkbook): TemporalBackupSnapshot? {
         val sheet = workbook.getSheet(NAME) ?: return null
         val format = sheet.text(0, 0)
-        require(format == FORMAT_WITHOUT_NOVEL_CALENDARS || format == FORMAT_WITH_NOVEL_CALENDARS)
+        require(format in setOf(FORMAT_WITHOUT_NOVEL_CALENDARS, FORMAT_WITH_NOVEL_CALENDARS, FORMAT_WITH_EVENT_REFERENCES))
         require(sheet.lastRowNum in 1 until version.maxRows)
         val encoded = buildString {
             for (index in 1..sheet.lastRowNum) {
@@ -49,8 +50,14 @@ internal object TemporalBackupSheet {
         val payload = Base64.getDecoder().decode(encoded)
         require(digest(payload) == sheet.text(0, 1))
         return requireNotNull(gson.fromJson(payload.toString(Charsets.UTF_8), TemporalBackupSnapshot::class.java)).also {
-            require((format == FORMAT_WITH_NOVEL_CALENDARS) == !it.novelCalendars.isNullOrEmpty())
+            require(format == formatOf(it))
         }
+    }
+
+    private fun formatOf(snapshot: TemporalBackupSnapshot): String = when {
+        !snapshot.eventReferences.isNullOrEmpty() -> FORMAT_WITH_EVENT_REFERENCES
+        !snapshot.novelCalendars.isNullOrEmpty() -> FORMAT_WITH_NOVEL_CALENDARS
+        else -> FORMAT_WITHOUT_NOVEL_CALENDARS
     }
 
     private fun ImportSheet.text(row: Int, column: Int): String {

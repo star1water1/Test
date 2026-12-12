@@ -17,9 +17,11 @@ data class TemporalBackupSnapshot(
     val bases: List<TemporalBasis>,
     val order: List<TemporalOrderLink>,
     val records: List<Record>,
-    val novelCalendars: List<TemporalNovelCalendarReference>? = null
+    val novelCalendars: List<TemporalNovelCalendarReference>? = null,
+    val eventReferences: List<EventReference>? = null
 ) {
     data class FieldReference(val universeCode: String?, val key: String)
+    data class EventReference(val recordCode: String, val eventCode: String, val attached: Boolean)
 
     data class Record(
         val fact: TemporalAttributeRecord,
@@ -32,7 +34,8 @@ data class TemporalBackupSnapshot(
     }
 
     val isEmpty: Boolean
-        get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() && novelCalendars.isNullOrEmpty()
+        get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() &&
+            novelCalendars.isNullOrEmpty() && eventReferences.isNullOrEmpty()
 
     internal fun requireValid() {
         val calendarCodes = calendars.mapTo(hashSetOf()) {
@@ -70,7 +73,8 @@ data class TemporalBackupSnapshot(
             requireBoundary(link.earlierBasisCode, link.earlierPhase)
             requireBoundary(link.laterBasisCode, link.laterPhase)
         }
-        require(records.map { it.fact.code }.distinct().size == records.size)
+        val recordCodes = records.mapTo(hashSetOf()) { it.fact.code }
+        require(recordCodes.size == records.size)
         for ((fact, _, field) in records) {
             require(fact.characterId == null && fact.fieldDefinitionId == null)
             require(fact.code.isNotBlank() && fact.characterCode.isNotBlank() && fact.fieldKeyAtCreation.isNotBlank())
@@ -85,6 +89,10 @@ data class TemporalBackupSnapshot(
         for (binding in bindings) {
             require(binding.novelCode.isNotBlank() && binding.revision >= 0)
             requireCalendar(binding.calendarCode)
+        }
+        val referenced = hashSetOf<String>()
+        for (reference in eventReferences.orEmpty()) {
+            require(reference.recordCode in recordCodes && reference.eventCode.isNotBlank() && referenced.add(reference.recordCode))
         }
     }
 

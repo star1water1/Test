@@ -8,16 +8,22 @@ data class WorldPackageTemporal(
     val snapshot: TemporalBackupSnapshot,
     val detachedFieldLinks: Int
 ) {
-    data class Summary(val records: Int, val orderLinks: Int, val referenceOnlyBases: Int, val detachedFieldLinks: Int)
+    data class Summary(
+        val records: Int, val orderLinks: Int, val referenceOnlyBases: Int, val detachedFieldLinks: Int,
+        val unresolvedEventReferences: Int = 0
+    )
 
     fun summary(): Summary = Summary(
         snapshot.records.size, snapshot.order.size,
-        snapshot.bases.size - snapshot.records.map { it.fact.basisCode }.distinct().size, detachedFieldLinks
+        snapshot.bases.size - snapshot.records.map { it.fact.basisCode }.distinct().size, detachedFieldLinks,
+        snapshot.eventReferences.orEmpty().count { !it.attached }
     )
 
     internal fun requireScope(contents: WorldPackageContents) {
         snapshot.requireValid()
         require(!snapshot.isEmpty)
+        require((contents.manifest.schemaVersion >= WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION) ==
+            !snapshot.eventReferences.isNullOrEmpty())
         require(detachedFieldLinks in 0..snapshot.records.count { it.fieldReference == null })
         val universeCode = contents.universe.code
         require(universeCode.isNotBlank())
@@ -42,6 +48,10 @@ data class WorldPackageTemporal(
         }
         val bindings = snapshot.novelCalendars.orEmpty()
         require(bindings.all { novelsByCode[it.novelCode]?.size == 1 })
+        val eventsByCode = contents.events.groupBy { it.code }
+        for (reference in snapshot.eventReferences.orEmpty()) {
+            if (reference.attached) require(eventsByCode[reference.eventCode]?.size == 1)
+        }
         val neighbors = mutableMapOf<String, MutableSet<String>>()
         for (link in snapshot.order) {
             neighbors.getOrPut(link.earlierBasisCode) { hashSetOf() }.add(link.laterBasisCode)

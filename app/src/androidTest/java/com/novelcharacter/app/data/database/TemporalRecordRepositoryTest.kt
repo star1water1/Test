@@ -10,10 +10,16 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
+import com.novelcharacter.app.data.model.TrashSnapshot
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
+import com.novelcharacter.app.data.repository.TimelineRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
@@ -596,6 +602,65 @@ class TemporalRecordRepositoryTest {
         db.characterDao().deleteById(target.characterId)
         assertTrue(repo.observeTimelineRecords(scope).first().isEmpty())
         assertEquals(dated.rawText, db.temporalRecordDao().record(dated.code)?.rawText)
+    }
+
+    @Test fun relatedEventAffectsDiscoveryAndRestoresWithoutOwningTheRecordDate() = runBlocking {
+        val novelId = db.novelDao().insert(Novel(title = "Flame"))
+        val character = checkNotNull(db.characterDao().getCharacterById(target.characterId))
+        db.characterDao().update(character.copy(novelId = novelId))
+        val reference = TemporalEventReferenceRepository(db)
+        val timeline = TimelineRepository(db)
+        val event = TimelineEvent(year = 2, description = "Flame's disappearance", code = "disappearance")
+        val eventId = timeline.insertEvent(event)
+        db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(eventId, novelId))
+        val record = repo.create("ignis", target, Kind.CHANGE, Content(Time.PeriodEnd("local", Date(0)), Value.Text("Ignis")))
+        val source = reference.choices(target.characterId, record.code, record.revision).source
+        reference.change(source, EventSelection(eventId, event.code))
+        assertEquals(eventId, db.temporalRecordDao().eventReference(record.code)?.eventId)
+        assertEquals(listOf(eventId), db.timelineDao().getEventsForCharacterList(target.characterId).map { it.id })
+        assertTrue(db.timelineDao().getEventIdsForCharacter(target.characterId).isEmpty())
+        assertTrue(db.timelineDao().getCharacterIdsForEvent(eventId).isEmpty())
+        failure<ConcurrentEdit> { reference.change(source, null) }
+        suspend fun citations() = repo.recordsReferencing(eventId).map { it.source.record.code }
+        suspend fun counted() = db.temporalRecordDao().observeEventReferenceCounts().first().associate { it.eventId to it.recordCount }
+        assertEquals(listOf(record.code), citations())
+        assertEquals(mapOf(eventId to 1), counted())
+
+        val movedEvent = event.copy(id = eventId, year = 5)
+        timeline.updateEvent(movedEvent)
+        val history = repo.history(target.characterId).single().entries.single()
+        assertEquals(0, history.basis.year)
+        assertEquals(Value.Text("Ignis"), history.value)
+        assertEquals(record, history.record)
+        val withdrawn = repo.withdraw(record.code, record.revision)
+        assertTrue(db.timelineDao().getEventsForCharacterList(target.characterId).isEmpty())
+        assertTrue(citations().isEmpty())
+        assertTrue(counted().isEmpty())
+        repo.restore(withdrawn.code, withdrawn.revision)
+        assertEquals(listOf(record.code), citations())
+
+        timeline.deleteEvent(movedEvent)
+        val operations = db.trashSnapshotDao().getOperationsOldestFirst()
+        val snapshot = db.trashSnapshotDao().getByOperation(operations.single().opKey, -1)
+            .single { it.entityType == TrashSnapshot.TYPE_EVENT }
+        val detached = checkNotNull(db.temporalRecordDao().eventReference(record.code))
+        assertNull(detached.eventId)
+        assertEquals(snapshot.id, detached.deletionSnapshotId)
+        assertEquals(event.code, detached.eventCode)
+        assertEquals(0, repo.history(target.characterId).single().entries.single().basis.year)
+
+        db.timelineDao().insert(movedEvent.copy(description = "A different event using the old row and code"))
+        assertTrue(db.timelineDao().getEventsForCharacterList(target.characterId).isEmpty())
+        assertTrue(TrashRepository(db).restoreSnapshot(snapshot.id) != null)
+        val restored = db.timelineDao().getEventsForCharacterList(target.characterId).single()
+        assertEquals(event.description, restored.description)
+        assertNotEquals(eventId, restored.id)
+        assertNotEquals(event.code, restored.code)
+        val reattached = checkNotNull(db.temporalRecordDao().eventReference(record.code))
+        assertEquals(restored.id, reattached.eventId)
+        assertEquals(restored.code, reattached.eventCode)
+        assertNull(reattached.deletionSnapshotId)
+        assertTrue(db.timelineDao().getCharacterIdsForEvent(restored.id).isEmpty())
     }
 
     @Test fun backupRestoresStableReferencesAndKeepsDetachedRecordsDetached() = runBlocking {

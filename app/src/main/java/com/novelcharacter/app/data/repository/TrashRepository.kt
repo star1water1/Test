@@ -784,7 +784,8 @@ class TrashRepository(
             ),
             colorOverrides = colorOverrides
         )
-        insertSnapshot(TrashSnapshot.TYPE_EVENT, event.description, snapshot, emptyList())
+        val snapshotId = insertSnapshot(TrashSnapshot.TYPE_EVENT, event.description, snapshot, emptyList())
+        db.temporalRecordDao().captureEventReferences(event.id, snapshotId)
     }
 
     /**
@@ -3529,6 +3530,7 @@ class TrashRepository(
     // ──────────────────────────────────────────────────────────────────────
 
     private data class EventPlan(
+        val snapshotId: Long,
         val data: EventSnapshot,
         val universeId: Long?,
         val fieldValues: List<EventFieldValue>,
@@ -3677,6 +3679,7 @@ class TrashRepository(
             ?.let { db.timelineDao().getEventByCode(it) != null } ?: false
 
         return EventPlan(
+            snapshotId = snap.id,
             data = data,
             universeId = universe.id,
             fieldValues = plannedValues,
@@ -3720,6 +3723,7 @@ class TrashRepository(
         // 같은 작업의 뒤 항목이 옛 코드로 이것을 찾을 수 있게 등록한다 — code가 재발급됐다면
         // 등록하지 않을 경우 뒤 항목이 살아 있던 남의 엔티티에 붙는다(오배정).
         session?.record(TrashSnapshot.TYPE_EVENT, source.code, newId)
+        db.temporalRecordDao().restoreEventReferences(plan.snapshotId, newId, requireNotNull(event.code))
 
         if (plan.fieldValues.isNotEmpty()) {
             db.eventFieldValueDao().insertAll(plan.fieldValues.map { it.copy(id = 0, eventId = newId) })

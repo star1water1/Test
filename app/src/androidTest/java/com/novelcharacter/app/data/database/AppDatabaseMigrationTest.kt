@@ -117,6 +117,28 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun eventReferenceMigrationDoesNotInferAConnectionFromEqualDates() {
+        helper.createDatabase(TEST_DB, 67).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, note, revision, withdrawn)
+                VALUES ('same-date', 'flame', 'form', 'basis', 'AT', 'OBSERVATION', 'CLEAR', 'retained', 3, 0)""")
+            old.execSQL("""INSERT INTO timeline_events (year, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES (0, '', 'A different fact', '', 0, 0, 1, 'event')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 68, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT COUNT(*) FROM temporal_event_references").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            migrated.query("SELECT note, revision FROM temporal_attribute_records WHERE code = 'same-date'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("retained", it.getString(0))
+                assertEquals(3, it.getInt(1))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations

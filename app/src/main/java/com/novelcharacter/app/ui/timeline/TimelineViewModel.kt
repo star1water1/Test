@@ -89,8 +89,15 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     // 작품 필터 기반 사건 ID 캐시 (인메모리 검색 필터용)
     private val _novelEventIds = MutableLiveData<Set<Long>?>(null)
-    // 캐릭터 필터 기반 사건 ID 캐시
-    private val _characterEventIds = MutableLiveData<Set<Long>?>(null)
+    // 참여와 기록의 참고를 같은 조회 범위에서 추적한다. 사건의 참가자 목록에는 영향을 주지 않는다.
+    internal val characterEventRoles = _filterCharacterId.switchMap { characterId ->
+        liveData {
+            emit(emptyList())
+            if (characterId != null) emitSource(timelineRepository.observeCharacterEventRoles(characterId))
+        }
+    }
+    internal val eventReferenceCounts get() = timelineRepository.eventReferenceCounts
+    private val characterEventIds = characterEventRoles.map { roles -> roles.mapTo(hashSetOf()) { it.eventId } }
 
     /**
      * 기억한 해가 사건 범위 밖이면 가장 가까운 사건으로 옮긴다([TimelineViewport.placeCenter]).
@@ -115,12 +122,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         _filterNovelId.value?.let { nid ->
             viewModelScope.launch {
                 _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
-            }
-        }
-        // 저장된 캐릭터 필터의 characterEventIds 캐시 초기 로딩
-        _filterCharacterId.value?.let { cid ->
-            viewModelScope.launch {
-                _characterEventIds.value = timelineRepository.getEventIdsForCharacter(cid).toSet()
             }
         }
     }
@@ -178,7 +179,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
      * 건너뛴다. 아무 고지도 없다. 형제들이 이미 같은 배선을 든다(`computeJob`·`combineJob`·`pruneJob`).
      */
     private var novelIdsJob: kotlinx.coroutines.Job? = null
-    private var characterIdsJob: kotlinx.coroutines.Job? = null
 
     fun setFilterNovel(novelId: Long?) {
         _filterNovelId.value = novelId
@@ -206,22 +206,14 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         prefs.edit().apply {
             if (characterId != null) putLong("filter_character_id", characterId) else remove("filter_character_id")
         }.apply()
-        characterIdsJob?.cancel()
-        characterIdsJob = viewModelScope.launch {
-            _characterEventIds.value = if (characterId != null) {
-                timelineRepository.getEventIdsForCharacter(characterId).toSet()
-            } else null
-        }
     }
     fun clearFilters() {
         // **비운 뒤에 뒤늦게 채워지지 않게** 먼저 끊는다 — 이 갈래는 아무 코루틴도 띄우지
         // 않으므로, 끊지 않으면 앞선 조회가 도착해 방금 비운 캐시를 되채운다.
         novelIdsJob?.cancel()
-        characterIdsJob?.cancel()
         _filterNovelId.value = null
         _filterCharacterId.value = null
         _novelEventIds.value = null
-        _characterEventIds.value = null
         prefs.edit().remove("filter_novel_id").remove("filter_character_id").apply()
     }
 
@@ -236,9 +228,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     private suspend fun refreshFilterCaches() {
         _filterNovelId.value?.let { nid ->
             _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
-        }
-        _filterCharacterId.value?.let { cid ->
-            _characterEventIds.value = timelineRepository.getEventIdsForCharacter(cid).toSet()
         }
     }
 
@@ -495,7 +484,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         val novelId = _filterNovelId.value
         val characterId = _filterCharacterId.value
         val novelIds = _novelEventIds.value
-        val charIds = _characterEventIds.value
+        val charIds = characterEventIds.value
         val query = _searchQuery.value?.takeIf { it.isNotBlank() }
 
         return events.filter { event ->
@@ -539,7 +528,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         addSource(_filterNovelId, update)
         addSource(_filterCharacterId, update)
         addSource(_novelEventIds, update)
-        addSource(_characterEventIds, update)
+        addSource(characterEventIds, update)
         addSource(_searchQuery, update)
     }
 

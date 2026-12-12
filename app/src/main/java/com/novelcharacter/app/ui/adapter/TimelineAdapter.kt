@@ -79,6 +79,23 @@ class TimelineAdapter(
             }
         }
 
+    var recordReferenceEventIds: Set<Long> = emptySet()
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyItemRangeChanged(0, itemCount)
+            }
+        }
+
+    /** 사건마다 그 사건을 참고한 시점 기록 수. 화면의 캐릭터 필터로 줄이지 않는다. */
+    var recordReferenceCounts: Map<Long, Int> = emptyMap()
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyItemRangeChanged(0, itemCount)
+            }
+        }
+
     var onStartDrag: ((RecyclerView.ViewHolder) -> Unit)? = null
 
     var zoomLevel: Int = 4
@@ -246,6 +263,7 @@ class TimelineAdapter(
             boundEventId = event.id
             binding.yearText.text = formatEventDate(event)
             binding.calendarTypeText.text = event.calendarType
+            bindRecordReferences(listOf(event))
 
             // 드래그 핸들 표시/숨김
             binding.dragHandle.visibility = if (isReorderMode) android.view.View.VISIBLE else android.view.View.GONE
@@ -319,6 +337,19 @@ class TimelineAdapter(
             }
         }
 
+        /** 시점 기록과의 연결 — 왜 이 목록에 있는지와 참고한 기록이 몇 개인지. */
+        private fun bindRecordReferences(events: List<TimelineEvent>) {
+            val context = binding.root.context
+            val count = events.sumOf { recordReferenceCounts[it.id] ?: 0 }
+            val lines = buildList {
+                if (events.any { it.id in recordReferenceEventIds }) add(context.getString(R.string.temporal_reference_event_title))
+                if (count > 0) add(context.getString(R.string.temporal_reference_records_count, count))
+            }
+            binding.recordReferenceText.text = lines.joinToString(" · ")
+            binding.recordReferenceText.visibility =
+                if (lines.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
         /** 등장 캐릭터 칩 — 실어 온 표에서 오든 질의에서 오든 그리는 법은 하나다(R-33). */
         private fun addCharacterChips(characters: List<Character>) {
             for (character in characters) {
@@ -339,6 +370,8 @@ class TimelineAdapter(
             binding.eventFieldsMoreText.visibility = android.view.View.GONE
             binding.yearText.text = group.label
             binding.calendarTypeText.text = ""
+            // 기록 하나는 사건 하나만 참고하므로 묶음의 합계에서 같은 기록이 겹치지 않는다.
+            bindRecordReferences(group.events)
             binding.descriptionText.text = binding.root.context.getString(R.string.event_count_format, group.eventCount)
 
             binding.characterChipGroup.removeAllViews()

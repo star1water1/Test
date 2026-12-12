@@ -15,6 +15,7 @@ internal object WorldPackageTemporalTransfer {
         universeCode: String,
         characters: Map<String, ImportedIdentity>,
         novels: Map<String, ImportedIdentity>,
+        events: Map<String, ImportedIdentity>,
         fieldIds: Map<String, Long>
     ): Int {
         val source = packageTime.snapshot
@@ -34,6 +35,7 @@ internal object WorldPackageTemporalTransfer {
         // A copy owns its time graph. Sharing a colliding calendar would also share its canonical period ends.
         val calendars = source.calendars.associate { it.code to calendarRegistry.claim(it.code) }
         val bases = source.bases.associate { it.code to basisRegistry.claim(it.code) }
+        val records = source.records.associate { it.fact.code to recordRegistry.claim(it.fact.code) }
         val remapped = source.copy(
             calendars = source.calendars.map { it.copy(code = calendars.getValue(it.code)) },
             bases = source.bases.map { basis ->
@@ -47,7 +49,7 @@ internal object WorldPackageTemporalTransfer {
                 val fact = row.fact
                 row.copy(
                     fact = fact.copy(
-                        code = recordRegistry.claim(fact.code),
+                        code = records.getValue(fact.code),
                         characterCode = characters.getValue(fact.characterCode).code,
                         fieldUniverseCode = if (fact.fieldUniverseCode == oldUniverseCode) universeCode else fact.fieldUniverseCode,
                         basisCode = bases.getValue(fact.basisCode)
@@ -58,12 +60,17 @@ internal object WorldPackageTemporalTransfer {
             novelCalendars = source.novelCalendars?.map { binding ->
                 binding.copy(novelCode = novels.getValue(binding.novelCode).code,
                     calendarCode = binding.calendarCode?.let(calendars::getValue))
+            },
+            eventReferences = source.eventReferences?.map { reference ->
+                reference.copy(recordCode = records.getValue(reference.recordCode),
+                    eventCode = if (reference.attached) events.getValue(reference.eventCode).code else reference.eventCode)
             }
         )
         TemporalRecordRepository(db).restoreWorldSnapshot(remapped, TemporalRecordRepository.SnapshotTargets(
             characters.values.associate { it.code to it.id },
             fieldIds.mapKeys { TemporalBackupSnapshot.FieldReference(universeCode, it.key) },
-            novels.values.associate { it.code to it.id }
+            novels.values.associate { it.code to it.id },
+            events.values.associate { it.code to it.id }
         ))
         return listOf(calendarRegistry, basisRegistry, orderRegistry, recordRegistry).sumOf { it.reissuedCount }
     }

@@ -197,7 +197,6 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         val button = binding.stateChangesSection.btnTemporalHistory
         button.isVisible = true
         childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
-            result.putLong("characterId", characterId)
             findNavController().navigateSafe(R.id.characterDetailFragment, R.id.temporalChangeFragment, result)
         }
         button.setOnClickListener {
@@ -289,7 +288,8 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             section = binding.eventsSection,
             viewModel = viewModel,
             characterId = characterId,
-            novelIdForNewEvent = { cachedCharacter?.novelId }
+            novelIdForNewEvent = { cachedCharacter?.novelId },
+            canAuthorRecords = true
         )
 
         factionSection = CharacterFactionSection(

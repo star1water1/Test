@@ -1518,7 +1518,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             section = binding.eventsSection,
             viewModel = viewModel,
             characterId = characterId,
-            novelIdForNewEvent = { selectedNovelId() }
+            novelIdForNewEvent = { selectedNovelId() },
+            canAuthorRecords = false
         ).setupAndObserve()
 
         quoteHelper = QuoteHelper(

@@ -675,11 +675,48 @@ class CharacterTimeViewTest {
                 await(scenario) { historyView(it)?.findViewById<TextView>(R.id.chooseHistoryField)?.text
                     ?.contains("Confirmed title") == true }
                 assertEquals(confirmation, db.temporalRecordDao().record(confirmation.code))
+
+                historyAction(scenario, memo, R.string.temporal_reference_event_title)
+                await(scenario) { historyAlert(it, TemporalEventReferenceDialog.TAG)?.findViewById<View>(R.id.chooseReferenceEvent)?.isEnabled == true }
+                scenario.onActivity {
+                    assertTrue(historyAlert(it, TemporalEventReferenceDialog.TAG)!!.findViewById<View>(R.id.chooseReferenceEvent)!!.performClick())
+                }
+                val eventRow = checkNotNull(db.timelineDao().getEventById(event))
+                val context = instrumentation.targetContext
+                val date = context.getString(R.string.temporal_history_with_calendar, eventRow.calendarType, context.temporalDateLabel(0, null, null))
+                clickAccessibilityText(context.getString(R.string.temporal_reference_event_option, date, eventLabel))
+                commitHistoryAction(scenario, TemporalEventReferenceDialog.TAG, R.string.save)
+                await(scenario) { historyRow(it, memo)?.text?.contains(eventLabel) == true }
+                assertEquals(event, db.temporalRecordDao().eventReference(confirmation.code)?.eventId)
+                assertEquals(confirmation, db.temporalRecordDao().record(confirmation.code))
+                assertTrue(db.timelineDao().getCharacterIdsForEvent(event).isEmpty())
+
                 scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.closeHistory).performClick()) }
                 await(scenario) { historySheet(it) == null }
                 selectRecords(R.string.timeline_content_events)
                 scenario.onActivity { timeline(it)!!.findViewById<EditText>(R.id.searchEdit).setText(eventLabel) }
                 awaitAccessibilityText(eventLabel)
+                val citationLabel = context.getString(R.string.temporal_reference_records_count, 1)
+                await(scenario) { activity ->
+                    timeline(activity)?.findViewById<View>(R.id.timelineRecyclerView)?.let(::descendants)
+                        ?.any { it.id == R.id.recordReferenceText && it.isShown && (it as TextView).text.toString() == citationLabel } == true
+                }
+                scenario.onActivity { activity ->
+                    val label = descendants(timeline(activity)!!.findViewById(R.id.timelineRecyclerView))
+                        .first { it.id == R.id.descriptionText && (it as TextView).text.toString() == eventLabel }
+                    assertTrue(generateSequence(label) { it.parent as? View }.first { it.isLongClickable }.performLongClick())
+                }
+                clickAccessibilityText(context.getString(R.string.temporal_reference_records_open, 1))
+                val citation = listOf(
+                    context.getString(R.string.timeline_temporal_title, "Flame timeline $suffix · $name", "Confirmed title",
+                        context.getString(R.string.temporal_history_observation)),
+                    context.temporalBoundaryLabel(checkNotNull(db.temporalRecordDao().basis("unknown-$suffix")),
+                        confirmation.phase, "Timeline clock"),
+                    "Ignis"
+                ).joinToString("\n")
+                clickAccessibilityText(citation)
+                await(scenario) { historyRow(it, memo)?.isShown == true }
+                assertEquals(confirmation, db.temporalRecordDao().record(confirmation.code))
             }
         } finally {
             db.withTransaction {

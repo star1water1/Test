@@ -9,6 +9,9 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
@@ -35,6 +38,17 @@ class TemporalBackupExcelTest {
     @Test fun nativeWorkbookRestoresLongOriginalsAndOrdinaryImportLeavesThemAlone() = runBlocking {
         withDatabase { source ->
             val repo = seed(source, bindWork = true)
+            XSSFWorkbook().use { workbook ->
+                val before = repo.backupSnapshot()
+                TemporalBackupSheet.write(workbook, before)
+                assertEquals("TemporalBackup/2", workbook.getSheet(TemporalBackupSheet.NAME).getRow(0).getCell(0).stringCellValue)
+                assertEquals(before, TemporalBackupSheet.read(DomImportWorkbook(workbook)))
+            }
+            val event = TimelineEvent(year = 4, description = "Disappearance", code = "disappearance-backup")
+            val eventId = source.timelineDao().insert(event)
+            val character = checkNotNull(source.characterDao().getCharacterByCode("flame-backup"))
+            val references = TemporalEventReferenceRepository(source)
+            references.change(references.choices(character.id, "ignis", 0).source, EventSelection(eventId, event.code))
             val expected = repo.backupSnapshot()
             val file = File.createTempFile("temporal-backup", ".xlsx", context.cacheDir)
             try {
@@ -42,13 +56,14 @@ class TemporalBackupExcelTest {
                     ExcelExporter(context, source).populateWorkbook(workbook, includeTemporalBackup = true)
                     val backup = workbook.getSheet(TemporalBackupSheet.NAME)
                     assertTrue(workbook.isSheetHidden(workbook.getSheetIndex(backup)))
-                    assertEquals("TemporalBackup/2", backup.getRow(0).getCell(0).stringCellValue)
+                    assertEquals("TemporalBackup/3", backup.getRow(0).getCell(0).stringCellValue)
                     assertTrue(backup.lastRowNum > 1)
                     assertEquals(expected, TemporalBackupSheet.read(DomImportWorkbook(workbook)))
                     file.outputStream().use(workbook::write)
                 }
                 withDatabase { restored ->
                     restored.novelDao().insert(Novel(title = "Unrelated work", code = "unrelated"))
+                    restored.timelineDao().insert(TimelineEvent(id = eventId, year = 0, description = "Unrelated event", code = "unrelated"))
                     val service = ExcelImportService(restored, context)
                     StreamingImportWorkbook(file).use { workbook ->
                         val preview = checkNotNull(service.analyzeTemporalBackup(workbook))
@@ -56,6 +71,9 @@ class TemporalBackupExcelTest {
                         service.importAll(workbook, restoreTemporalBackup = true)
                     }
                     assertEquals(expected, TemporalRecordRepository(restored).backupSnapshot())
+                    val linkedEventId = checkNotNull(restored.temporalRecordDao().eventReference("ignis")?.eventId)
+                    assertTrue(linkedEventId != eventId)
+                    assertEquals(event.description, restored.timelineDao().getEventById(linkedEventId)?.description)
                     val work = checkNotNull(restored.novelDao().getNovelByCode("work-backup"))
                     assertEquals("calendar", TemporalRecordRepository(restored).novelCalendar(work.id)?.code)
                 }
@@ -88,6 +106,28 @@ class TemporalBackupExcelTest {
                         assertNull(restored.characterDao().getCharacterByCode("flame-backup"))
                         assertTrue(TemporalRecordRepository(restored).backupSnapshot().isEmpty)
                     }
+                }
+            }
+        }
+    }
+
+    @Test fun ordinaryEventOverwriteKeepsEventsStillReferencedByTemporalRecords() = runBlocking {
+        withDatabase { installed ->
+            seed(installed)
+            val existing = TimelineEvent(year = 0, description = "Referenced event", code = "referenced")
+            val existingId = installed.timelineDao().insert(existing)
+            val character = checkNotNull(installed.characterDao().getCharacterByCode("flame-backup"))
+            val references = TemporalEventReferenceRepository(installed)
+            references.change(references.choices(character.id, "ignis", 0).source, EventSelection(existingId, existing.code))
+            withDatabase { incoming ->
+                incoming.timelineDao().insert(TimelineEvent(year = 1, description = "Another event", code = "another"))
+                XSSFWorkbook().use { workbook ->
+                    ExcelExporter(context, incoming).populateWorkbook(workbook)
+                    val result = ExcelImportService(installed, context).importAll(DomImportWorkbook(workbook), strategy = ImportStrategy.OVERWRITE)
+                    assertTrue(result.warnings.any { "참고 사건" in it })
+                    assertEquals(existingId, installed.temporalRecordDao().eventReference("ignis")?.eventId)
+                    assertEquals(existing.description, installed.timelineDao().getEventById(existingId)?.description)
+                    assertNotNull(installed.timelineDao().getEventByCode("another"))
                 }
             }
         }

@@ -8,9 +8,12 @@ import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.TrashSnapshot
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
@@ -89,6 +92,13 @@ class WorldPackageTemporalTest {
                 Content(Time.PeriodEnd(clock, Date(2)), Value.Text("UNSELECTED WORK VALUE")))
             val archived = repo.create("archived-$suffix", Target(relocated, externalField), Kind.OBSERVATION,
                 Content(Time.PeriodEnd(clock, Date(3)), Value.Text("Kept archived value")))
+            val eventReferences = TemporalEventReferenceRepository(db)
+            val includedEvent = TimelineEvent(year = 7, description = "Public fire", universeId = worldId, code = "public-event-$suffix")
+            val outsideEvent = TimelineEvent(year = 8, description = "PRIVATE OUTSIDE EVENT", universeId = externalWorld, code = "outside-event-$suffix")
+            val includedEventId = db.timelineDao().insert(includedEvent)
+            val outsideEventId = db.timelineDao().insert(outsideEvent)
+            eventReferences.change(eventReferences.choices(character, after.code, after.revision).source, EventSelection(includedEventId, includedEvent.code))
+            eventReferences.change(eventReferences.choices(relocated, archived.code, archived.revision).source, EventSelection(outsideEventId, outsideEvent.code))
             val relocatedRow = checkNotNull(db.characterDao().getCharacterById(relocated))
             db.characterDao().update(relocatedRow.copy(novelId = selectedWork))
 
@@ -103,7 +113,7 @@ class WorldPackageTemporalTest {
             assertNull(plain.contents.temporal)
             val exported = exporter.export(WorldPackageExporter.ExportConfig(worldId, listOf(selectedWork), includeImages = false))
             file = exported.file
-            assertEquals(WorldPackageTemporal.Summary(4, 2, 2, 1), exported.temporal)
+            assertEquals(WorldPackageTemporal.Summary(4, 2, 2, 1, 1), exported.temporal)
             ZipFile(exported.file).use { archive ->
                 val entry = checkNotNull(archive.getEntry(WorldPackageEntries.TEMPORAL_HISTORY))
                 val data = archive.getInputStream(entry).bufferedReader().use { it.readText() }
@@ -112,10 +122,12 @@ class WorldPackageTemporalTest {
                 assertFalse(data.contains("UNSELECTED WORK VALUE"))
                 assertFalse(data.contains(externalFact.characterCode))
                 assertFalse(data.contains(externalFact.code))
+                assertFalse(data.contains(outsideEvent.description))
             }
             val packageContents = (reader.read(exported.file, extract) as WorldPackageImporter.ReadResult.Ok).contents
-            assertEquals(WorldPackageEntries.TEMPORAL_SCHEMA_VERSION, packageContents.manifest.schemaVersion)
+            assertEquals(WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION, packageContents.manifest.schemaVersion)
             assertEquals(listOf("Selected work"), packageContents.novels.map { it.title })
+            assertEquals(listOf(includedEvent.description), packageContents.events.map { it.description })
             val payload = checkNotNull(packageContents.temporal)
             val copied = reader.import(packageContents, WorldPackageImporter.Mode.AS_NEW, null, extract, emptySet())
             assertEquals(exported.temporal, copied.temporal)
@@ -139,11 +151,19 @@ class WorldPackageTemporalTest {
             assertNotEquals(before.basisCode, copiedBefore.basis.code)
             assertEquals(Value.Text("Flame"), copiedBefore.value)
             assertEquals("Kept note", copiedEntries.single { it.record.phase == Phase.AFTER }.record.note)
+            val copiedAfter = copiedEntries.single { it.record.phase == Phase.AFTER }
+            val copiedEventReference = checkNotNull(db.temporalRecordDao().eventReference(copiedAfter.record.code))
+            assertEquals(includedEvent.description, copiedAfter.relatedEvent?.description)
+            assertNotEquals(includedEventId, copiedEventReference.eventId)
+            assertNotEquals(includedEvent.code, copiedEventReference.eventCode)
             assertTrue(copiedEntries.single { it.record.kind == Kind.OBSERVATION && it.record.phase == Phase.AT }.record.withdrawn)
             val copiedArchived = repo.history(copiedCharacters.single { it.name == "Relocated" }.id).single()
             assertFalse(copiedArchived.canResolve)
             assertNull(copiedArchived.entries.single().record.fieldDefinitionId)
             assertEquals(archived.rawText, copiedArchived.entries.single().record.rawText)
+            val copiedOutside = checkNotNull(db.temporalRecordDao().eventReference(copiedArchived.entries.single().record.code))
+            assertNull(copiedOutside.eventId)
+            assertEquals(outsideEvent.code, copiedOutside.eventCode)
 
             val oldOperations = db.trashSnapshotDao().getOperationsOldestFirst()
             val beforeOverwrite = repo.backupSnapshot()
@@ -206,6 +226,7 @@ class WorldPackageTemporalTest {
             remove("temporal_order_links", now.order.mapTo(hashSetOf()) { it.code }, oldTime.order.mapTo(hashSetOf()) { it.code })
             remove("temporal_bases", now.bases.mapTo(hashSetOf()) { it.code }, oldTime.bases.mapTo(hashSetOf()) { it.code })
             for (id in worlds) {
+                db.timelineDao().deleteAllByUniverse(id)
                 for (character in db.characterDao().getCharactersByUniverseList(id)) db.characterDao().deleteById(character.id)
                 for (novel in db.novelDao().getNovelsByUniverseList(id)) db.novelDao().deleteById(novel.id)
                 db.universeDao().getUniverseById(id)?.let { db.universeDao().delete(it) }

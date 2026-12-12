@@ -1125,6 +1125,10 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     fun getEventsForCharacter(characterId: Long): LiveData<List<TimelineEvent>> =
         timelineRepository.getEventsForCharacter(characterId)
 
+    internal val eventReferenceCounts get() = timelineRepository.eventReferenceCounts
+
+    internal fun observeCharacterEventRoles(characterId: Long) = timelineRepository.observeCharacterEventRoles(characterId)
+
     suspend fun getEventsForCharacterSuspend(characterId: Long): List<TimelineEvent> =
         timelineRepository.getEventsForCharacterList(characterId)
 

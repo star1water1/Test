@@ -726,7 +726,8 @@ class SettingsFragment : Fragment() {
                 }
                 val share = { startActivity(Intent.createChooser(shareIntent, getString(R.string.share_world_package))) }
                 val temporal = result.temporal
-                if (temporal != null && (temporal.referenceOnlyBases > 0 || temporal.detachedFieldLinks > 0)) {
+                if (temporal != null && (temporal.referenceOnlyBases > 0 || temporal.detachedFieldLinks > 0 ||
+                    temporal.unresolvedEventReferences > 0)) {
                     val review = dropNotices + buildList {
                         add(getString(R.string.world_package_temporal_records, temporal.records))
                         if (temporal.referenceOnlyBases > 0) {
@@ -734,6 +735,9 @@ class SettingsFragment : Fragment() {
                         }
                         if (temporal.detachedFieldLinks > 0) {
                             add(getString(R.string.world_package_temporal_detached_fields, temporal.detachedFieldLinks))
+                        }
+                        if (temporal.unresolvedEventReferences > 0) {
+                            add(getString(R.string.world_package_temporal_unresolved_events, temporal.unresolvedEventReferences))
                         }
                     }
                     progress?.dismiss()

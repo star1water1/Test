@@ -7,6 +7,7 @@ import androidx.room.Update
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
 import com.novelcharacter.app.data.model.TemporalOrderLink
@@ -15,9 +16,64 @@ import com.novelcharacter.app.data.model.TemporalTrashReference
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+private const val TIMELINE_ROWS = """
+    SELECT r.*, b.code AS basis_code, b.calendarCode AS basis_calendarCode,
+           b.kind AS basis_kind, b.year AS basis_year, b.month AS basis_month, b.day AS basis_day,
+           b.periodKey AS basis_periodKey, b.revision AS basis_revision,
+           calendar.code AS calendar_code, calendar.name AS calendar_name,
+           c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName
+    FROM temporal_attribute_records r
+    JOIN characters c ON c.id = r.characterId
+    JOIN temporal_bases b ON b.code = r.basisCode
+    LEFT JOIN temporal_calendars calendar ON calendar.code = b.calendarCode
+    LEFT JOIN novels n ON n.id = c.novelId
+    LEFT JOIN field_definitions f ON f.id = r.fieldDefinitionId
+    WHERE r.withdrawn = 0
+"""
+private const val TIMELINE_ROW_ORDER = """
+    ORDER BY calendar.name, b.calendarCode, b.year IS NULL, b.year,
+             (b.kind = 'PERIOD_END' AND b.month IS NULL), b.month,
+             (b.kind = 'PERIOD_END' AND b.day IS NULL), b.day, b.kind = 'PERIOD_END', r.code
+"""
+
 @Dao
 abstract class TemporalRecordDao {
     data class AttachmentState(val code: String, val revision: Long, val characterId: Long?, val characterCode: String, val fieldDefinitionId: Long?)
+
+    @Query("SELECT * FROM temporal_event_references WHERE recordCode = :recordCode")
+    abstract suspend fun eventReference(recordCode: String): TemporalEventReference?
+
+    @Query("SELECT * FROM temporal_event_references ORDER BY recordCode")
+    abstract suspend fun allEventReferences(): List<TemporalEventReference>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM temporal_event_references WHERE eventId IS NOT NULL)")
+    abstract suspend fun hasAttachedEventReferences(): Boolean
+
+    @Query("SELECT * FROM temporal_event_references WHERE recordCode IN (:recordCodes)")
+    abstract suspend fun eventReferences(recordCodes: List<String>): List<TemporalEventReference>
+
+    data class EventReferenceDisplay(val recordCode: String, val eventId: Long?, val description: String?)
+
+    @Query("""
+        SELECT reference.recordCode, reference.eventId, event.description
+        FROM temporal_event_references reference LEFT JOIN timeline_events event ON event.id = reference.eventId
+        WHERE reference.recordCode IN (:recordCodes)
+    """)
+    abstract suspend fun eventReferenceDisplays(recordCodes: List<String>): List<EventReferenceDisplay>
+
+    @Upsert abstract suspend fun putEventReference(reference: TemporalEventReference)
+
+    @Query("DELETE FROM temporal_event_references WHERE recordCode = :recordCode")
+    abstract suspend fun removeEventReference(recordCode: String)
+
+    @Query("UPDATE temporal_event_references SET deletionSnapshotId = :snapshotId WHERE eventId = :eventId")
+    abstract suspend fun captureEventReferences(eventId: Long, snapshotId: Long)
+
+    @Query("""
+        UPDATE temporal_event_references SET eventId = :eventId, eventCode = :eventCode, deletionSnapshotId = NULL
+        WHERE deletionSnapshotId = :snapshotId AND eventId IS NULL
+    """)
+    abstract suspend fun restoreEventReferences(snapshotId: Long, eventId: Long, eventCode: String): Int
 
     @Query("SELECT * FROM temporal_calendars ORDER BY code")
     abstract suspend fun allCalendars(): List<TemporalCalendar>
@@ -129,28 +185,28 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId IN (:characterIds) ORDER BY code")
     abstract suspend fun recordsForCharacters(characterIds: List<Long>): List<TemporalAttributeRecord>
 
+    data class EventReferenceCount(val eventId: Long, val recordCount: Int)
+
+    /** Counts the same live records that [recordsReferencing] lists. */
     @Query("""
-        SELECT r.*, b.code AS basis_code, b.calendarCode AS basis_calendarCode,
-               b.kind AS basis_kind, b.year AS basis_year, b.month AS basis_month, b.day AS basis_day,
-               b.periodKey AS basis_periodKey, b.revision AS basis_revision,
-               calendar.code AS calendar_code, calendar.name AS calendar_name,
-               c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName
-        FROM temporal_attribute_records r
-        JOIN characters c ON c.id = r.characterId
-        JOIN temporal_bases b ON b.code = r.basisCode
-        LEFT JOIN temporal_calendars calendar ON calendar.code = b.calendarCode
-        LEFT JOIN novels n ON n.id = c.novelId
-        LEFT JOIN field_definitions f ON f.id = r.fieldDefinitionId
-        WHERE r.withdrawn = 0
+        SELECT reference.eventId, COUNT(*) AS recordCount FROM temporal_event_references reference
+        JOIN temporal_attribute_records record ON record.code = reference.recordCode
+        WHERE reference.eventId IS NOT NULL AND record.withdrawn = 0 AND record.characterId IS NOT NULL
+        GROUP BY reference.eventId
+    """)
+    abstract fun observeEventReferenceCounts(): Flow<List<EventReferenceCount>>
+
+    @Query(TIMELINE_ROWS +
+        " AND r.code IN (SELECT recordCode FROM temporal_event_references WHERE eventId = :eventId) " + TIMELINE_ROW_ORDER)
+    abstract suspend fun recordsReferencing(eventId: Long): List<TemporalTimelineRow>
+
+    @Query(TIMELINE_ROWS + """
           AND (:novelId IS NULL OR c.novelId = :novelId)
           AND (:characterId IS NULL OR r.characterId = :characterId)
           AND (:kind IS NULL OR r.kind = :kind)
           AND (:calendarCode IS NULL OR b.calendarCode = :calendarCode)
           AND ((:includeUndated AND b.year IS NULL) OR b.year BETWEEN :startYear AND :endYear)
-        ORDER BY calendar.name, b.calendarCode, b.year IS NULL, b.year,
-                 (b.kind = 'PERIOD_END' AND b.month IS NULL), b.month,
-                 (b.kind = 'PERIOD_END' AND b.day IS NULL), b.day, b.kind = 'PERIOD_END', r.code
-    """)
+    """ + TIMELINE_ROW_ORDER)
     abstract fun observeTimelineRows(
         novelId: Long?, characterId: Long?, kind: String?, startYear: Int, endYear: Int,
         calendarCode: String?, includeUndated: Boolean

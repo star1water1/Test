@@ -266,7 +266,7 @@ class WorldPackageExporter(private val context: Context,
         val scopedTime = TemporalRecordRepository(db).worldSnapshot(
             characters.map { it.id }, novels.map { it.id },
             fieldDefinitions.filter { it.entityType == FieldDefinition.ENTITY_CHARACTER }.mapTo(hashSetOf()) { it.id },
-            universe.code
+            universe.code, events.mapTo(hashSetOf()) { it.id }
         )
         val temporal = scopedTime.snapshot.takeUnless { it.isEmpty }
             ?.let { WorldPackageTemporal(it, scopedTime.detachedFieldLinks) }
@@ -281,8 +281,11 @@ class WorldPackageExporter(private val context: Context,
 
         try {
             val manifest = WorldPackageManifest(
-                schemaVersion = if (temporal == null) WorldPackageEntries.BASE_SCHEMA_VERSION
-                    else WorldPackageEntries.TEMPORAL_SCHEMA_VERSION,
+                schemaVersion = when {
+                    temporal == null -> WorldPackageEntries.BASE_SCHEMA_VERSION
+                    !temporal.snapshot.eventReferences.isNullOrEmpty() -> WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION
+                    else -> WorldPackageEntries.TEMPORAL_SCHEMA_VERSION
+                },
                 universeName = universe.name,
                 includesImages = config.includeImages
             )

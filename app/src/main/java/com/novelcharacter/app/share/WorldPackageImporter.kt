@@ -661,6 +661,7 @@ class WorldPackageImporter(context: Context) {
                 // 11. 사건 — 이 세계관 소속이던 사건만 새 세계관으로. 다른 세계관 소속이었던
                 //     (작품 연계로만 실려 온) 사건은 소속 없이 들어오며 개수를 고지한다.
                 val eventIdMap = HashMap<Long, Long>()
+                val eventTargets = HashMap<String, WorldPackageTemporalTransfer.ImportedIdentity>()
                 for (event in contents.events) {
                     val mappedUniverseId = when (event.universeId) {
                         oldUniverse.id -> newUniverseId
@@ -670,16 +671,19 @@ class WorldPackageImporter(context: Context) {
                             null
                         }
                     }
-                    eventIdMap[event.id] = db.timelineDao().insert(
+                    val importedCode = eventReg.claim(event.code)
+                    val importedId = db.timelineDao().insert(
                         event.copy(
                             id = 0,
                             universeId = mappedUniverseId,
                             // 코드가 없던 사건(v35 이전 패키지)도 **새로 발급한다** — v35 이행이 기기의
                             // 모든 사건에 코드를 백필한 것과 같은 약속이다. null로 두면 엑셀 왕복이
                             // 자연키로 되찾다가 다른 세계관의 같은 사건에 합친다(복제 세계관 실측).
-                            code = eventReg.claim(event.code)
+                            code = importedCode
                         )
                     )
+                    eventIdMap[event.id] = importedId
+                    event.code?.let { eventTargets[it] = WorldPackageTemporalTransfer.ImportedIdentity(importedId, importedCode) }
                 }
 
                 // 12. 사건↔캐릭터 / 사건↔작품 연결
@@ -841,7 +845,7 @@ class WorldPackageImporter(context: Context) {
                     val temporalFields = contents.fieldDefinitions.filter { it.entityType == FieldDefinition.ENTITY_CHARACTER }
                         .mapNotNull { definition -> defIdMap[definition.id]?.let { definition.key to it } }.toMap()
                     WorldPackageTemporalTransfer.restore(
-                        db, temporal, oldUniverse.code, universeRow.code, characterTargets, novelTargets, temporalFields
+                        db, temporal, oldUniverse.code, universeRow.code, characterTargets, novelTargets, eventTargets, temporalFields
                     )
                 } ?: 0
 
@@ -948,6 +952,9 @@ class WorldPackageImporter(context: Context) {
             ))
             if (temporal.detachedFieldLinks > 0) warnings.add(appContext.getString(
                 com.novelcharacter.app.R.string.world_package_temporal_detached_fields, temporal.detachedFieldLinks
+            ))
+            if (temporal.unresolvedEventReferences > 0) warnings.add(appContext.getString(
+                com.novelcharacter.app.R.string.world_package_temporal_unresolved_events, temporal.unresolvedEventReferences
             ))
         }
         val totalReissued = outcome.reissuedCodes

@@ -11,8 +11,11 @@ import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalEventReference
+import com.novelcharacter.app.data.dao.TemporalRecordDao.EventReferenceDisplay
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalTimelineRow
 import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.util.SqlInChunks
 import com.novelcharacter.app.util.TemporalFieldResolver
@@ -139,7 +142,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class HistoryEntry(
         val record: TemporalAttributeRecord,
         val basis: TemporalBasis,
-        val calendar: TemporalCalendar?
+        val calendar: TemporalCalendar?,
+        val relatedEvent: EventReferenceDisplay? = null
     ) {
         val value: Value get() = record.value()
     }
@@ -807,10 +811,14 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         rows.asSequence().filter {
             query.isEmpty() || listOfNotNull(it.characterName, it.novelTitle, it.fieldName, it.record.rawText, it.record.note)
                 .any { value -> value.contains(query, ignoreCase = true) }
-        }.map {
-            TimelineEntry(HistoryEntry(it.record, it.basis, it.calendar), it.characterName, it.novelTitle, it.fieldName)
-        }.toList()
+        }.map { it.toTimelineEntry() }.toList()
     }
+
+    /** Live records citing the event, whoever they belong to. The event's own filters do not narrow this list. */
+    suspend fun recordsReferencing(eventId: Long): List<TimelineEntry> = dao.recordsReferencing(eventId).map { it.toTimelineEntry() }
+
+    private fun TemporalTimelineRow.toTimelineEntry() =
+        TimelineEntry(HistoryEntry(record, basis, calendar), characterName, novelTitle, fieldName)
 
     suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
         val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }
@@ -830,7 +838,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     fun observeHistory(characterId: Long) = db.invalidationTracker.createFlow(
         "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
-        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars", "character_field_values"
+        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars", "character_field_values",
+        "temporal_event_references", "timeline_events"
     ).map { historyAndWorkCalendar(characterId) }
 
     suspend fun history(characterId: Long): List<HistoryField> = historyAndWorkCalendar(characterId).fields
@@ -844,6 +853,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val calendars = availableCalendars.associateBy { it.code }
         val workCalendar = novel?.id?.let { dao.novelCalendar(it) }?.calendarCode?.let(calendars::get)
         val records = dao.characterRecords(characterId)
+        val relatedEvents = SqlInChunks.flat(records.map { it.code }, query = dao::eventReferenceDisplays).associateBy { it.recordCode }
         val fieldIds = records.mapNotNull { it.fieldDefinitionId }.distinct()
         val definitions = SqlInChunks.flat(fieldIds, query = db.fieldDefinitionDao()::getFieldsByIds)
             .associateBy { it.id }
@@ -863,7 +873,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 first.fieldUniverseCode,
                 group.map { record ->
                     val basis = bases.getValue(record.basisCode)
-                    HistoryEntry(record, basis, basis.calendarCode?.let(calendars::get))
+                    HistoryEntry(record, basis, basis.calendarCode?.let(calendars::get), relatedEvents[record.code])
                 }.sortedWith(compareByDescending<HistoryEntry> { it.basis.year }
                     .thenByDescending { it.basis.month }.thenByDescending { it.basis.day }
                     .thenBy { it.record.code }),
@@ -930,7 +940,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class ScopedSnapshot(val snapshot: TemporalBackupSnapshot, val detachedFieldLinks: Int)
 
     suspend fun worldSnapshot(
-        characterIds: List<Long>, novelIds: List<Long>, fieldIds: Set<Long>, universeCode: String
+        characterIds: List<Long>, novelIds: List<Long>, fieldIds: Set<Long>, universeCode: String, eventIds: Set<Long>
     ): ScopedSnapshot = db.withTransaction {
         val records = SqlInChunks.flat(characterIds, query = dao::recordsForCharacters).sortedBy { it.code }
         val bindings = SqlInChunks.flat(novelIds, query = dao::novelCalendarReferencesFor).sortedBy { it.novelCode }
@@ -943,9 +953,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val includedFields = SqlInChunks.flat(usedFieldIds, query = db.fieldDefinitionDao()::getFieldsByIds)
             .associate { it.id to TemporalBackupSnapshot.FieldReference(universeCode, it.key) }
         val portable = records.map { it.toSnapshotRecord(includedFields[it.fieldDefinitionId]) }
+        val references = SqlInChunks.flat(records.map { it.code }, query = dao::eventReferences)
         ScopedSnapshot(
             TemporalBackupSnapshot(calendars, graph.bases.values.sortedBy { it.code }, graph.links.sortedBy { it.code },
-                portable, bindings.takeIf { it.isNotEmpty() }),
+                portable, bindings.takeIf { it.isNotEmpty() }, snapshotEventReferences(references, eventIds)),
             records.count { it.fieldDefinitionId != null && it.fieldDefinitionId !in includedFields }
         )
     }
@@ -953,7 +964,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class SnapshotTargets(
         val characters: Map<String, Long>,
         val fields: Map<TemporalBackupSnapshot.FieldReference, Long>,
-        val novels: Map<String, Long>
+        val novels: Map<String, Long>,
+        val events: Map<String, Long> = emptyMap()
     )
 
     /** Whole-snapshot restore for an empty temporal store. An identical retry does not mutate the store. */
@@ -963,7 +975,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             bases = snapshot.bases.sortedBy { it.code },
             order = snapshot.order.sortedBy { it.code },
             records = snapshot.records.sortedBy { it.fact.code },
-            novelCalendars = snapshot.novelCalendars?.takeIf { it.isNotEmpty() }?.sortedBy { it.novelCode }
+            novelCalendars = snapshot.novelCalendars?.takeIf { it.isNotEmpty() }?.sortedBy { it.novelCode },
+            eventReferences = snapshot.eventReferences?.takeIf { it.isNotEmpty() }?.sortedBy { it.recordCode }
         )
         val current = readBackupSnapshot()
         if (incoming == current) return@withTransaction
@@ -978,7 +991,9 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             .mapNotNull { (reference, matches) -> matches.singleOrNull()?.let { reference to it.id } }.toMap()
         val novels = SqlInChunks.flat(incoming.novelCalendars.orEmpty().map { it.novelCode }.distinct(),
             query = db.novelDao()::getNovelsByCodes).associate { it.code to it.id }
-        writeTemporalSnapshot(incoming, SnapshotTargets(characters, fields, novels))
+        val events = SqlInChunks.flat(incoming.eventReferences.orEmpty().filter { it.attached }.map { it.eventCode }.distinct(),
+            query = db.timelineDao()::getEventsByCodes).associate { requireNotNull(it.code) to it.id }
+        writeTemporalSnapshot(incoming, SnapshotTargets(characters, fields, novels, events))
     }
 
     internal suspend fun restoreWorldSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) =
@@ -1008,6 +1023,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             val fieldId = fieldReference?.let { requireNotNull(targets.fields[it]) }
             dao.insertRecord(record.copy(characterId = characterId, fieldDefinitionId = fieldId))
         }
+        for (reference in snapshot.eventReferences.orEmpty()) {
+            val eventId = if (reference.attached) requireNotNull(targets.events[reference.eventCode]) else null
+            dao.putEventReference(TemporalEventReference(reference.recordCode, eventId, reference.eventCode))
+        }
     }
 
     private suspend fun readBackupSnapshot(): TemporalBackupSnapshot {
@@ -1020,8 +1039,22 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         return TemporalBackupSnapshot(
             dao.allCalendars(), dao.allBases(), dao.allOrderLinks(),
             records.map { record -> record.toSnapshotRecord(record.fieldDefinitionId?.let { fields.getValue(it).reference(universes) }) },
-            dao.novelCalendarReferences().takeIf { it.isNotEmpty() }
+            dao.novelCalendarReferences().takeIf { it.isNotEmpty() }, snapshotEventReferences(dao.allEventReferences())
         )
+    }
+
+    private suspend fun snapshotEventReferences(
+        references: List<TemporalEventReference>, eventScope: Set<Long>? = null
+    ): List<TemporalBackupSnapshot.EventReference>? {
+        if (references.isEmpty()) return null
+        val eventIds = references.mapNotNullTo(linkedSetOf()) { it.eventId }
+        val events = SqlInChunks.flat(eventIds, query = db.timelineDao()::getEventsByIds).associateBy { it.id }
+        return references.sortedBy { it.recordCode }.map { reference ->
+            val event = events[reference.eventId]
+            val code = event?.code?.takeIf { it.isNotBlank() } ?: reference.eventCode
+            val attached = event != null && (eventScope == null || event.id in eventScope)
+            TemporalBackupSnapshot.EventReference(reference.recordCode, code, attached)
+        }
     }
 
     private fun TemporalAttributeRecord.toSnapshotRecord(field: TemporalBackupSnapshot.FieldReference?) =
