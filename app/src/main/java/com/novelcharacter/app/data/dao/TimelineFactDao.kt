@@ -20,7 +20,7 @@ interface TimelineFactDao {
     )
 
     data class RelationshipRow(
-        @Embedded val change: CharacterRelationshipChange, val characterId1: Long, val characterId2: Long,
+        @Embedded val change: CharacterRelationshipChange, val characterId1: Long, val characterId2: Long, val novelId1: Long?,
         val name1: String, val name2: String, val novelTitle1: String?, val novelTitle2: String?, val ownerEventId: Long?
     )
 
@@ -49,8 +49,9 @@ interface TimelineFactDao {
     """)
     fun observeLife(novelId: Long?, characterId: Long?): Flow<List<LifeRow>>
 
+    /** 두 조건은 관계의 같은 쪽 인물이 함께 만족해야 한다(설계 7.8). */
     @Query("""
-        SELECT h.*, r.characterId1, r.characterId2, a.name AS name1, b.name AS name2, na.title AS novelTitle1, nb.title AS novelTitle2,
+        SELECT h.*, r.characterId1, r.characterId2, a.novelId AS novelId1, a.name AS name1, b.name AS name2, na.title AS novelTitle1, nb.title AS novelTitle2,
                e.id AS ownerEventId
         FROM character_relationship_changes h
         JOIN character_relationships r ON r.id = h.relationshipId
@@ -60,8 +61,8 @@ interface TimelineFactDao {
         LEFT JOIN novels nb ON nb.id = b.novelId
         LEFT JOIN timeline_events e ON e.id = h.eventId AND e.year = h.year
             AND (e.month IS NULL OR h.month IS NULL OR e.month = h.month) AND (e.day IS NULL OR h.day IS NULL OR e.day = h.day)
-        WHERE (:novelId IS NULL OR a.novelId = :novelId OR b.novelId = :novelId)
-          AND (:characterId IS NULL OR a.id = :characterId OR b.id = :characterId)
+        WHERE ((:novelId IS NULL OR a.novelId = :novelId) AND (:characterId IS NULL OR a.id = :characterId))
+           OR ((:novelId IS NULL OR b.novelId = :novelId) AND (:characterId IS NULL OR b.id = :characterId))
     """)
     fun observeRelationshipChanges(novelId: Long?, characterId: Long?): Flow<List<RelationshipRow>>
 

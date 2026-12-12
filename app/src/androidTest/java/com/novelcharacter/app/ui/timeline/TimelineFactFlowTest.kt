@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.CompoundButton
 import android.widget.TextView
+import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.fragment.NavHostFragment
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -107,6 +108,11 @@ class TimelineFactFlowTest {
                 scenario.onActivity { activity ->
                     assertEquals("Other $suffix/Book $suffix · Rival $suffix → Hero $suffix · 관계", item(activity, 1).findViewById<TextView>(R.id.recordTitle).text)
                 }
+                // 작품과 캐릭터는 관계의 같은 쪽이 함께 맞아야 한다. 상대가 그 작품에 있다고 들어오지 않는다.
+                filterCharacter(scenario, rival)
+                await(scenario) { rows(it).isEmpty() }
+                filterCharacter(scenario, null)
+                await(scenario) { rows(it) == listOf(friend, lover) }
                 show(scenario, R.string.timeline_content_factions)
                 await(scenario) { rows(it) == listOf(left, left, unknown) }
 
@@ -122,9 +128,9 @@ class TimelineFactFlowTest {
                 }
                 screenshot("dates")
                 tapText(text(R.string.apply))
-                await(scenario) { rows(it) == listOf(left) && toolbar(it).subtitle == "1302~1400년" }
+                await(scenario) { rows(it) == listOf(left, left) && toolbar(it).subtitle == "1302~1400년" }
                 scenario.recreate()
-                await(scenario) { timeline(it) != null && rows(it) == listOf(left) && toolbar(it).subtitle == "1302~1400년" }
+                await(scenario) { timeline(it) != null && rows(it) == listOf(left, left) && toolbar(it).subtitle == "1302~1400년" }
                 show(scenario, R.string.temporal_history_change)
                 await(scenario) { toolbar(it).subtitle == null }
 
@@ -202,7 +208,20 @@ class TimelineFactFlowTest {
 
     private fun show(scenario: ActivityScenario<MainActivity>, choice: Int) {
         scenario.onActivity { assertTrue(toolbar(it).menu.performIdentifierAction(R.id.action_timeline_content, 0)) }
+        // 작은 화면에서는 지금 고른 종류가 맨 위로 와서 앞의 종류가 가려진다.
+        awaitText(text(R.string.timeline_content_menu))
+        for (direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            var steps = 0
+            while (find { it.text?.toString() == text(choice) } == null && steps++ < 8) {
+                find { it.isScrollable }?.performAction(direction)
+                Thread.sleep(200)
+            }
+        }
         tapText(text(choice))
+    }
+
+    private fun filterCharacter(scenario: ActivityScenario<MainActivity>, characterId: Long?) = scenario.onActivity {
+        ViewModelProvider(checkNotNull(current(it)))[TimelineViewModel::class.java].setFilterCharacter(characterId)
     }
 
     private fun navHost(activity: MainActivity) = activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment

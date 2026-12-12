@@ -1,5 +1,6 @@
 package com.novelcharacter.app.ui.timeline
 
+import com.novelcharacter.app.data.model.FactionMembership
 import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
@@ -99,6 +100,20 @@ class TimelineBoardTest {
         // 시간축은 시점 기록만으로 정하고, 가입과 탈퇴는 한 소속으로 센다.
         assertEquals("kingdom", TimelineBoard.axis(null, marks.toList()))
         assertEquals(4, placed.entries.distinctBy { it.origin }.size)
+    }
+
+    @Test fun `소속은 가입과 탈퇴가 범위 밖이어도 그 사이가 걸치면 든다`() {
+        fun within(join: Int?, leave: Int?, departed: Boolean = leave != null, undecided: Boolean = false) = TimelineFact(
+            TimelineFact.Kind.FACTION, TimelineFact.Point.JOIN, 1, 1, "주인공", join,
+            membership = FactionMembership(factionId = 1, characterId = 1, joinYear = join, leaveYear = leave,
+                leaveType = if (departed) FactionMembership.LEAVE_DEPARTED else null)).within(1300..1310, undecided)
+        assertEquals(listOf(true, true, true, true), listOf(within(1250, 1400), within(1250, null), within(1305, null), within(1250, 1300)))
+        assertEquals(listOf(false, false), listOf(within(1311, null, undecided = true), within(null, 1299, undecided = true)))
+        // 한쪽 끝을 모르면 걸치는지 정할 수 없다.
+        for (undecided in listOf(false, true)) {
+            assertEquals(List(3) { undecided }, listOf(within(null, null, undecided = undecided), within(null, 1400, undecided = undecided),
+                within(1250, null, departed = true, undecided = undecided)))
+        }
     }
 
     @Test fun `이동에서는 사건 아래에 묶인 기록을 두 번 세지 않는다`() {

@@ -30,6 +30,21 @@ internal data class TimelineFact(
 
     val origin: String get() = "$kind:$id"
 
+    /**
+     * 이 원본이 [years]에 걸치는가. 소속은 기간이므로 가입도 탈퇴도 범위 밖이지만 그 사이를 지나면 걸친다(설계 7.8).
+     * 모르는 날짜 때문에 정할 수 없으면 [undecided]를 따른다.
+     */
+    fun within(years: IntRange, undecided: Boolean): Boolean {
+        val span = membership ?: return year?.let { it in years } ?: undecided
+        val (join, leave) = span.joinYear to span.leaveYear
+        return when {
+            (join != null && join > years.last) || (leave != null && leave < years.first) -> false
+            (join != null && join in years) || (leave != null && leave in years) -> true
+            // 남은 것은 범위 앞에서 가입했거나 범위 뒤에 탈퇴한 소속이다. 다른 쪽 끝을 알아야 걸친다고 할 수 있다.
+            else -> (join != null && (leave != null || span.leaveType == null)) || undecided
+        }
+    }
+
     companion object {
         fun life(rows: List<TimelineFactDao.LifeRow>): List<TimelineFact> =
             rows.groupBy { it.change.characterId to it.change.fieldKey }.map { (key, same) ->
@@ -43,12 +58,13 @@ internal data class TimelineFact(
                     note = row.change.description, ownerEventId = row.ownerEventId)
             }
 
-        /** @param characterId 보고 있는 인물. 관계의 어느 쪽에서 원본을 열지 정한다. */
-        fun relationships(rows: List<TimelineFactDao.RelationshipRow>, characterId: Long?): List<TimelineFact> = rows.map { row ->
+        /** 원본은 [filter]를 만족하는 쪽의 인물에서 연다. */
+        fun relationships(rows: List<TimelineFactDao.RelationshipRow>, filter: TimelineFactFilter): List<TimelineFact> = rows.map { row ->
             val arrow = if (row.change.isBidirectional) "↔" else "→"
             val novels = listOfNotNull(row.novelTitle1, row.novelTitle2).distinct().joinToString("/").ifEmpty { null }
-            TimelineFact(Kind.RELATIONSHIP, Point.RELATIONSHIP, row.change.id,
-                if (characterId == row.characterId2) row.characterId2 else row.characterId1,
+            val first = (filter.novelId == null || filter.novelId == row.novelId1) &&
+                (filter.characterId == null || filter.characterId == row.characterId1)
+            TimelineFact(Kind.RELATIONSHIP, Point.RELATIONSHIP, row.change.id, if (first) row.characterId1 else row.characterId2,
                 subject(novels, "${row.name1} $arrow ${row.name2}"), row.change.year, row.change.month, row.change.day,
                 row.change.relationshipType, row.change.intensity, note = row.change.description, ownerEventId = row.ownerEventId)
         }
@@ -72,7 +88,7 @@ internal fun TimelineFactDao.observeFacts(filter: TimelineFactFilter): Flow<List
     fun only(kind: TimelineFact.Kind, read: () -> Flow<List<TimelineFact>>) = if (kind in filter.kinds) read() else flowOf(emptyList())
     return combine(
         only(TimelineFact.Kind.LIFE) { observeLife(novel, character).map(TimelineFact::life) },
-        only(TimelineFact.Kind.RELATIONSHIP) { observeRelationshipChanges(novel, character).map { TimelineFact.relationships(it, character) } },
+        only(TimelineFact.Kind.RELATIONSHIP) { observeRelationshipChanges(novel, character).map { TimelineFact.relationships(it, filter) } },
         only(TimelineFact.Kind.FACTION) { observeMemberships(novel, character).map(TimelineFact::memberships) }
     ) { life, relationships, memberships -> life + relationships + memberships }
 }

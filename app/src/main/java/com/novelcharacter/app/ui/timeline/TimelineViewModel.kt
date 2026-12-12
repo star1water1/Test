@@ -376,7 +376,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
             value = when {
                 read.isEmpty() || read.any { it == null } -> null
                 else -> read.firstOrNull { it?.isFailure == true } ?: Result.success(read.flatMap { it?.getOrNull().orEmpty() }.filter { mark ->
-                    window == null || mark.year?.let { it in window.years } ?: window.includeUndated
+                    window == null || mark !is TimelineMark.Fact || mark.fact.within(window.years, window.includeUndated)
                 })
             }
         }

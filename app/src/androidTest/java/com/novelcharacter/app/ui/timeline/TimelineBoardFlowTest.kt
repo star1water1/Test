@@ -164,6 +164,15 @@ class TimelineBoardFlowTest {
 
     private fun show(scenario: ActivityScenario<MainActivity>, choice: Int) {
         scenario.onActivity { assertTrue(toolbar(it).menu.performIdentifierAction(R.id.action_timeline_content, 0)) }
+        // 작은 화면에서는 지금 고른 종류가 맨 위로 와서 앞의 종류가 가려진다.
+        awaitText(text(R.string.timeline_content_menu))
+        for (direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            var steps = 0
+            while (find { it.text?.toString() == text(choice) } == null && steps++ < 8) {
+                find { it.isScrollable }?.performAction(direction)
+                Thread.sleep(200)
+            }
+        }
         tapText(text(choice))
     }
 
