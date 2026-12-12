@@ -2663,6 +2663,8 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     fun getRelationshipChanges(relationshipId: Long): LiveData<List<CharacterRelationshipChange>> =
         characterRepository.getRelationshipChanges(relationshipId)
 
+    suspend fun getRelationshipChange(id: Long): CharacterRelationshipChange? = app.database.characterRelationshipChangeDao().getById(id)
+
     suspend fun getRelationshipChangesList(relationshipId: Long): List<CharacterRelationshipChange> =
         characterRepository.getRelationshipChangesList(relationshipId)
 

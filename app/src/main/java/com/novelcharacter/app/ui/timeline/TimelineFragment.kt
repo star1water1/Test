@@ -30,7 +30,8 @@ import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.repository.TimelineEventWriter
-import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
+import com.novelcharacter.app.data.repository.TimelineFact
+import com.novelcharacter.app.ui.character.CharacterDetailFragment
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
 import com.novelcharacter.app.ui.character.TemporalChangeFragment
@@ -120,7 +121,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                 R.id.action_timeline_record_dates -> {
                     if (showingRecords && !childFragmentManager.isStateSaved &&
                         childFragmentManager.findFragmentByTag(TimelineRecordDateDialog.TAG) == null
-                    ) TimelineRecordDateDialog.newInstance(viewModel.recordWindow.value)
+                    ) TimelineRecordDateDialog.newInstance(viewModel.recordWindow.value,
+                        byCalendar = viewModel.content.value?.onlyFacts != true)
                         .showNow(childFragmentManager, TimelineRecordDateDialog.TAG)
                     true
                 }
@@ -290,8 +292,12 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
     }
 
-    private fun openTimelineRecord(entry: TimelineEntry) {
-        val record = entry.source.record
+    private fun openTimelineRecord(mark: TimelineMark) {
+        val record = when (mark) {
+            is TimelineMark.Record -> mark.entry.source.record
+            is TimelineMark.Fact -> return findNavController().navigateSafe(
+                R.id.timelineFragment, R.id.characterDetailFragment, CharacterDetailFragment.openOriginal(mark.fact))
+        }
         val characterId = record.characterId ?: return
         if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag(TemporalHistorySheet.TAG) == null) {
             TemporalHistorySheet.newInstance(characterId, record.code).showNow(childFragmentManager, TemporalHistorySheet.TAG)
@@ -331,6 +337,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.yearRangeLayout.isVisible = !records
         binding.fabAddEvent.isVisible = !records
         binding.searchLayout.hint = getString(when {
+            content.onlyFacts -> R.string.timeline_fact_search
             records -> R.string.timeline_temporal_search
             content == Content.ALL -> R.string.timeline_board_search
             else -> R.string.hint_search_event
@@ -348,10 +355,15 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.emptyTitle.setText(when {
             result == null -> R.string.temporal_history_loading
             result.isFailure -> R.string.temporal_history_error
+            viewModel.content.value?.onlyFacts == true -> R.string.timeline_fact_empty
             else -> R.string.timeline_temporal_empty
         })
         binding.emptyHint.text = if (result?.isSuccess == true) getString(
-            if (viewModel.recordWindow.value != null) R.string.timeline_records_window_empty_hint else R.string.timeline_temporal_empty_hint
+            when (viewModel.recordWindow.value?.let { it.calendar != null }) {
+                true -> R.string.timeline_records_window_empty_hint
+                false -> R.string.timeline_fact_window_empty_hint
+                null -> R.string.timeline_temporal_empty_hint
+            }
         ) else ""
     }
 
@@ -379,13 +391,21 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     private fun renderRecordWindow() {
         val placed = boardRecords
         if (showingBoard) {
-            val kinds = placed?.entries.orEmpty().groupingBy { it.source.record.kind }.eachCount()
+            // 소속은 가입과 탈퇴 두 자리에 놓여도 하나로 센다.
+            val marks = placed?.entries.orEmpty().distinctBy { it.origin }
+            val kinds = marks.filterIsInstance<TimelineMark.Record>().groupingBy { it.entry.source.record.kind }.eachCount()
+            val facts = marks.filterIsInstance<TimelineMark.Fact>().groupingBy { it.fact.kind }.eachCount()
             binding.toolbar.subtitle = if (placed == null) getString(
                 if (viewModel.recordRows.value?.isFailure == true) R.string.temporal_history_error else R.string.temporal_history_loading
-            ) else getString(
-                R.string.timeline_board_counts, viewModel.displayEvents.value.orEmpty().size, kinds[Kind.CHANGE] ?: 0, kinds[Kind.OBSERVATION] ?: 0)
+            ) else listOf(
+                Content.EVENTS to viewModel.displayEvents.value.orEmpty().size,
+                Content.CHANGES to kinds[Kind.CHANGE], Content.OBSERVATIONS to kinds[Kind.OBSERVATION],
+                Content.LIFE to facts[TimelineFact.Kind.LIFE], Content.RELATIONSHIPS to facts[TimelineFact.Kind.RELATIONSHIP],
+                Content.FACTIONS to facts[TimelineFact.Kind.FACTION]
+            ).mapNotNull { (content, count) -> count?.let { getString(R.string.timeline_kind_count, getString(content.title), it) } }.joinToString(" · ")
         } else binding.toolbar.subtitle = viewModel.recordWindow.value?.takeIf { showingRecords }?.let {
-            getString(R.string.timeline_records_date_window, it.calendar.name, it.years.first, it.years.last)
+            if (it.calendar == null) getString(R.string.timeline_fact_date_window, it.years.first, it.years.last)
+            else getString(R.string.timeline_records_date_window, it.calendar.name, it.years.first, it.years.last)
         }
     }
 
@@ -736,7 +756,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                     item.event.year == targetYear
                 is com.novelcharacter.app.ui.adapter.TimelineDisplayItem.GroupHeader ->
                     item.events.any { it.year == targetYear }
-                is com.novelcharacter.app.ui.adapter.TimelineDisplayItem.RecordItem -> !item.nested && item.entry.source.basis.year == targetYear
+                is com.novelcharacter.app.ui.adapter.TimelineDisplayItem.RecordItem -> !item.nested && item.mark.year == targetYear
                 else -> false
             }
         }

@@ -9,6 +9,7 @@ import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
+import com.novelcharacter.app.data.repository.TimelineFact
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import org.junit.Assert.assertEquals
@@ -27,33 +28,36 @@ class TimelineBoardTest {
     private fun entry(
         code: String, year: Int?, month: Int? = null, calendar: TemporalCalendar? = empire, owner: Long? = null,
         phase: Phase = Phase.AFTER, periodEnd: Boolean = false
-    ) = TimelineEntry(
+    ): TimelineMark = TimelineMark.Record(TimelineEntry(
         HistoryEntry(
             TemporalAttributeRecord(code, 1, "hero", null, "hair", null, "basis-$code", phase, Kind.CHANGE, TemporalValueKind.TEXT, "금발", ""),
             TemporalBasis("basis-$code", calendar?.code, if (periodEnd) TemporalBasisKind.PERIOD_END else TemporalBasisKind.OCCURRENCE,
                 year, month, null, if (periodEnd) "$year//" else null), calendar
         ), "주인공", "작품", "머리색", owner
-    )
+    ))
 
-    private fun place(vararg entries: TimelineEntry, shown: Set<Long> = setOf(1, 2), matching: Set<Long> = shown, axis: String? = "empire") =
+    private fun fact(kind: TimelineFact.Kind, point: TimelineFact.Point, year: Int?, id: Long = 1, owner: Long? = null): TimelineMark =
+        TimelineMark.Fact(TimelineFact(kind, point, id, 1, "작품 · 주인공", year, ownerEventId = owner))
+
+    private fun place(vararg entries: TimelineMark, shown: Set<Long> = setOf(1, 2), matching: Set<Long> = shown, axis: String? = "empire") =
         TimelineBoard.place(TimelineBoard.Records(entries.toList(), axis), shown, matching, 1295..1305)
 
-    private fun List<TimelineEntry>.codes() = map { it.source.record.code }
+    private fun List<TimelineMark>.codes() = map { it.key }
 
-    private fun row(events: List<TimelineEvent>, onAxis: List<TimelineEntry>, descending: Boolean = false) =
-        TimelineBoard.merge(events, onAxis, descending, { it.description }, { it.source.record.code })
+    private fun row(events: List<TimelineEvent>, onAxis: List<TimelineMark>, descending: Boolean = false) =
+        TimelineBoard.merge(events, onAxis, descending, { it.description }, { it.key })
 
     @Test fun `사건 때 일어난 기록은 직전부터 차례로 그 사건 아래에 묶인다`() {
         val placed = place(entry("after", 1300, 5, owner = 1), entry("before", 1300, 5, owner = 1, phase = Phase.BEFORE))
         assertEquals(listOf("before", "after"), placed.underEvents.getValue(1).codes())
-        assertEquals(emptyList<TimelineEntry>(), placed.onAxis)
+        assertEquals(emptyList<TimelineMark>(), placed.onAxis)
     }
 
     @Test fun `사건이 조건에 맞지 않으면 기록은 제 날짜에 따로 선다`() {
         val owned = entry("owned", 1300, 5, owner = 1)
         assertEquals(listOf("owned"), place(owned, shown = setOf(2)).onAxis.codes())
         // 사건이 구간 밖에 있을 뿐이면 기록도 함께 구간 밖이다.
-        assertEquals(emptyList<TimelineEntry>(), place(owned, shown = setOf(2), matching = setOf(1, 2)).entries)
+        assertEquals(emptyList<TimelineMark>(), place(owned, shown = setOf(2), matching = setOf(1, 2)).entries)
     }
 
     @Test fun `다른 시간축과 날짜 미정은 사건 사이에 놓지 않는다`() {
@@ -70,7 +74,7 @@ class TimelineBoardTest {
         assertEquals("empire", TimelineBoard.axis(null, entries.take(1)))
         assertEquals("kingdom", TimelineBoard.axis("kingdom", entries.take(1)))
         val placed = place(*entries.toTypedArray(), axis = null)
-        assertEquals(emptyList<TimelineEntry>(), placed.onAxis)
+        assertEquals(emptyList<TimelineMark>(), placed.onAxis)
         assertEquals(2, placed.sections.size)
     }
 
@@ -81,6 +85,20 @@ class TimelineBoardTest {
         assertEquals(ascending, row(listOf(fire, war), placed.onAxis))
         assertEquals(ascending.reversed(), row(listOf(war, fire), placed.onAxis, descending = true))
         assertEquals(placed.onAxis.codes(), row(emptyList(), placed.onAxis))
+    }
+
+    @Test fun `생애와 관계와 소속은 시간축을 정하지 못해도 사건 사이에 놓인다`() {
+        val marks = arrayOf(
+            fact(TimelineFact.Kind.LIFE, TimelineFact.Point.BIRTH, 1300, owner = 1),
+            fact(TimelineFact.Kind.FACTION, TimelineFact.Point.JOIN, 1296), fact(TimelineFact.Kind.FACTION, TimelineFact.Point.LEAVE, 1304),
+            fact(TimelineFact.Kind.FACTION, TimelineFact.Point.MEMBER, null, id = 2), entry("there", 1301, calendar = kingdom))
+        val placed = place(*marks, axis = null)
+        assertEquals(listOf("LIFE:1:BIRTH"), placed.underEvents.getValue(1).codes())
+        assertEquals(listOf("FACTION:1:JOIN", "사건1", "사건2", "FACTION:1:LEAVE"), row(listOf(fire, war), placed.onAxis))
+        assertEquals(listOf(listOf("FACTION:2:MEMBER"), listOf("there")), placed.sections.map { it.entries.codes() })
+        // 시간축은 시점 기록만으로 정하고, 가입과 탈퇴는 한 소속으로 센다.
+        assertEquals("kingdom", TimelineBoard.axis(null, marks.toList()))
+        assertEquals(4, placed.entries.distinctBy { it.origin }.size)
     }
 
     @Test fun `이동에서는 사건 아래에 묶인 기록을 두 번 세지 않는다`() {

@@ -93,7 +93,7 @@ class TimelineBoardFlowTest {
                 val board = listOf("Fire $suffix", "> Flame", "> Ignis", "Ignis", "Quiet $suffix", "# ${text(R.string.temporal_history_date_unknown)} · 1개",
                     "Ash", "# Other $suffix · 5개", "Old 1", "Old 2", "Old 3", "# ${text(R.string.timeline_records_more, 2)}")
                 await(scenario) { rows(it) == board }
-                await(scenario) { toolbar(it).subtitle.toString() == text(R.string.timeline_board_counts, 2, 2, 7) }
+                await(scenario) { toolbar(it).subtitle.toString() == "사건 2 · 변화 2 · 값 확인 7" }
                 screenshot("board")
 
                 // 접어 둔 나머지를 편다.

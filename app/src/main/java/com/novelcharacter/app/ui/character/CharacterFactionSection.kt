@@ -63,6 +63,15 @@ class CharacterFactionSection(
         }
     }
 
+    /** 다른 화면이 고른 소속의 선택지를 연다. @return 그 소속이 아직 있는가. */
+    suspend fun open(membershipId: Long): Boolean {
+        val membership = factionRepository.getMembershipsByCharacterList(characterId).find { it.id == membershipId } ?: return false
+        val faction = factionRepository.getFactionById(membership.factionId) ?: return false
+        val name = characterViewModel.getCharacterByIdSuspend(characterId)?.name.orEmpty()
+        dialogs.showMemberOptions(faction, FactionMemberItem(membership, name), title = faction.name, extraItems = extraItems(faction))
+        return true
+    }
+
     private var renderJob: kotlinx.coroutines.Job? = null
 
     private fun startJoin() {

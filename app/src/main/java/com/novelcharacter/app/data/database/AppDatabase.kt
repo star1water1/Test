@@ -74,6 +74,7 @@ import com.novelcharacter.app.data.dao.NovelColorOverrideDao
 import com.novelcharacter.app.data.dao.EventColorOverrideDao
 import com.novelcharacter.app.data.dao.ColorNameMemoryDao
 import com.novelcharacter.app.data.dao.TemporalRecordDao
+import com.novelcharacter.app.data.dao.TimelineFactDao
 import com.novelcharacter.app.data.model.ColorNameMemory
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
@@ -192,6 +193,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun eventColorOverrideDao(): EventColorOverrideDao
     abstract fun colorNameMemoryDao(): ColorNameMemoryDao
     abstract fun temporalRecordDao(): TemporalRecordDao
+    abstract fun timelineFactDao(): TimelineFactDao
 
     companion object {
         private const val TAG = "AppDatabase"

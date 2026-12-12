@@ -733,6 +733,12 @@ class RelationshipHelper(
         return year
     }
 
+    /** 다른 화면이 고른 관계 변화를 연다. @return 그 기록이 아직 있는가. */
+    suspend fun openChange(changeId: Long): Boolean {
+        showEditRelationshipChangeDialog(viewModel.getRelationshipChange(changeId) ?: return false)
+        return true
+    }
+
     private fun showEditRelationshipChangeDialog(change: CharacterRelationshipChange) {
         viewLifecycleOwner.lifecycleScope.launch {
             val context = try { contextGetter() } catch (_: Exception) { return@launch }

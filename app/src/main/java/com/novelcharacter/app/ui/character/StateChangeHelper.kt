@@ -157,6 +157,12 @@ class StateChangeHelper(
         ).showNow(fragmentManager, StateChangeEditDialog.TAG)
     }
 
+    /** 다른 화면이 고른 행을 목록에서 누른 것처럼 연다. @return 그 행이 아직 있는가. */
+    suspend fun open(changeId: Long): Boolean {
+        showEditDeleteDialog(viewModel.getChangesByCharacterList(characterId).find { it.id == changeId } ?: return false)
+        return true
+    }
+
     private fun showEditDeleteDialog(change: CharacterStateChange) {
         val context = try { contextGetter() } catch (_: Exception) { return }
         // 필드 이름은 목록 행과 **같은 함수**가 짓는다 — 종전에는 이 자리만 내부 키를

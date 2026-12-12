@@ -23,7 +23,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.catch
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TimelineFact
 import androidx.lifecycle.lifecycleScope
+import androidx.core.os.bundleOf
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.novelcharacter.app.util.DetailListSort
@@ -194,6 +196,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         relationshipHelper.observe()
         quoteHelper.observe()
         factionSection.setupAndObserve()
+        openRequestedOriginal()
         loadCharacterStats()
     }
 
@@ -325,6 +328,22 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 })
             }
         )
+    }
+
+    /** 연표에서 고른 생애·관계·소속의 원본을 한 번 연다. 돌아오거나 화면을 돌려도 다시 열지 않는다. */
+    private fun openRequestedOriginal() {
+        val requested = arguments ?: return
+        val kind = requested.getString(OPEN_KIND)?.let { name -> TimelineFact.Kind.entries.firstOrNull { it.name == name } } ?: return
+        requested.remove(OPEN_KIND)
+        val id = requested.getLong(OPEN_ID)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val found = when (kind) {
+                TimelineFact.Kind.LIFE -> stateChangeHelper.open(id)
+                TimelineFact.Kind.RELATIONSHIP -> relationshipHelper.openChange(id)
+                TimelineFact.Kind.FACTION -> factionSection.open(id)
+            }
+            if (!found) context?.let { Toast.makeText(it, R.string.timeline_fact_gone, Toast.LENGTH_LONG).show() }
+        }
     }
 
     /**
@@ -1299,6 +1318,13 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
     }
 
     companion object {
+        private const val OPEN_KIND = "openOriginalKind"
+        private const val OPEN_ID = "openOriginalId"
+
+        /** 이 원본의 편집 창을 바로 여는 인자. */
+        internal fun openOriginal(fact: TimelineFact) =
+            bundleOf("characterId" to fact.characterId, OPEN_KIND to fact.kind.name, OPEN_ID to fact.id)
+
         private const val SELECTED_TIME_YEAR = "selectedTimeYear"
         private const val TIME_SLIDER_EXPANDED = "timeSliderExpanded"
         private val GSON = Gson()

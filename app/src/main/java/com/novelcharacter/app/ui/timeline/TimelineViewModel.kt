@@ -16,8 +16,10 @@ import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
-import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineFilter
+import com.novelcharacter.app.data.repository.TimelineFact
+import com.novelcharacter.app.data.repository.TimelineFactFilter
+import com.novelcharacter.app.data.repository.observeFacts
 import com.novelcharacter.app.ui.character.temporalSubjectLabel
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
@@ -30,17 +32,27 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class TimelineViewModel(application: Application) : AndroidViewModel(application) {
 
-    internal enum class Content(val title: Int, val kind: Kind? = null) {
-        ALL(R.string.timeline_content_all), EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
-        CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION)
+    /** @param kind 시점 기록을 이 종류로 좁힌다. @param facts 함께 읽을 생애·관계·소속. */
+    internal enum class Content(val title: Int, val kind: Kind? = null, val facts: Set<TimelineFact.Kind> = emptySet()) {
+        ALL(R.string.timeline_content_all, facts = TimelineFact.Kind.entries.toSet()), EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
+        CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION),
+        LIFE(R.string.timeline_content_life, facts = setOf(TimelineFact.Kind.LIFE)),
+        RELATIONSHIPS(R.string.relationship_label, facts = setOf(TimelineFact.Kind.RELATIONSHIP)),
+        FACTIONS(R.string.timeline_content_factions, facts = setOf(TimelineFact.Kind.FACTION));
+
+        /** 사건과 같은 연도를 쓰는 원본만 보는 종류 — 날짜 범위에서 달력을 고르지 않는다. */
+        val onlyFacts get() = this != ALL && facts.isNotEmpty()
     }
 
-    internal data class RecordWindow(val calendar: TemporalCalendar, val years: IntRange, val includeUndated: Boolean)
+    /** @param calendar null이면 사건과 같은 연도의 범위다([Content.onlyFacts]). */
+    internal data class RecordWindow(val calendar: TemporalCalendar?, val years: IntRange, val includeUndated: Boolean)
 
     private val app = application as NovelCharacterApp
     private val db = app.database
@@ -288,10 +300,14 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     // ===== Search =====
     private val _searchQuery = MutableLiveData("")
     private val _content = MutableLiveData(Content.EVENTS)
-    internal val content: LiveData<Content> = _content
-    internal fun selectContent(value: Content) { _content.value = value }
-
     private val _recordWindow = MutableLiveData<RecordWindow?>(null)
+    internal val content: LiveData<Content> = _content
+    internal fun selectContent(value: Content) {
+        // 달력의 연도 범위와 사건 연도의 범위는 서로 옮겨 쓸 수 없다.
+        _recordWindow.value?.let { if ((it.calendar == null) != value.onlyFacts) _recordWindow.value = null }
+        _content.value = value
+    }
+
     internal val recordWindow: LiveData<RecordWindow?> = _recordWindow
     internal fun setRecordWindow(window: RecordWindow?) { _recordWindow.value = window }
 
@@ -303,7 +319,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
             val content = _content.value ?: Content.EVENTS
             // `전체`는 사건과 같은 연도 이동을 쓰므로 기록만의 날짜 범위를 적용하지 않는다.
             val window = _recordWindow.value.takeIf { content != Content.ALL }
-            value = if (content == Content.EVENTS) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
+            value = if (content == Content.EVENTS || content.onlyFacts) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
                 content.kind, window?.years ?: (Int.MIN_VALUE..Int.MAX_VALUE), _searchQuery.value.orEmpty(),
                 window?.calendar?.code, window?.includeUndated ?: true)
         }
@@ -314,17 +330,61 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         addSource(_recordWindow) { refresh() }
     }.distinctUntilChanged()
 
-    internal val recordRows: LiveData<Result<List<TimelineEntry>>?> = recordFilter.switchMap { filter ->
-        liveData {
-            val state = this
-            emit(null)
-            if (filter != null) temporalRecords.observeTimelineRecords(filter, aspectNames)
-                .catch { error ->
-                    Log.w("TimelineViewModel", "Reading timeline records", error)
-                    state.emit(Result.failure(error))
-                }.collect { emit(Result.success(it)) }
+    private val factPointNames = TimelineFact.Point.entries.associateWith { application.getString(it.label) }
+    private val factFilter = MediatorLiveData<Pair<TimelineFactFilter, String>?>().apply {
+        fun refresh() {
+            val kinds = (_content.value ?: Content.EVENTS).facts
+            value = if (kinds.isEmpty()) null else TimelineFactFilter(
+                kinds, _filterNovelId.value, _filterCharacterId.value) to _searchQuery.value.orEmpty().trim()
         }
+        addSource(_content) { refresh() }
+        addSource(_filterNovelId) { refresh() }
+        addSource(_filterCharacterId) { refresh() }
+        addSource(_searchQuery) { refresh() }
+    }.distinctUntilChanged()
+
+    private val factRows: LiveData<Result<List<TimelineMark>>?> = factFilter.switchMap { filter ->
+        rows(filter?.let { (kinds, query) ->
+            db.timelineFactDao().observeFacts(kinds).map { facts ->
+                facts.filter { fact ->
+                    query.isEmpty() || listOf(fact.subject, fact.name, fact.note, factPointNames.getValue(fact.point))
+                        .any { it.contains(query, ignoreCase = true) }
+                }.map(TimelineMark::Fact)
+            }
+        })
     }
+    private val temporalRows: LiveData<Result<List<TimelineMark>>?> = recordFilter.switchMap { filter ->
+        rows(filter?.let { temporalRecords.observeTimelineRecords(it, aspectNames).map { entries -> entries.map(TimelineMark::Record) } })
+    }
+
+    private fun rows(source: Flow<List<TimelineMark>>?): LiveData<Result<List<TimelineMark>>?> = liveData {
+        val state = this
+        emit(null)
+        source?.catch { error ->
+            Log.w("TimelineViewModel", "Reading timeline records", error)
+            state.emit(Result.failure(error))
+        }?.collect { emit(Result.success(it)) }
+    }
+
+    /** 고른 종류의 원본. 필요한 조회가 모두 끝나기 전에는 null이고, 하나라도 실패하면 실패다. */
+    internal val recordRows: LiveData<Result<List<TimelineMark>>?> = MediatorLiveData<Result<List<TimelineMark>>?>(null).apply {
+        fun update() {
+            val content = _content.value ?: Content.EVENTS
+            val needed = listOfNotNull(temporalRows.takeIf { recordFilter.value != null }, factRows.takeIf { content.facts.isNotEmpty() })
+            val read = needed.map { it.value }
+            val window = _recordWindow.value.takeIf { content.onlyFacts }
+            value = when {
+                read.isEmpty() || read.any { it == null } -> null
+                else -> read.firstOrNull { it?.isFailure == true } ?: Result.success(read.flatMap { it?.getOrNull().orEmpty() }.filter { mark ->
+                    window == null || mark.year?.let { it in window.years } ?: window.includeUndated
+                })
+            }
+        }
+        addSource(_content) { update() }
+        addSource(temporalRows) { update() }
+        addSource(factRows) { update() }
+        addSource(_recordWindow) { update() }
+    }.distinctUntilChanged()
     private val workCalendar = _filterNovelId.switchMap { novelId ->
         liveData {
             emit(null)
@@ -520,7 +580,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         val events = getFilteredEventsInMemory()
         val records = boardRecords.value ?: return events.map { it.year }
         val dated = TimelineBoard.datedOnAxis(records, events.mapTo(hashSetOf()) { it.id })
-        return (events.map { it.year } + dated.map { checkNotNull(it.source.basis.year) }).sorted()
+        return (events.map { it.year } + dated.map { checkNotNull(it.year) }).sorted()
     }
 
     private fun computeNavState(): EventNavState {
@@ -589,7 +649,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         fun update() {
             val events = allEvents.value ?: return
             value = events.map { it.year } + boardRecords.value?.let { records ->
-                TimelineBoard.datedOnAxis(records, emptySet()).map { checkNotNull(it.source.basis.year) }
+                TimelineBoard.datedOnAxis(records, emptySet()).map { checkNotNull(it.year) }
             }.orEmpty()
         }
         addSource(allEvents) { update() }

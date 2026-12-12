@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
+import androidx.core.view.isVisible
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -25,16 +26,19 @@ class TimelineRecordDateDialog : DialogFragment() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val arguments = requireArguments()
         val initial = readWindow(arguments)
+        val byCalendar = arguments.getBoolean(BY_CALENDAR)
         calendarCode = savedInstanceState?.getString(CALENDAR) ?: initial?.calendar?.code
         val view = DialogTimelineRecordDatesBinding.inflate(layoutInflater)
         form = view
+        view.recordWindowCalendar.isVisible = byCalendar
+        if (!byCalendar) view.recordWindowUndated.setText(R.string.timeline_fact_include_undated)
         view.root.isSaveFromParentEnabled = false
         view.recordWindowStart.setText(savedInstanceState?.getString(START_TEXT) ?: initial?.years?.first?.toString().orEmpty())
         view.recordWindowEnd.setText(savedInstanceState?.getString(END_TEXT) ?: initial?.years?.last?.toString().orEmpty())
         view.recordWindowUndated.isChecked = savedInstanceState?.getBoolean(UNDATED) ?: initial?.includeUndated ?: true
         val builder = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.timeline_records_dates).setView(view.root)
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.apply, null)
-        if (initial != null) builder.setNeutralButton(R.string.timeline_records_clear_dates) { _, _ ->
+        if (initial != null) builder.setNeutralButton(if (byCalendar) R.string.timeline_records_clear_dates else R.string.timeline_fact_clear_dates) { _, _ ->
             parentFragmentManager.setFragmentResult(RESULT, Bundle())
         }
         val dialog = builder.create()
@@ -45,7 +49,7 @@ class TimelineRecordDateDialog : DialogFragment() {
             val selected = calendars.firstOrNull { it.code == calendarCode }
             view.recordWindowCalendar.isEnabled = calendars.isNotEmpty()
             view.recordWindowCalendar.text = selected?.let(::label) ?: getString(R.string.temporal_history_choose_calendar)
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selected != null
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selected != null || !byCalendar
         }
         view.recordWindowCalendar.setOnClickListener {
             MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.temporal_history_choose_calendar)
@@ -56,7 +60,7 @@ class TimelineRecordDateDialog : DialogFragment() {
         }
         dialog.setValidatedPositiveButton(onShow = {
             refresh()
-            lifecycleScope.launch {
+            if (byCalendar) lifecycleScope.launch {
                 try {
                     val database = (requireContext().applicationContext as NovelCharacterApp).database
                     calendars = TemporalRecordRepository(database).availableCalendars().sortedBy { it.name }
@@ -71,7 +75,8 @@ class TimelineRecordDateDialog : DialogFragment() {
                 }
             }
         }) {
-            val calendar = calendars.firstOrNull { it.code == calendarCode } ?: return@setValidatedPositiveButton false
+            val calendar = calendars.firstOrNull { it.code == calendarCode } 
+            if (calendar == null && byCalendar) return@setValidatedPositiveButton false
             val start = view.recordWindowStart.text.toString().trim().toIntOrNull()
             val end = view.recordWindowEnd.text.toString().trim().toIntOrNull()
             view.recordWindowStartLayout.error = if (start == null) getString(R.string.enter_valid_year) else null
@@ -108,23 +113,25 @@ class TimelineRecordDateDialog : DialogFragment() {
         internal const val RESULT = "timelineRecordDatesResult"
         private const val CALENDAR = "calendar"
         private const val NAME = "name"
+        private const val BY_CALENDAR = "byCalendar"
         private const val START = "start"
         private const val END = "end"
         private const val UNDATED = "undated"
         private const val START_TEXT = "startText"
         private const val END_TEXT = "endText"
 
-        internal fun bundle(window: RecordWindow) = bundleOf(CALENDAR to window.calendar.code, NAME to window.calendar.name,
+        internal fun bundle(window: RecordWindow) = bundleOf(CALENDAR to window.calendar?.code, NAME to window.calendar?.name,
             START to window.years.first, END to window.years.last, UNDATED to window.includeUndated)
 
         internal fun readWindow(bundle: Bundle): RecordWindow? {
-            val code = bundle.getString(CALENDAR) ?: return null
-            val name = bundle.getString(NAME) ?: return null
-            return RecordWindow(TemporalCalendar(code, name), bundle.getInt(START)..bundle.getInt(END), bundle.getBoolean(UNDATED))
+            if (!bundle.containsKey(START)) return null
+            val calendar = bundle.getString(CALENDAR)?.let { TemporalCalendar(it, bundle.getString(NAME).orEmpty()) }
+            return RecordWindow(calendar, bundle.getInt(START)..bundle.getInt(END), bundle.getBoolean(UNDATED))
         }
 
-        internal fun newInstance(window: RecordWindow?) = TimelineRecordDateDialog().apply {
-            arguments = window?.let(::bundle) ?: Bundle()
+        /** @param byCalendar 끄면 사건과 같은 연도의 범위만 묻는다. */
+        internal fun newInstance(window: RecordWindow?, byCalendar: Boolean) = TimelineRecordDateDialog().apply {
+            arguments = (window?.let(::bundle) ?: Bundle()).apply { putBoolean(BY_CALENDAR, byCalendar) }
         }
     }
 }
