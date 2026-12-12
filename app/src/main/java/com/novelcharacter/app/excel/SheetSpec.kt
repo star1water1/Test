@@ -187,6 +187,8 @@ const val ALL_CHARACTERS_SHEET_NAME = "전체 캐릭터"
  */
 const val DROPDOWN_LIST_SHEET_NAME = "목록 데이터"
 
+internal val HIDDEN_APP_SHEET_NAMES = setOf(DROPDOWN_LIST_SHEET_NAME, TemporalBackupSheet.NAME)
+
 /** All reserved (non-universe) sheet names used by the app. */
 val RESERVED_SHEET_NAMES = setOf(
     GUIDE_SHEET_NAME,
@@ -198,6 +200,7 @@ val RESERVED_SHEET_NAMES = setOf(
     UNCLASSIFIED_SHEET_NAME,
     timelineSpec(emptyList()).sheetName,
     stateChangeSpec().sheetName,
+    TemporalRecordSheet.NAME,
     quoteSpec().sheetName,
     relationshipSpec().sheetName,
     relationshipChangeSpec().sheetName,
@@ -220,9 +223,8 @@ val RESERVED_SHEET_NAMES = setOf(
     duelAxisSpec().sheetName,
     duelMatchSpec().sheetName,
     duelVerdictSpec().sheetName,
-    ALL_CHARACTERS_SHEET_NAME,
-    DROPDOWN_LIST_SHEET_NAME
-)
+    ALL_CHARACTERS_SHEET_NAME
+) + HIDDEN_APP_SHEET_NAMES
 
 /**
  * **엑셀 자신이 예약한** 시트 이름 — 대소문자 무시. 앱의 예약명([RESERVED_SHEET_NAMES])과 달리
@@ -779,11 +781,11 @@ object SheetTabColors {
 
     /** 기록 — 사건·관계·대결처럼 시간·관계를 적는 시트. */
     val RECORD_SHEETS = setOf(
-        timelineSpec(emptyList()).sheetName, stateChangeSpec().sheetName, quoteSpec().sheetName,
+        timelineSpec(emptyList()).sheetName, stateChangeSpec().sheetName, TemporalRecordSheet.NAME, quoteSpec().sheetName,
         relationshipSpec().sheetName, ColorOverrideSheet.SHEET_NAME,
         relationshipChangeSpec().sheetName, factionSpec().sheetName, factionMembershipSpec().sheetName,
         factionRelationshipSpec().sheetName, duelAxisSpec().sheetName, duelMatchSpec().sheetName,
-        duelVerdictSpec().sheetName
+        duelVerdictSpec().sheetName, TemporalBackupSheet.NAME
     )
 
     /** 도구·설정 — 프리셋·이름 은행·앱 설정·이미지 메타. */
@@ -1435,7 +1437,8 @@ fun timelineSpec(
         // 사건의 세계관 소속 — 작품 미연결 사건도 신규 기기 복원 시 세계관을 잃지 않게 한다.
         // 이 열이 없던 구버전 파일은 기존처럼 관련 작품의 세계관에서 유도한다(하위 호환).
         ColumnSpec("세계관", dropdownOptions = universeNames.takeIf { it.isNotEmpty() }, width = 6000),
-        ColumnSpec("세계관코드", readOnly = true, width = 4000)
+        ColumnSpec("세계관코드", readOnly = true, width = 4000),
+        ColumnSpec(EventSubjectColumn.HEADER, width = 6000)
     ) + eventFieldColumns.map { (field, header) ->
         // 캐릭터 시트와 **같은 함수**로 드롭다운을 정한다 (B-10 · R-18)
         ColumnSpec(

@@ -37,6 +37,8 @@ files = subprocess.run(["find", ROOT, "-name", "*.kt"],
 
 RECORD = re.compile(r'\.recordRenames\s*\(')
 FOLLOW = re.compile(r'\.followImageRenames\s*\(')
+# 시점 기록의 이미지도 경로로 파일을 가리킨다 — 같은 자리가 함께 옮겨야 한다.
+FOLLOW_RECORDS = re.compile(r'TemporalImageRecords\s*\.followRenames\s*\(')
 
 violations = []
 for f in files:
@@ -45,7 +47,7 @@ for f in files:
     text = open(f, encoding="utf-8", errors="ignore").read()
     if not RECORD.search(text):
         continue
-    if FOLLOW.search(text):
+    if FOLLOW.search(text) and FOLLOW_RECORDS.search(text):
         continue
     # 줄 번호를 함께 낸다 — 어디를 고쳐야 하는지 바로 보이게.
     lines = text.splitlines()
@@ -53,14 +55,14 @@ for f in files:
     violations.append((f, hits))
 
 if violations:
-    print("파일을 개명하고 대결 참가자 코드를 안 옮기는 자리 %d건 (R-42)" % len(violations))
+    print("파일을 개명하고 대결 참가자 코드나 시점 기록의 이미지를 안 옮기는 자리 %d건 (R-42)" % len(violations))
     print()
     for f, hits in violations:
         print("  %s:%s" % (f, ",".join(str(h) for h in hits)))
     print()
-    print("고치는 법: recordRenames(...) 곁에서 duelRepository.followImageRenames(같은 표)도 부를 것.")
+    print("고치는 법: recordRenames(...) 곁에서 duelRepository.followImageRenames(같은 표)와\n           TemporalImageRecords.followRenames(db, 같은 표)도 부를 것.")
     print("           이미지 축이 없으면 그 함수가 질의도 열지 않고 곧바로 돌아온다(공짜다).")
     sys.exit(1)
 
-print("이미지 축 참가자 코드 개명 추종 검사 통과 — recordRenames를 부르는 자리가 전부 followImageRenames를 함께 부른다")
+print("이미지 개명 추종 검사 통과 — recordRenames를 부르는 자리가 전부 대결과 시점 기록의 경로를 함께 옮긴다")
 PY

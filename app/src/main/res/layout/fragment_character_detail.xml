@@ -26,7 +26,40 @@
             android:orientation="vertical"
             android:background="@color/surface"
             android:elevation="2dp"
+            android:saveEnabled="false"
             android:visibility="gone">
+
+            <TextView
+                android:id="@+id/timeContextLabel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/TextAppearance.App.BodySmall"
+                android:textColor="@color/text_secondary" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="8dp">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnChooseTimeYear"
+                    style="@style/Widget.App.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/character_time_choose_year" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCharacterRecords"
+                    style="@style/Widget.App.Button.Text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/character_time_open_records" />
+
+            </LinearLayout>
 
             <!-- Toggle header -->
             <LinearLayout
@@ -35,6 +68,8 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
+                android:clickable="true"
+                android:focusable="true"
                 android:paddingHorizontal="16dp"
                 android:paddingVertical="8dp"
                 android:background="?attr/selectableItemBackground">
@@ -43,7 +78,8 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="@string/time_view"
+                    android:id="@+id/timeSliderTitle"
+                    android:text="@string/character_time_expand_slider"
                     android:textAppearance="@style/TextAppearance.App.BodyStrong"
                     android:textColor="@color/primary" />
 
@@ -52,7 +88,7 @@
                     android:layout_width="24dp"
                     android:layout_height="24dp"
                     android:src="@drawable/ic_arrow_down"
-                    android:contentDescription="@string/toggle_time_slider" />
+                    android:importantForAccessibility="no" />
 
             </LinearLayout>
 
@@ -77,6 +113,8 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
+                        android:saveEnabled="false"
+                        android:contentDescription="@string/character_time_slider"
                         android:valueFrom="0"
                         android:valueTo="100"
                         android:stepSize="1"
@@ -136,7 +174,7 @@
                 android:layout_gravity="end"
                 android:layout_marginEnd="8dp"
                 android:layout_marginBottom="4dp"
-                android:text="@string/reset_time_view"
+                android:text="@string/character_time_reset"
                 android:visibility="gone" />
 
         </LinearLayout>

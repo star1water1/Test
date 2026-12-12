@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.novelcharacter.app.ui.common.CappedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/recordWindowCalendar"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_history_choose_calendar" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/recordWindowStartLayout"
+            style="@style/Widget.App.TextInput.Dense"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/timeline_records_start_year">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/recordWindowStart"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="numberSigned" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/recordWindowEndLayout"
+            style="@style/Widget.App.TextInput.Dense"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/timeline_records_end_year">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/recordWindowEnd"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="numberSigned" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.checkbox.MaterialCheckBox
+            android:id="@+id/recordWindowUndated"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/timeline_records_include_undated" />
+    </LinearLayout>
+</com.novelcharacter.app.ui.common.CappedScrollView>

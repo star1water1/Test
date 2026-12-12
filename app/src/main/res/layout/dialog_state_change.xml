@@ -77,18 +77,9 @@
             android:layout_height="48dp"
             android:layout_marginBottom="12dp" />
 
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/layoutNewValue"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:hint="@string/hint_new_value">
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/editNewValue"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="text" />
-        </com.google.android.material.textfield.TextInputLayout>
+        <include
+            android:id="@+id/valueEditor"
+            layout="@layout/view_state_change_value" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"

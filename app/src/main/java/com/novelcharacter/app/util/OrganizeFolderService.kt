@@ -114,7 +114,9 @@ object OrganizeFolderService {
          * 확인창이 그 사실을 말하지 않았다. 되돌릴 수 없는 처분이므로 **결과를 먼저 말하는
          * 것**이 R-4의 요구이고, 그 요구는 축을 가리지 않는다.
          */
-        val deleteCardImageOf: List<String> = emptyList()
+        val deleteCardImageOf: List<String> = emptyList(),
+        /** `_삭제승인/`이 지울 이미지를 보여 주는 시점 기록 수. */
+        val deleteTemporalRecords: Int = 0
     ) {
         val isEmpty: Boolean get() = plan.isEmpty
 
@@ -432,7 +434,9 @@ object OrganizeFolderService {
             PlanBundle(
                 plan, scan, mergedGroups, mergedOutsiders, storedByCanon.toMap(), candidates,
                 deleteRepresentativeOf = representativeOf,
-                deleteCardImageOf = cardImageOf
+                deleteCardImageOf = cardImageOf,
+                deleteTemporalRecords = if (deleteTargets.isEmpty()) 0 else
+                    TemporalImageRecords.liveUses(db).entries.sumOf { (path, count) -> if (path in deleteTargets) count else 0 }
             )
         }
 

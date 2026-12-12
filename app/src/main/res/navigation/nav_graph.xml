@@ -200,6 +200,16 @@
     </fragment>
 
     <fragment
+        android:id="@+id/temporalChangeFragment"
+        android:name="com.novelcharacter.app.ui.character.TemporalChangeFragment"
+        android:label="@string/temporal_change_add"
+        tools:layout="@layout/fragment_temporal_change">
+        <argument android:name="characterId" app:argType="long" />
+        <argument android:name="subject" app:argType="string" android:defaultValue="" />
+        <argument android:name="eventId" app:argType="long" android:defaultValue="0L" />
+    </fragment>
+
+    <fragment
         android:id="@+id/characterEditFragment"
         android:name="com.novelcharacter.app.ui.character.CharacterEditFragment"
         android:label="캐릭터 편집"

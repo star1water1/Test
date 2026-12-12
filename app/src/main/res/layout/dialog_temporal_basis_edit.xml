@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.novelcharacter.app.ui.common.CappedScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="8dp">
+
+        <TextView
+            android:id="@+id/editBasisSource"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAppearance="@style/TextAppearance.App.Body" />
+
+        <com.google.android.material.checkbox.MaterialCheckBox
+            android:id="@+id/editBasisUndated"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_history_date_unknown" />
+
+        <include android:id="@+id/editBasisDate" layout="@layout/view_temporal_date_fields" />
+
+        <TextView
+            android:id="@+id/editBasisStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.App.Body"
+            android:visibility="gone" />
+    </LinearLayout>
+</com.novelcharacter.app.ui.common.CappedScrollView>

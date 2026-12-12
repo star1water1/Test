@@ -15,9 +15,14 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.catch
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -87,6 +92,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
     // Helpers
     private lateinit var fieldRenderer: DynamicFieldRenderer
     private lateinit var timeSliderHelper: TimeSliderHelper
+    private var timeViewState = TimeSliderHelper.ViewState()
     private lateinit var stateChangeHelper: StateChangeHelper
 
     /**
@@ -111,6 +117,16 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
 
     private val factionRepository: FactionRepository by lazy {
         (requireActivity().application as NovelCharacterApp).factionRepository
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        savedInstanceState?.let {
+            timeViewState = TimeSliderHelper.ViewState(
+                year = if (it.containsKey(SELECTED_TIME_YEAR)) it.getInt(SELECTED_TIME_YEAR) else null,
+                sliderExpanded = it.getBoolean(TIME_SLIDER_EXPANDED)
+            )
+        }
     }
 
     override fun onCreateView(
@@ -150,9 +166,26 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         }
 
         initHelpers()
-
-        timeSliderHelper.setup()
+        childFragmentManager.setFragmentResultListener(CharacterTimeYearDialog.TAG, viewLifecycleOwner) { _, result ->
+            timeSliderHelper.selectYear(result.getInt(CharacterTimeYearDialog.YEAR))
+        }
+        timeSliderHelper.setup(
+            onChooseYear = { year ->
+                if (!childFragmentManager.isStateSaved &&
+                    childFragmentManager.findFragmentByTag(CharacterTimeYearDialog.TAG) == null
+                ) {
+                    CharacterTimeYearDialog.newInstance(year).showNow(childFragmentManager, CharacterTimeYearDialog.TAG)
+                }
+            },
+            onOpenRecords = {
+                val section = binding.stateChangesSection.root
+                val bounds = android.graphics.Rect(0, 0, section.width, section.height)
+                binding.scrollView.offsetDescendantRectToMyCoords(section, bounds)
+                binding.scrollView.smoothScrollTo(0, bounds.top)
+            }
+        )
         stateChangeHelper.setup()
+        bindTemporalHistory()
         relationshipHelper.setup()
         quoteHelper.setup()
         observeCharacter()
@@ -162,6 +195,30 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         quoteHelper.observe()
         factionSection.setupAndObserve()
         loadCharacterStats()
+    }
+
+    private fun bindTemporalHistory() {
+        val button = binding.stateChangesSection.btnTemporalHistory
+        button.isVisible = true
+        childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
+            findNavController().navigateSafe(R.id.characterDetailFragment, R.id.temporalChangeFragment, result)
+        }
+        button.setOnClickListener {
+            if (!childFragmentManager.isStateSaved &&
+                childFragmentManager.findFragmentByTag(TemporalHistorySheet.TAG) == null
+            ) TemporalHistorySheet.newInstance(characterId).showNow(childFragmentManager, TemporalHistorySheet.TAG)
+        }
+        val records = TemporalRecordRepository((requireActivity().application as NovelCharacterApp).database)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                records.observeHeldProfiles(characterId)
+                    .catch { error -> android.util.Log.e("CharacterDetail", "Reading held profile values", error) }
+                    .collect { held ->
+                        button.text = if (held == 0) getString(R.string.temporal_history_open)
+                            else getString(R.string.temporal_profile_held_count, held)
+                    }
+            }
+        }
     }
 
     private fun initHelpers() {
@@ -203,23 +260,21 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
 
         timeSliderHelper = TimeSliderHelper(
             binding = binding,
-            viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
-            characterId = characterId,
             fieldRenderer = fieldRenderer,
-            getString = { id, arg -> getString(id, arg) },
-            isBindingAlive = { _binding != null }
+            initialState = timeViewState
         )
 
         stateChangeHelper = StateChangeHelper(
             binding = binding.stateChangesSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
+            fragmentManager = childFragmentManager,
             characterId = characterId,
             contextGetter = { requireContext() },
             getString = { id -> getString(id) },
             cachedFieldsGetter = { stateChangeFieldChoices },
-            onSliderUpdate = { timeSliderHelper.updateSliderRange() }
+            onChanges = timeSliderHelper::bindChanges
         )
 
         quoteHelper = QuoteHelper(
@@ -248,7 +303,8 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
             section = binding.eventsSection,
             viewModel = viewModel,
             characterId = characterId,
-            novelIdForNewEvent = { cachedCharacter?.novelId }
+            novelIdForNewEvent = { cachedCharacter?.novelId },
+            canAuthorRecords = true
         )
 
         factionSection = CharacterFactionSection(
@@ -416,8 +472,6 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 if (_binding == null) return@launch
                 val values = viewModel.getValuesByCharacterList(character.id)
                 if (_binding == null) return@launch
-                timeSliderHelper.cachedFields = fields
-                timeSliderHelper.cachedValues = values
                 stateChangeFieldChoices = fields
 
                 // CALCULATED 필드 사전 계산 (단일 계산, 결과 공유)
@@ -426,10 +480,6 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
 
                 // 백분위 계산 (사전 계산된 CALCULATED 결과 사용)
                 val percentileData = computePercentileData(fields, values, character, novel, universeId, calculatedResults)
-
-                // 캐싱 (TimeSlider 리셋 시 백분위 보존)
-                timeSliderHelper.cachedPercentileData = percentileData
-                timeSliderHelper.cachedCalculatedResults = calculatedResults
 
                 // 체형 분석 순위 데이터 계산
                 fieldRenderer.bodyRankingInfo = computeBodyRanking(fields, values, character, novel)
@@ -445,12 +495,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 }.getOrDefault(emptyMap())
 
                 if (_binding == null) return@launch
-                val sliderYear = timeSliderHelper.currentSliderYear
-                if (timeSliderHelper.isTimeViewActive && sliderYear != null) {
-                    timeSliderHelper.applyTimeView(sliderYear)
-                } else {
-                    fieldRenderer.displayDynamicFields(fields, values, percentileData, calculatedResults)
-                }
+                timeSliderHelper.bindFields(novel, fields, values, percentileData, calculatedResults)
             } else {
                 // 작품 미배정(미분류) 캐릭터도 필드값을 **보관**한다 — 저장 경로가 더 이상 지우지
                 // 않기 때문이다(N2). 여기서 아무것도 그리지 않으면 그 값은 '일일이 확인하지 않으면
@@ -473,26 +518,18 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                 // 바로 그 필드다. `orphanFields`(옛 세계관 정의를 가리킬 수 있다)는 여기
                 // 넣지 않는다 — 소속되지도 않은 세계관의 필드가 선택 가능해진다.
                 stateChangeFieldChoices = viewModel.fieldsForNovel(novel)
-                // **시점 슬라이더 쪽은 비운 채로 둔다.** 이 갈래는 값이 가리키는 정의를
-                // 직접 찾아 아래에서 손수 그리는데, `timeSliderHelper.cachedFields`가 차면
-                // 슬라이더를 움직이거나 [시점 보기 해제]를 누를 때 그 그림이
-                // **값 없는 전역 필드로 덮인다**(`applyTimeView`·`resetTimeView`가
-                // `cachedFields`로 컨테이너를 다시 그린다). 두 소비처가 원하는 것이 다르므로
-                // 채널을 갈랐다 — 한 변수에 묶어 두었던 것이 이 갈래의 뿌리였다.
-                timeSliderHelper.cachedFields = emptyList()
-                timeSliderHelper.cachedValues = emptyList()
-                timeSliderHelper.cachedPercentileData = emptyMap()
-                timeSliderHelper.cachedCalculatedResults = emptyMap()
-                binding.dynamicFieldsContainer.removeAllViews()
-                if (orphanFields.isNotEmpty()) {
-                    // 백분위·체형 순위는 세계관 스코프가 있어야 성립하므로 계산하지 않는다.
-                    fieldRenderer.valueResolvers = emptyMap()
-                    fieldRenderer.bodyRankingInfo = null
-                    // 작품이 없으면 '작품 평균'도 없다 — 앞 캐릭터의 재료가 남아 있으면
-                    // 미분류 캐릭터가 남의 작품 평균으로 채점된다.
-                    fieldRenderer.bodyPeerAverage = null
-                    fieldRenderer.displayDynamicFields(orphanFields, values, emptyMap(), emptyMap())
-                }
+                if (_binding == null) return@launch
+                fieldRenderer.valueResolvers = emptyMap()
+                fieldRenderer.bodyRankingInfo = null
+                fieldRenderer.bodyPeerAverage = null
+                // 다른 세계관의 보관 필드는 키만으로 이력을 귀속할 수 없다.
+                val globalDefinitions = stateChangeFieldChoices.filter { it.fieldType != FieldType.CALCULATED }
+                val globalIds = globalDefinitions.mapTo(mutableSetOf()) { it.id }
+                val usesGlobalFields = orphanFields.all { it.id in globalIds } && globalDefinitions.isNotEmpty()
+                timeSliderHelper.bindFields(
+                    novel, if (usesGlobalFields) globalDefinitions else orphanFields,
+                    values, supportsTimeView = usesGlobalFields
+                )
             }
         }
 
@@ -1240,11 +1277,18 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
      */
     private var pdfWebView: WebView? = null
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val state = if (_binding != null) timeSliderHelper.state else timeViewState
+        state.year?.let { outState.putInt(SELECTED_TIME_YEAR, it) }
+        outState.putBoolean(TIME_SLIDER_EXPANDED, state.sliderExpanded)
+    }
+
     override fun onDestroyView() {
         pdfWebView?.destroy()
         pdfWebView = null
         relationshipHelper.cancelJob()
-        timeSliderHelper.cancelJob()
+        timeViewState = timeSliderHelper.state
         binding.imageViewPager.adapter = null
         binding.eventsSection.eventsRecyclerView.adapter = null
         quoteHelper.teardown()
@@ -1253,6 +1297,8 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
     }
 
     companion object {
+        private const val SELECTED_TIME_YEAR = "selectedTimeYear"
+        private const val TIME_SLIDER_EXPANDED = "timeSliderExpanded"
         private val GSON = Gson()
         private val IMAGE_PATHS_TYPE = object : TypeToken<List<String>>() {}.type
     }

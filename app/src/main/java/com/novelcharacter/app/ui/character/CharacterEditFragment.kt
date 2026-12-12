@@ -1518,7 +1518,8 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             section = binding.eventsSection,
             viewModel = viewModel,
             characterId = characterId,
-            novelIdForNewEvent = { selectedNovelId() }
+            novelIdForNewEvent = { selectedNovelId() },
+            canAuthorRecords = false
         ).setupAndObserve()
 
         quoteHelper = QuoteHelper(
@@ -1536,11 +1537,11 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             binding = binding.stateChangesSection,
             viewModel = viewModel,
             viewLifecycleOwner = viewLifecycleOwner,
+            fragmentManager = childFragmentManager,
             characterId = characterId,
             contextGetter = { requireContext() },
             getString = { id -> getString(id) },
             cachedFieldsGetter = { formBuilder.fieldDefinitions },
-            onSliderUpdate = {},
             onLifeHistorySaved = { reconcileLifeFieldsWithForm() }
         ).also { it.setup(); it.observe() }
     }

@@ -47,6 +47,179 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppDatabaseMigrationTest {
 
+    @Test fun temporalTablesKeepLegacyZeroAndOriginalText() {
+        helper.createDatabase(TEST_DB, 64).use { old ->
+            old.execSQL("""INSERT INTO characters
+                (id, name, firstName, lastName, anotherName, imagePaths, representativeImagePath,
+                 createdAt, updatedAt, memo, code, displayOrder, isPinned)
+                VALUES (1, 'Flame', '', '', '', '[]', '', 1, 1, '', 'char-flame', 0, 0)""")
+            old.execSQL("""INSERT INTO character_state_changes
+                (characterId, year, fieldKey, newValue, description, createdAt, code)
+                VALUES (1, 0, 'form', '  Ignis ', '  note ', 2, 'legacy-form')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 65, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT year, month, day, newValue, description, code FROM character_state_changes").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertTrue(it.isNull(1) && it.isNull(2))
+                assertEquals("  Ignis ", it.getString(3))
+                assertEquals("  note ", it.getString(4))
+                assertEquals("legacy-form", it.getString(5))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
+    @Test fun temporalTrashMigrationLeavesDetachedFactsAndTheirRevisionsIntact() {
+        helper.createDatabase(TEST_DB, 65).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, revision) VALUES ('basis', 'OCCURRENCE', 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, note, revision, withdrawn)
+                VALUES ('detached', 'flame', 'form', 'basis', 'AT', 'OBSERVATION', 'CLEAR', 'retained', 3, 1)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 66, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT characterId, fieldDefinitionId, note, revision, withdrawn FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.isNull(0) && it.isNull(1))
+                assertEquals("retained", it.getString(2))
+                assertEquals(3L, it.getLong(3))
+                assertEquals(1, it.getInt(4))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_trash_references").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
+    @Test fun workCalendarMigrationRequiresExplicitBindingEvenWithAStandardYear() {
+        helper.createDatabase(TEST_DB, 66).use { old ->
+            old.execSQL("""INSERT INTO novels
+                (title, description, createdAt, code, displayOrder, borderColor, borderWidthDp,
+                 inheritUniverseBorder, isPinned, imagePaths, imageMode, standardYear)
+                VALUES ('Work', '', 1, 'work', 0, '', 1.5, 1, 0, '[]', 'none', 0)""")
+            old.execSQL("INSERT INTO temporal_calendars (code, name) VALUES ('known', 'Calendar')")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 67, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("""SELECT n.standardYear, c.calendarCode FROM novels n
+                LEFT JOIN temporal_novel_calendars c ON c.novelId = n.id WHERE n.code = 'work'""").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertTrue(it.isNull(1))
+            }
+            migrated.query("SELECT COUNT(*) FROM temporal_novel_calendars").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
+    @Test fun eventReferenceMigrationDoesNotInferAConnectionFromEqualDates() {
+        helper.createDatabase(TEST_DB, 67).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, note, revision, withdrawn)
+                VALUES ('same-date', 'flame', 'form', 'basis', 'AT', 'OBSERVATION', 'CLEAR', 'retained', 3, 0)""")
+            old.execSQL("""INSERT INTO timeline_events (year, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES (0, '', 'A different fact', '', 0, 0, 1, 'event')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 68, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT COUNT(*) FROM temporal_event_references").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            migrated.query("SELECT note, revision FROM temporal_attribute_records WHERE code = 'same-date'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("retained", it.getString(0))
+                assertEquals(3, it.getInt(1))
+            }
+        }
+    }
+
+    @Test fun profileLinkMigrationTurnsNothingOn() {
+        helper.createDatabase(TEST_DB, 69).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, rawText, note, revision, withdrawn)
+                VALUES ('fact', 'flame', 'name', 'basis', 'AT', 'OBSERVATION', 'TEXT', 'Ignis', '', 3, 0)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 70, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT (SELECT COUNT(*) FROM temporal_profile_links), (SELECT COUNT(*) FROM temporal_attribute_records)").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+                assertEquals(1, it.getInt(1))
+            }
+        }
+    }
+
+    @Test fun lifeEventSubjectsComeOnlyFromAgreeingDates() {
+        helper.createDatabase(TEST_DB, 70).use { old ->
+            for ((id, code) in listOf(1 to "dead", 2 to "elsewhen", 3 to "witness")) {
+                val columns = old.query("PRAGMA table_info(characters)").use { c ->
+                    buildList { while (c.moveToNext()) if (c.getInt(3) == 1 && c.isNull(4) && c.getInt(5) == 0) add(c.getString(1) to c.getString(2)) }
+                }.filter { it.first !in listOf("name", "code") }
+                val names = columns.joinToString("") { ", `${it.first}`" }
+                val values = columns.joinToString("") { if (it.second == "TEXT") ", ''" else ", 0" }
+                old.execSQL("INSERT INTO characters (id, name, code$names) VALUES ($id, '$code', '$code'$values)")
+            }
+            for ((id, type) in listOf(10 to "death", 11 to "")) old.execSQL("""INSERT INTO timeline_events
+                (id, year, month, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES ($id, 1300, 5, '', 'Event', '$type', 0, 0, 1, 'event$id')""")
+            for (event in listOf(10, 11)) for (person in 1..3)
+                old.execSQL("INSERT INTO timeline_character_cross_ref (eventId, characterId) VALUES ($event, $person)")
+            for ((person, year) in listOf(1 to 1300, 2 to 1320)) old.execSQL("""INSERT INTO character_state_changes
+                (characterId, year, month, day, fieldKey, newValue, description, createdAt, code)
+                VALUES ($person, $year, NULL, NULL, '__death', '$year', '', 1, 'change$person')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 71, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT eventId, characterId, isSubject FROM timeline_character_cross_ref ORDER BY eventId, characterId").use {
+                val rows = buildList { while (it.moveToNext()) add(Triple(it.getInt(0), it.getInt(1), if (it.isNull(2)) null else it.getInt(2))) }
+                assertEquals(listOf(Triple(10, 1, 1), Triple(10, 2, null), Triple(10, 3, null),
+                    Triple(11, 1, null), Triple(11, 2, null), Triple(11, 3, null)), rows)
+            }
+            migrated.query("SELECT year FROM character_state_changes ORDER BY characterId").use {
+                assertTrue(it.moveToFirst()); assertEquals(1300, it.getInt(0))
+                assertTrue(it.moveToNext()); assertEquals(1320, it.getInt(0))
+            }
+        }
+    }
+
+    @Test fun sharedDatesDoNotTieExistingRecordsToEvents() {
+        helper.createDatabase(TEST_DB, 71).use { old ->
+            old.execSQL("""INSERT INTO timeline_events (id, year, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES (10, 1300, '', 'War', '', 0, 0, 1, 'war')""")
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 1300, 2)")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 72, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT COUNT(*) FROM temporal_event_bases").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+            migrated.query("SELECT year, revision FROM temporal_bases").use {
+                assertTrue(it.moveToFirst()); assertEquals(1300, it.getInt(0)); assertEquals(2, it.getInt(1))
+            }
+        }
+    }
+
+    @Test fun nameAndImageMigrationKeepsExistingRecordsAsFieldRecords() {
+        helper.createDatabase(TEST_DB, 68).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, rawText, note, revision, withdrawn)
+                VALUES ('fact', 'flame', 'name', 'basis', 'AT', 'OBSERVATION', 'TEXT', '  Ignis  ', 'retained', 3, 1)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 69, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT aspect, rawText, note, revision, withdrawn FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("FIELD", it.getString(0))
+                assertEquals("  Ignis  ", it.getString(1))
+                assertEquals("retained", it.getString(2))
+                assertEquals(3, it.getInt(3))
+                assertEquals(1, it.getInt(4))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations

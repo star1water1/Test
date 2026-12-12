@@ -279,6 +279,11 @@ class ExcelExporter(
                 ExportSheetStep.TIMELINE -> exportTimeline(workbook, usedSheetNames)
                 ExportSheetStep.COLOR_OVERRIDES -> exportColorOverrides(workbook, usedSheetNames, options)
                 ExportSheetStep.STATE_CHANGES -> exportStateChanges(workbook, usedSheetNames)
+                ExportSheetStep.TEMPORAL_RECORDS -> exportTemporalRecords(workbook, usedSheetNames)
+                ExportSheetStep.TEMPORAL_BACKUP -> {
+                    val snapshot = com.novelcharacter.app.data.repository.TemporalRecordRepository(db).backupSnapshot()
+                    TemporalBackupSheet.write(workbook, snapshot)
+                }
                 ExportSheetStep.QUOTES -> exportQuotes(workbook, usedSheetNames)
                 ExportSheetStep.RELATIONSHIPS -> exportRelationships(workbook, usedSheetNames)
                 ExportSheetStep.RELATIONSHIP_CHANGES -> exportRelationshipChanges(workbook, usedSheetNames)
@@ -1220,7 +1225,7 @@ class ExcelExporter(
             GuideLine("시트 지도", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• '세계관'·'작품': 이야기의 큰 틀입니다. 작품의 '표준연도'가 그 작품의 '지금'입니다."),
             GuideLine("", styles.guideBody, "• 세계관 이름의 시트(그리고 '미분류 캐릭터'): 캐릭터 한 명이 한 행입니다. 필드 열은 그 세계관의 필드입니다."),
-            GuideLine("", styles.guideBody, "• 캐릭터에 딸린 기록은 따로 있는 시트에 있습니다 — '사건 연표'·'캐릭터 상태변화'·'캐릭터 관계'·'관계 변화'·"),
+            GuideLine("", styles.guideBody, "• 캐릭터에 딸린 기록은 따로 있는 시트에 있습니다 — '사건 연표'·'캐릭터 상태변화'·'시점 기록'·'캐릭터 관계'·'관계 변화'·"),
             GuideLine("", styles.guideBody, "  '세력 소속'·'캐릭터 명대사'. 이 시트들은 캐릭터를 이름(동명이인이면 캐릭터코드)으로 가리킵니다."),
             GuideLine("", styles.guideBody, "• '전체 캐릭터': 모든 캐릭터를 한 장에 모은 읽기 전용 요약입니다. 가져오기는 이 시트를 읽지 않습니다."),
             GuideLine("", styles.guideBody, "• '필드 정의'·'기본 필드'·'필드 데이터'·'등급 체계': 필드(열)의 정의와 값 정리입니다."),
@@ -1313,6 +1318,8 @@ class ExcelExporter(
             GuideLine("", styles.guideBody, "  '등급체계' 열은 GRADE 필드가 참조하는 '등급 체계' 시트의 체계명입니다 — 아래 그 시트 안내 참조"),
             GuideLine("", styles.guideBody, "• 캐릭터 시트 (세계관 이름): 코드로 매칭. 코드 없을 시 이름+작품으로 매칭"),
             GuideLine("", styles.guideBody, "• 사건 연표: 코드로 매칭 (코드 없을 시 연도+설명). 관련 캐릭터는 쉼표로 구분. 세계관 열이 소속 기준"),
+            GuideLine("", styles.guideBody, "  '${EventSubjectColumn.HEADER}'은 탄생·사망 사건의 당사자입니다 — 관련 캐릭터 중에서 적으면 그 캐릭터의 출생·사망 날짜가 사건을 따릅니다."),
+            GuideLine("", styles.guideBody, "  당사자가 없으면 '없음'으로 적습니다. 이름 뒤 '(미확인)'은 아직 정하지 않은 인물이며, 빈칸이면 앱에서 정한 대로 둡니다."),
             // 사용자 보고(2026.12.01): 연표 순서가 꼬인다 — 행 순서와 '정렬순서' 칸의 뜻을 말하지 않았다.
             GuideLine("", styles.guideBody, "  행 순서는 상관없습니다 — 앱은 연도 → 월 → 일 순으로 정렬해 보여 주고, 내보낼 때도 그 순서로 씁니다."),
             GuideLine("", styles.guideBody, "  새 사건은 맨 아래에 붙여도 됩니다. 월·일이 빈 사건은 같은 해의 날짜가 적힌 사건보다 앞에 놓입니다."),
@@ -1366,6 +1373,16 @@ class ExcelExporter(
             GuideLine("", styles.guideBody, "  ${com.novelcharacter.app.util.DeathWhileAliveLink.KEY}은 이력이 아니라 이 캐릭터의 사망 이력 연동 설정입니다(예: auto:1303). 끄려면 캐릭터 편집에서 바꾸세요."),
             GuideLine("", styles.guideBody, "• 이 밑줄 키들은 그대로 두세요 — 지우거나 고치면 생일 알림·홈 화면·위젯이 그 캐릭터를 다르게 셉니다."),
             GuideLine("", styles.guideBody, "  출생연도·생일·생존 여부를 바꾸려면 캐릭터 시트의 그 칸을 고치세요. 앱이 그 칸을 보고 이 행을 다시 맞춥니다."),
+            GuideLine("", styles.guideBody, ""),
+            GuideLine("'시점 기록' 시트", styles.guideSection, ""),
+            GuideLine("", styles.guideBody, "• 한 행이 기록 한 건입니다. 날짜·값·값 상태·메모·기록 상태를 고치면 고친 칸만 앱에 반영합니다."),
+            GuideLine("", styles.guideBody, "• 내보낸 뒤 앱에서도 같은 칸을 다르게 고쳤다면, 가져올 때 두 값을 나란히 보여 드리고 고른 쪽만 적용합니다."),
+            GuideLine("", styles.guideBody, "• '시간코드'가 같은 행들은 같은 때의 기록입니다. 그중 한 행의 날짜만 고쳐도 함께 옮겨집니다."),
+            GuideLine("", styles.guideBody, "  '이 사건 때 발생'으로 연결한 기록의 날짜는 '사건 연표' 시트에서 고쳐 주세요."),
+            GuideLine("", styles.guideBody, "• 새 기록은 '코드'를 비운 행으로 적습니다. 캐릭터·항목·값이 필요하고, 종류를 비우면 '변화'입니다."),
+            GuideLine("", styles.guideBody, "  행을 복사해 적을 때는 '코드'를 지우고, 다른 때의 기록이면 '시간코드'도 지워 주세요."),
+            GuideLine("", styles.guideBody, "• 모르는 값은 값 상태를 '미상'으로, 없어진 값은 '비움'으로 적습니다. 행을 지워도 앱의 기록은 지워지지 않습니다."),
+            GuideLine("", styles.guideBody, "  기록을 거두려면 기록 상태를 '철회'로 바꿔 주세요."),
             GuideLine("", styles.guideBody, ""),
             GuideLine("'캐릭터 명대사' 시트", styles.guideSection, ""),
             GuideLine("", styles.guideBody, "• 한 캐릭터가 대사를 여럿 가질 수 있습니다. '표시순서'가 앱 목록의 차례입니다."),
@@ -2429,7 +2446,7 @@ class ExcelExporter(
 
         // Batch load all cross-refs and characters to avoid N+1 queries
         val allCrossRefs = db.timelineDao().getAllCrossRefs()
-        val eventCharIdMap = allCrossRefs.groupBy({ it.eventId }, { it.characterId })
+        val eventRefMap = allCrossRefs.groupBy { it.eventId }
         val allChars = db.characterDao().getAllCharactersList()
         val charMap = allChars.associateBy { it.id }
         // Novel cross-ref: 사건별 연결 작품 (다대다)
@@ -2452,7 +2469,8 @@ class ExcelExporter(
             val novels = novelIds.mapNotNull { novelMap[it] }
             row.createCell(6).setTextSafe(joinCsv(novels) { it.title })
 
-            val eventCharIds = eventCharIdMap[event.id] ?: emptyList()
+            val eventRefs = eventRefMap[event.id].orEmpty()
+            val eventCharIds = eventRefs.map { it.characterId }
             val characterNames = eventCharIds.mapNotNull { charMap[it]?.name }
             row.createCell(7).setTextSafe(joinCsv(characterNames))
 
@@ -2470,12 +2488,15 @@ class ExcelExporter(
             val eventUniverse = event.universeId?.let { universesById[it] }
             row.createCell(14).setTextSafe(eventUniverse?.name ?: "")
             row.createCell(15).setTextSafe(eventUniverse?.code ?: "")
+            row.createCell(16).setTextSafe(EventSubjectColumn.write(event.eventType, eventRefs.mapNotNull { ref ->
+                charMap[ref.characterId]?.let { EventSubjectColumn.Person(it.name, it.code, ref.isSubject) }
+            }))
 
             // 사건 커스텀 필드 값 (B-10)
             val fieldValues = eventFieldValuesByEvent[event.id]?.associateBy { it.fieldDefinitionId } ?: emptyMap()
             eventFieldColumns.forEachIndexed { fi, (fieldDef, _) ->
                 fieldValues[fieldDef.id]?.let {
-                    row.createCell(16 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fieldDef.id))
+                    row.createCell(17 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fieldDef.id))
                 }
             }
             finishDataRow(row, spec, banded = events.size < BANDING_ROW_LIMIT)
@@ -2639,6 +2660,58 @@ class ExcelExporter(
         }
 
         applySpecFormatting(sheet, spec, allChanges.size)
+    }
+
+    /** 시점 기록 — 한 행이 기록 한 건이다. 철회한 기록도 되살릴 수 있게 싣는다. */
+    private suspend fun exportTemporalRecords(workbook: Workbook, usedSheetNames: MutableSet<String>) {
+        val dao = db.temporalRecordDao()
+        val characters = db.characterDao().getAllCharactersList().associateBy { it.id }
+        val novels = db.novelDao().getAllNovelsList().associate { it.id to it.title }
+        val fields = db.fieldDefinitionDao().getAllFieldsAllTypes().associateBy { it.id }
+        val bases = dao.allBases().associateBy { it.code }
+        val calendars = dao.allCalendars().associate { it.code to it.name }
+        val events = db.timelineDao().getAllEventsList().associate { it.id to it.description }
+        val cited = dao.allEventReferences().associate { it.recordCode to it.eventId }
+        val owned = dao.allEventBases().associate { it.basisCode to it.eventId }
+
+        val rows = dao.allRecords().mapNotNull { record ->
+            val character = characters[record.characterId] ?: return@mapNotNull null
+            val basis = bases.getValue(record.basisCode)
+            val field = fields[record.fieldDefinitionId]
+            val item = when (record.aspect) {
+                com.novelcharacter.app.data.model.TemporalAspect.NAME -> TemporalRecordSheet.NAME_ITEM
+                com.novelcharacter.app.data.model.TemporalAspect.IMAGE -> TemporalRecordSheet.IMAGE_ITEM
+                com.novelcharacter.app.data.model.TemporalAspect.FIELD -> field?.name ?: record.fieldKeyAtCreation
+            }
+            basis to TemporalRecordSheet.cells(record, field?.key ?: record.fieldKeyAtCreation, basis, calendars[basis.calendarCode]) + mapOf(
+                TemporalRecordSheet.Column.CHARACTER to character.name,
+                TemporalRecordSheet.Column.NOVEL to character.novelId?.let { novels[it] }.orEmpty(),
+                TemporalRecordSheet.Column.ITEM to item,
+                TemporalRecordSheet.Column.EVENT to (owned[basis.code] ?: cited[record.code])?.let { events[it] }.orEmpty()
+            )
+        }.sortedWith(
+            compareBy<Pair<com.novelcharacter.app.data.model.TemporalBasis, Map<TemporalRecordSheet.Column, String>>>(
+                { it.second[TemporalRecordSheet.Column.NOVEL] }, { it.second[TemporalRecordSheet.Column.CHARACTER] },
+                { it.second[TemporalRecordSheet.Column.CHARACTER_CODE] }, { it.first.calendarCode }, { it.first.year == null },
+                { it.first.year }, { it.first.month ?: 0 }, { it.first.day ?: 0 }, { it.first.code },
+                { it.second[TemporalRecordSheet.Column.ITEM] }, { it.second[TemporalRecordSheet.Column.CODE] }
+            )
+        )
+
+        val spec = TemporalRecordSheet.spec()
+        val sheet = workbook.createSheet(assignSheetName(spec.sheetName, usedSheetNames, ownerOf = spec.sheetName))
+        writeHeaderRow(sheet, spec)
+        rows.forEachIndexed { index, (_, cells) ->
+            val row = sheet.createRow(index + 1)
+            for (column in TemporalRecordSheet.Column.entries) {
+                val text = cells[column].orEmpty()
+                val number = text.toIntOrNull().takeIf { column in TemporalRecordSheet.Part.DATE.columns }
+                if (number != null) row.createCell(column.ordinal).setNumber(number.toDouble())
+                else row.createCell(column.ordinal).setTextSafe(text)
+            }
+            finishDataRow(row, spec, banded = rows.size < BANDING_ROW_LIMIT)
+        }
+        applySpecFormatting(sheet, spec, rows.size)
     }
 
     // ── 캐릭터 명대사 (사용자 요청 2026.08.20) ──

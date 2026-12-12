@@ -72,6 +72,7 @@ object OverwriteGuard {
      * @param notSelected 이번 가져오기 항목에서 빠졌다 — 시트가 있어도 읽지 않으므로 복원 재료가 아니다.
      * @param keptOwner 임자(캐릭터·작품·사건)를 **남겨 둔** 값이다 — 부모가 지워지면 값만 사라지고
      *   임자 행은 그대로라, 파일로 다시 세울 자리가 없다. [existing]이 0이 아니면 막는다.
+     * @param reason 위의 어느 것도 아닌 사유 — 있으면 막고 이 말을 그대로 보인다.
      */
     data class CascadeChild(
         val label: String,
@@ -84,14 +85,15 @@ object OverwriteGuard {
          * 코드로 다시 찾을 수 없는 값이 있다 — 부모를 지우면 이 파일로 되살릴 길이 없다. '색 짝'이 쓴다:
          * 코드가 없는 옛 사건의 짝은 내보내지 않고, 보관해 두어도 다시 생긴 사건(새 코드)과 이을 수 없다.
          */
-        val withoutCode: Boolean = false
+        val withoutCode: Boolean = false,
+        val reason: String? = null
     )
 
     /** 부모 통삭제를 **막는** 자식들 — 지금 데이터가 있는데 이 파일로 되살릴 수 없는 것. */
     fun cascadeBlockers(children: List<CascadeChild>): List<CascadeChild> =
         children.filter { c ->
             c.existing > 0 && (
-                c.notSelected || c.keptOwner || c.withoutCode ||
+                c.notSelected || c.keptOwner || c.withoutCode || c.reason != null ||
                     c.source != RestoreSource.HAS_ROWS || c.missingColumns.isNotEmpty()
                 )
         }
@@ -102,7 +104,7 @@ object OverwriteGuard {
      */
     fun describeBlockers(blockers: List<CascadeChild>): String =
         blockers.joinToString(", ") { b ->
-            val why = when {
+            val why = b.reason ?: when {
                 b.notSelected -> "가져올 항목에서 빠짐"
                 b.keptOwner -> "임자를 남겨 둠"
                 b.withoutCode -> "코드 없는 임자의 값이 있음"

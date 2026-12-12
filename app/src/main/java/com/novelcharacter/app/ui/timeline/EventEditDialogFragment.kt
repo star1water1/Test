@@ -12,6 +12,7 @@ import android.widget.CheckBox
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.ViewModelProvider
+import com.novelcharacter.app.ui.common.filterChip
 import com.novelcharacter.app.ui.common.inViewModelScope
 import com.novelcharacter.app.ui.character.InitialHydrationGuard
 import com.novelcharacter.app.util.setValidatedPositiveButton
@@ -26,6 +27,7 @@ import com.google.gson.Gson
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.EventFieldValue
+import com.novelcharacter.app.data.model.EventParticipant
 import com.novelcharacter.app.ai.CharacterFieldAiSuggester
 import com.novelcharacter.app.ai.EventFieldAiSuggester
 import com.novelcharacter.app.data.model.FieldAiPolicy
@@ -37,6 +39,7 @@ import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.data.repository.EventFieldValueMerge
 import com.novelcharacter.app.data.repository.FieldValueLibraryRepository
+import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.databinding.DialogTimelineEditBinding
 import com.novelcharacter.app.ui.field.FieldEditDialog
 import com.novelcharacter.app.util.FieldOptionParser
@@ -62,12 +65,10 @@ import kotlinx.coroutines.withContext
  */
 class EventEditDialogFragment : DialogFragment() {
 
-    enum class ShiftDirection { BEFORE, AFTER }
-
     interface DataProvider {
         suspend fun getAllNovelsList(): List<Novel>
         suspend fun getAllCharactersList(): List<Character>
-        suspend fun getCharacterIdsForEvent(eventId: Long): List<Long>
+        suspend fun getParticipants(eventId: Long): List<EventParticipant>
         suspend fun getNovelIdsForEvent(eventId: Long): List<Long>
         /** 사건 폼이 그릴 필드. `universeId`가 null이면 **전역 구역**이다(B-258). */
         suspend fun getEventFieldsForUniverse(universeId: Long?): List<FieldDefinition>
@@ -80,19 +81,12 @@ class EventEditDialogFragment : DialogFragment() {
         suspend fun insertEventField(field: FieldDefinition): Long
         // 필드값은 값·커버 집합 한 벌([EventFieldValueMerge.Submission])로 전달한다(S-6) —
         // 값만 넘기면 "폼이 전체 진실"이 되어 폼이 렌더하지 못한 기존 값이 전량 삭제된다.
-        fun insertEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: EventFieldValueMerge.Submission)
-        fun updateEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: EventFieldValueMerge.Submission)
         suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<TimelineEvent>
-        fun updateEventAndShiftOthers(
-            event: TimelineEvent,
-            characterIds: List<Long>,
-            novelIds: List<Long>,
-            shiftDirection: ShiftDirection,
-            delta: Int,
-            originalNovelIds: List<Long>,
-            originalUniverseId: Long?,
-            fieldSubmission: EventFieldValueMerge.Submission
-        )
+        /** 사건 날짜와 다르게 기록된 당사자 — 저장 전에 무엇을 따를지 묻는다. */
+        suspend fun getDateConflicts(draft: TimelineEventWriter.Draft): List<TimelineEventWriter.DateConflict>
+        /** 시점 기록에 적어 둔 순서 때문에 이 날짜로 옮길 수 없는 사건. */
+        suspend fun getOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?): List<TimelineEvent>
+        fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift? = null)
     }
 
     /** 호스트 프래그먼트가 구현. 재생성 후 provider 재획득 경로. */
@@ -105,7 +99,8 @@ class EventEditDialogFragment : DialogFragment() {
 
     private val gson = Gson()
     private var editingEvent: TimelineEvent? = null
-    private val selectedCharIds = mutableSetOf<Long>()
+    /** 관련 인물 → 이 사건의 당사자인가(null은 미정 — [EventParticipant]). */
+    private val participants = linkedMapOf<Long, Boolean?>()
     private val selectedNovelIds = mutableSetOf<Long>()
     private var selectionsInitialized = false
     private var novels: List<Novel> = emptyList()
@@ -186,7 +181,7 @@ class EventEditDialogFragment : DialogFragment() {
      * 초기 적재가 **적재 전에 사용자가 적은 칸**을 덮지 못하게 막는다 (B-268 ⓑ).
      *
      * 이 창의 정적 칸들은 질의 넷을 지난 뒤에야 채워진다(`getAllNovelsList` ·
-     * `getAllCharactersList` · `getCharacterIdsForEvent` · `getNovelIdsForEvent`).
+     * `getAllCharactersList` · `getParticipants` · `getNovelIdsForEvent`).
      * 그 사이는 창이 이미 떠 있어 사용자가 적을 수 있고, 종전에는 [fillInitialValues]가
      * 조건 없이 덮었다 — 캐릭터 편집에서 난 것과 **같은 부류의 같은 결함**이다.
      *
@@ -298,14 +293,20 @@ class EventEditDialogFragment : DialogFragment() {
                     if (eventTypeSpinnerTouched) {
                         eventTypeSpinnerTouched = false
                         hydrationGuard.onFieldChanged(InitialHydrationGuard.KEY_EVENT_TYPE)
+                        // 탄생·사망으로 바꿨는데 관련 인물이 한 명이면 그 인물이 당사자다.
+                        if (isLifeEvent() && participants.size == 1 && participants.values.single() == null) {
+                            participants[participants.keys.single()] = true
+                        }
                     }
+                    renderSubjects()
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
 
         // 체크 선택 복원 (뷰 ID가 없는 동적 체크박스는 자동 복원 대상이 아님)
         savedInstanceState?.getLongArray(STATE_CHAR_IDS)?.let {
-            selectedCharIds.addAll(it.toList())
+            val flags = savedInstanceState.getIntArray(STATE_SUBJECTS)
+            it.forEachIndexed { index, id -> participants[id] = flags?.getOrNull(index)?.let(::subjectOf) }
             selectedNovelIds.addAll(savedInstanceState.getLongArray(STATE_NOVEL_IDS)?.toList() ?: emptyList())
             selectionsInitialized = true
         }
@@ -345,10 +346,10 @@ class EventEditDialogFragment : DialogFragment() {
             if (!selectionsInitialized) {
                 val event = editingEvent
                 if (event != null) {
-                    selectedCharIds.addAll(provider.getCharacterIdsForEvent(event.id))
+                    provider.getParticipants(event.id).forEach { participants[it.characterId] = it.isSubject }
                     selectedNovelIds.addAll(provider.getNovelIdsForEvent(event.id))
                 } else {
-                    selectedCharIds.addAll(arguments?.getLongArray(ARG_PRE_CHAR_IDS)?.toList() ?: emptyList())
+                    arguments?.getLongArray(ARG_PRE_CHAR_IDS)?.forEach { participants[it] = null }
                     selectedNovelIds.addAll(arguments?.getLongArray(ARG_PRE_NOVEL_IDS)?.toList() ?: emptyList())
                 }
                 selectionsInitialized = true
@@ -387,6 +388,7 @@ class EventEditDialogFragment : DialogFragment() {
             if (_binding == null) return@launch
             setupNovelCheckboxes()
             setupCharacterCheckboxes()
+            renderSubjects()
             rebuildEventFieldSection()
             maybeSeedCalendarType()   // 스코프(선택/필터 작품) 알면 최빈 역법 시드
         }
@@ -646,7 +648,8 @@ class EventEditDialogFragment : DialogFragment() {
         super.onSaveInstanceState(outState)  // 다이얼로그 뷰 계층 상태(정적 입력) 저장
         outState.putBoolean(STATE_INITIAL_FILLED, initialValuesFilled)
         if (selectionsInitialized) {
-            outState.putLongArray(STATE_CHAR_IDS, selectedCharIds.toLongArray())
+            outState.putLongArray(STATE_CHAR_IDS, participants.keys.toLongArray())
+            outState.putIntArray(STATE_SUBJECTS, participants.values.map(::subjectFlag).toIntArray())
             outState.putLongArray(STATE_NOVEL_IDS, selectedNovelIds.toLongArray())
         }
         // 사건 필드 입력 (동적 위젯은 ID가 없어 자동 복원 대상이 아님)
@@ -789,8 +792,12 @@ class EventEditDialogFragment : DialogFragment() {
         // 더 일찍 세우면 연도 하나 잘못 적은 사용자가 [저장]을 영영 못 누르게 된다.
         isSaving = true
         guardRestrictedEventValues(fieldSubmission.values) {
+        val draft = TimelineEventWriter.Draft(
+            newEvent, participants.map { (id, subject) -> EventParticipant(id, subject) }, novelIdsList, fieldSubmission
+        )
+        resolveDateConflicts(provider, draft) { resolved ->
         if (event == null) {
-            provider.insertEvent(newEvent, selectedCharIds.toList(), novelIdsList, fieldSubmission)
+            provider.saveEvent(resolved)
             // 가드 경유로 비동기 실행됨 — 상태 저장 후 도착해도 크래시하지 않게 (수정 경로와 동일)
             dismissAllowingStateLoss()
         } else {
@@ -801,18 +808,66 @@ class EventEditDialogFragment : DialogFragment() {
                 val hasScope = originalNovelIds.isNotEmpty() || event.universeId != null
                 if (delta != 0 && hasScope) {
                     showYearShiftDialog(
-                        provider, newEvent, selectedCharIds.toList(), novelIdsList,
-                        delta, event.year,
+                        provider, resolved, delta, event.year,
                         originalNovelIds = originalNovelIds,
-                        originalUniverseId = event.universeId,
-                        fieldSubmission = fieldSubmission
+                        originalUniverseId = event.universeId
                     )
                 } else {
-                    provider.updateEvent(newEvent, selectedCharIds.toList(), novelIdsList, fieldSubmission)
-                    dismissAllowingStateLoss()
+                    saveUnlessOrderConflicts(provider, resolved, null)
                 }
             }
         }
+        }
+        }
+    }
+
+    /** 옮길 수 없으면 창을 닫지 않는다. 닫은 뒤에 알리면 고친 내용이 사라진다. */
+    private fun saveUnlessOrderConflicts(
+        provider: DataProvider, draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?
+    ) {
+        lifecycleScope.launch {
+            val blocked = provider.getOrderConflicts(draft, shift)
+            if (blocked.isEmpty()) {
+                provider.saveEvent(draft, shift)
+                dismissAllowingStateLoss()
+                return@launch
+            }
+            releaseSaveGuard()
+            val ctx = context ?: return@launch
+            val names = blocked.take(5).joinToString("\n") { "· ${it.description.take(60)}" }
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.event_order_conflict_title)
+                .setMessage(getString(R.string.event_order_conflict_message, names))
+                .setPositiveButton(R.string.confirm, null)
+                .show()
+        }
+    }
+
+    /** 사건과 다른 날짜가 적힌 당사자가 있으면 어느 쪽을 따를지 묻는다. 없으면 바로 저장한다. */
+    private fun resolveDateConflicts(
+        provider: DataProvider, draft: TimelineEventWriter.Draft, onResolved: (TimelineEventWriter.Draft) -> Unit
+    ) {
+        lifecycleScope.launch {
+            val conflicts = provider.getDateConflicts(draft)
+            val ctx = context ?: run { releaseSaveGuard(); return@launch }
+            if (conflicts.isEmpty()) {
+                onResolved(draft)
+                return@launch
+            }
+            val rows = conflicts.joinToString("\n") {
+                getString(R.string.event_date_conflict_row, it.characterName,
+                    LifeInfoText.kind(ctx, it.recorded), LifeInfoText.date(ctx, it.recorded))
+            }
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.event_date_conflict_title)
+                .setMessage(getString(R.string.event_date_conflict_message, rows, LifeInfoText.date(ctx, draft.event)))
+                .setPositiveButton(R.string.event_date_conflict_adopt) { _, _ ->
+                    onResolved(draft.copy(adoptDates = conflicts.mapTo(HashSet()) { it.characterId }))
+                }
+                .setNegativeButton(R.string.event_date_conflict_keep) { _, _ -> onResolved(draft) }
+                .setNeutralButton(R.string.cancel) { _, _ -> releaseSaveGuard() }
+                .setOnCancelListener { releaseSaveGuard() }
+                .show()
         }
     }
 
@@ -867,45 +922,31 @@ class EventEditDialogFragment : DialogFragment() {
      */
     private suspend fun showYearShiftDialog(
         provider: DataProvider,
-        newEvent: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long>,
+        draft: TimelineEventWriter.Draft,
         delta: Int,
         oldYear: Int,
         originalNovelIds: List<Long>,
-        originalUniverseId: Long?,
-        fieldSubmission: EventFieldValueMerge.Submission
+        originalUniverseId: Long?
     ) {
         val scopeEvents = provider.getEventsInScope(originalNovelIds, originalUniverseId)
-            .filter { it.id != newEvent.id }
+            .filter { it.id != draft.event.id }
         val afterCount = scopeEvents.count { it.year >= oldYear }
         val beforeCount = scopeEvents.count { it.year <= oldYear }
 
         val direction = if (delta > 0) "${delta}년 뒤로" else "${-delta}년 앞으로"
         val items = mutableListOf(getString(R.string.shift_this_only))
         val actions = mutableListOf<() -> Unit>()
-        actions.add {
-            provider.updateEvent(newEvent, characterIds, novelIds, fieldSubmission)
-            dismissAllowingStateLoss()
-        }
+        actions.add { saveUnlessOrderConflicts(provider, draft, null) }
         if (afterCount > 0) {
             items.add(getString(R.string.shift_after_events, afterCount, direction))
             actions.add {
-                provider.updateEventAndShiftOthers(
-                    newEvent, characterIds, novelIds, ShiftDirection.AFTER, delta,
-                    originalNovelIds, originalUniverseId, fieldSubmission
-                )
-                dismissAllowingStateLoss()
+                saveUnlessOrderConflicts(provider, draft, TimelineEventWriter.Shift(later = true, delta, originalNovelIds, originalUniverseId))
             }
         }
         if (beforeCount > 0) {
             items.add(getString(R.string.shift_before_events, beforeCount, direction))
             actions.add {
-                provider.updateEventAndShiftOthers(
-                    newEvent, characterIds, novelIds, ShiftDirection.BEFORE, delta,
-                    originalNovelIds, originalUniverseId, fieldSubmission
-                )
-                dismissAllowingStateLoss()
+                saveUnlessOrderConflicts(provider, draft, TimelineEventWriter.Shift(later = false, delta, originalNovelIds, originalUniverseId))
             }
         }
 
@@ -1318,7 +1359,7 @@ class EventEditDialogFragment : DialogFragment() {
         val typeLabel = if (typeIndex > 0) eventTypes.getOrNull(typeIndex)?.second.orEmpty() else ""
 
         val novelNames = novels.filter { it.id in selectedNovelIds }.map { it.title }
-        val characterNames = characters.filter { it.id in selectedCharIds }.map { it.name }
+        val characterNames = characters.filter { it.id in participants }.map { it.name }
 
         // 조회 실패는 **전부 고지로 나간다** — 근거가 빠진 채 답이 나오면 사용자는 왜 빈약한지
         // 알 수 없다. 조용히 빈 값으로 떨어뜨리는 것이 이 저장소가 반복해 잡아 온 결함이다.
@@ -1521,10 +1562,12 @@ class EventEditDialogFragment : DialogFragment() {
                 val checkBox = holder.itemView as CheckBox
                 checkBox.text = character.name
                 checkBox.setOnCheckedChangeListener(null)
-                checkBox.isChecked = selectedCharIds.contains(character.id)
+                checkBox.isChecked = character.id in participants
                 checkBox.setOnCheckedChangeListener { _, isChecked ->
-                    if (isChecked) selectedCharIds.add(character.id)
-                    else selectedCharIds.remove(character.id)
+                    if (!isChecked) participants.remove(character.id)
+                    // 첫 인물은 당사자로 본다. 그다음 인물부터는 관련 인물이고, 아래에서 바꿀 수 있다.
+                    else participants[character.id] = if (isLifeEvent()) participants.isEmpty() else null
+                    renderSubjects()
                 }
             }
 
@@ -1532,12 +1575,49 @@ class EventEditDialogFragment : DialogFragment() {
         }
     }
 
+    private fun selectedType(): String =
+        eventTypes.getOrNull(binding.spinnerEventType.selectedItemPosition)?.first ?: TimelineEvent.TYPE_NONE
+
+    private fun isLifeEvent() = selectedType() != TimelineEvent.TYPE_NONE
+
+    /** 탄생·사망 사건의 당사자 선택. 일반 사건에는 보이지 않는다. */
+    private fun renderSubjects() {
+        if (_binding == null) return
+        binding.eventSubjectSection.visibility = if (isLifeEvent()) View.VISIBLE else View.GONE
+        binding.eventSubjectGroup.removeAllViews()
+        if (!isLifeEvent()) return
+        val birth = selectedType() == TimelineEvent.TYPE_BIRTH
+        binding.eventSubjectLabel.setText(if (birth) R.string.event_subject_birth else R.string.event_subject_death)
+        val people = characters.filter { it.id in participants }
+        binding.eventSubjectHint.text = when {
+            people.isEmpty() -> getString(R.string.event_subject_empty)
+            else -> getString(if (birth) R.string.event_subject_hint_birth else R.string.event_subject_hint_death) +
+                if (people.any { participants[it.id] == null }) "\n" + getString(R.string.event_subject_undecided_hint) else ""
+        }
+        for (person in people) {
+            binding.eventSubjectGroup.addView(filterChip(requireContext()).apply {
+                isCheckable = true
+                isChecked = participants[person.id] == true
+                text = if (participants[person.id] == null) getString(R.string.event_subject_undecided, person.name) else person.name
+                setOnCheckedChangeListener { _, checked ->
+                    val undecided = participants[person.id] == null
+                    participants[person.id] = checked
+                    if (undecided) renderSubjects()
+                }
+            })
+        }
+    }
+
+    private fun subjectFlag(subject: Boolean?) = when (subject) { null -> -1; true -> 1; false -> 0 }
+    private fun subjectOf(flag: Int): Boolean? = if (flag < 0) null else flag == 1
+
     companion object {
         const val TAG = "EventEditDialogFragment"
         private const val ARG_EVENT_JSON = "eventJson"
         private const val ARG_PRE_CHAR_IDS = "preSelectedCharacterIds"
         private const val ARG_PRE_NOVEL_IDS = "preSelectedNovelIds"
         private const val STATE_CHAR_IDS = "selectedCharIds"
+        private const val STATE_SUBJECTS = "eventSubjects"
         private const val STATE_NOVEL_IDS = "selectedNovelIds"
         private const val STATE_EVENT_FIELD_VALUES = "eventFieldValues"
         private const val STATE_INITIAL_FILLED = "initialValuesFilled"

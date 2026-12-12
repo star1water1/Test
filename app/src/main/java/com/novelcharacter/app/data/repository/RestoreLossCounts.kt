@@ -58,6 +58,8 @@ data class RestoreLossCounts(
      * 유실로 고지하면 규모에 비례하는 거짓 경고가 된다(R-11에서 고친 유령 유실과 같은 부류).
      */
     val nameBankLinks: Int = 0,
+    val temporalRecordLinks: Int = 0,
+    val temporalCalendarLinks: Int = 0,
     /** 세계관을 찾을 수 없어 '세계관 없음'으로 복원된다 (사건·작품) */
     val universeCleared: Boolean = false,
     /** 되살리지 못한 작품 커스텀 필드값 (확-3) — 그 필드 정의가 이미 삭제됨 */
@@ -128,6 +130,8 @@ data class RestoreLossCounts(
             "imageLinks" to imageLinks,
             "stateChanges" to stateChanges,
             "nameBankLinks" to nameBankLinks,
+            "temporalRecordLinks" to temporalRecordLinks,
+            "temporalCalendarLinks" to temporalCalendarLinks,
             "universeCleared" to if (universeCleared) 1 else 0,
             "gradeSystems" to gradeSystems,
             "gradeSystemLinks" to gradeSystemLinks,
@@ -180,6 +184,8 @@ data class RestoreLossCounts(
         imageLinks = imageLinks + other.imageLinks,
         stateChanges = stateChanges + other.stateChanges,
         nameBankLinks = nameBankLinks + other.nameBankLinks,
+        temporalRecordLinks = temporalRecordLinks + other.temporalRecordLinks,
+        temporalCalendarLinks = temporalCalendarLinks + other.temporalCalendarLinks,
         universeCleared = universeCleared || other.universeCleared,
         novelFieldValues = novelFieldValues + other.novelFieldValues,
         gradeSystems = gradeSystems + other.gradeSystems,

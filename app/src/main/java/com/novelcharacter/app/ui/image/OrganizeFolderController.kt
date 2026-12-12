@@ -278,6 +278,9 @@ class OrganizeFolderController(
                     bundle.deleteCardImageOf.joinToString(", ")
                 ))
             }
+            if (bundle.deleteTemporalRecords > 0) {
+                lines.add(fragment.getString(R.string.temporal_image_delete_warning, bundle.deleteTemporalRecords))
+            }
             lines.add(fragment.getString(R.string.organize_folder_summary_delete_originals))
         }
         if (plan.linkSets.isNotEmpty()) lines.add(fragment.getString(R.string.organize_folder_summary_sets, plan.linkSets.size))

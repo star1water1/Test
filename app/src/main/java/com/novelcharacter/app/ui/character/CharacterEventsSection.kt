@@ -8,7 +8,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.TimelineEvent
-import com.novelcharacter.app.data.repository.EventFieldValueMerge
+import com.novelcharacter.app.data.repository.TimelineEventWriter
+import com.novelcharacter.app.ui.timeline.EventDeleteDialog
 import com.novelcharacter.app.databinding.SectionCharacterEventsBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
 import com.novelcharacter.app.ui.timeline.EventEditDialogFragment
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
  * 사건 편집 창([EventEditDialogFragment])은 부모 조각을 Host로 찾으므로 [fragment]는 그
  * 인터페이스를 구현해야 하고, 구현은 [dataProvider] 하나를 돌려주면 된다.
  *
+ * @param canAuthorRecords 참고 기록에서 변화 작성 화면으로 떠날 수 있는가 — 저장 안 한 폼을 든 편집 화면은 아니다
  * @param novelIdForNewEvent 새 사건 창에 미리 골라 둘 작품 — 상세는 저장된 작품, 편집은 폼에서 고른 작품
  */
 class CharacterEventsSection(
@@ -33,11 +35,13 @@ class CharacterEventsSection(
     private val section: SectionCharacterEventsBinding,
     private val viewModel: CharacterViewModel,
     private val characterId: Long,
-    private val novelIdForNewEvent: () -> Long?
+    private val novelIdForNewEvent: () -> Long?,
+    private val canAuthorRecords: Boolean
 ) {
     /** 관련 사건의 보기 정렬(B-85)과 그 원본. 정렬만 바꿀 때 DB를 다시 읽지 않기 위해 들고 있는다. */
     private var sortMode = DetailListSort.EventMode.CHRONO
     private var currentEvents: List<TimelineEvent> = emptyList()
+    private var participatingEventIds: Set<Long> = emptySet()
     private lateinit var adapter: TimelineAdapter
 
     fun setupAndObserve() {
@@ -54,6 +58,12 @@ class CharacterEventsSection(
             currentEvents = events
             render()
         }
+        viewModel.observeCharacterEventRoles(characterId).observe(fragment.viewLifecycleOwner) { roles ->
+            participatingEventIds = roles.filterNot { it.fromRecord }.mapTo(hashSetOf()) { it.eventId }
+            adapter.recordReferenceEventIds = roles.filter { it.fromRecord }.mapTo(hashSetOf()) { it.eventId }
+        }
+
+        viewModel.eventReferenceCounts.observe(fragment.viewLifecycleOwner) { adapter.recordReferenceCounts = it }
 
         section.btnAddEvent.setOnClickListener {
             EventEditDialogFragment.show(
@@ -108,21 +118,24 @@ class CharacterEventsSection(
      * 여기서 지우면 다른 캐릭터의 연표에서도 사라지므로, 그 사실을 확인 창으로 먼저 말한다.
      */
     private fun showEventActions(event: TimelineEvent) {
-        val items = arrayOf(
-            fragment.getString(R.string.edit),
-            fragment.getString(R.string.event_unlink_from_character),
-            fragment.getString(R.string.delete)
-        )
+        val references = adapter.recordReferenceCounts[event.id] ?: 0
+        val actions = buildList<Pair<String, () -> Unit>> {
+            add(fragment.getString(R.string.edit) to { showEventEditDialog(event) })
+            if (references > 0) add(fragment.getString(R.string.temporal_reference_records_open, references) to {
+                fragment.openEventReferenceRecords(event, canAuthorRecords)
+            })
+            if (canAuthorRecords) add(fragment.getString(R.string.timeline_record_change) to {
+                fragment.childFragmentManager.setFragmentResult(TemporalHistorySheet.AUTHOR, TemporalChangeFragment.atEvent(characterId, event.id))
+            })
+            if (event.id in participatingEventIds) add(fragment.getString(R.string.event_unlink_from_character) to {
+                viewModel.unlinkEventFromCharacter(event.id, characterId)
+            })
+            add(fragment.getString(R.string.delete) to { confirmDeleteEvent(event) })
+        }
         val title = "${fragment.getString(R.string.event_year_format, event.year)} — ${event.description.take(50)}"
         MaterialAlertDialogBuilder(fragment.requireContext())
             .setTitle(title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showEventEditDialog(event)
-                    1 -> viewModel.unlinkEventFromCharacter(event.id, characterId)
-                    2 -> confirmDeleteEvent(event)
-                }
-            }
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
             .show()
     }
 
@@ -141,12 +154,10 @@ class CharacterEventsSection(
             } else {
                 fragment.getString(R.string.event_delete_confirm, event.description)
             }
-            MaterialAlertDialogBuilder(fragment.requireContext())
-                .setTitle(R.string.delete)
-                .setMessage(message)
-                .setPositiveButton(R.string.delete) { _, _ -> viewModel.deleteEvent(event) }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            val lifeInfo = viewModel.eventLifeInfo(event)
+            val datedRecords = viewModel.eventDatedRecords(event.id)
+            if (!fragment.isAdded) return@launch
+            EventDeleteDialog.show(fragment.requireContext(), event, message, lifeInfo, datedRecords) { viewModel.deleteEvent(event, it) }
         }
     }
 
@@ -159,30 +170,22 @@ class CharacterEventsSection(
             object : EventEditDialogFragment.DataProvider {
                 override suspend fun getAllNovelsList() = viewModel.getAllNovelsList()
                 override suspend fun getAllCharactersList() = viewModel.getAllCharactersList()
-                override suspend fun getCharacterIdsForEvent(eventId: Long) = viewModel.getCharacterIdsForEvent(eventId)
+                override suspend fun getParticipants(eventId: Long) = viewModel.eventParticipants(eventId)
                 override suspend fun getNovelIdsForEvent(eventId: Long) = viewModel.getNovelIdsForEvent(eventId)
                 override suspend fun getEventFieldsForUniverse(universeId: Long?) = viewModel.getEventFieldsForUniverse(universeId)
                 override suspend fun getEventFieldValuesForEvent(eventId: Long) = viewModel.getEventFieldValuesForEvent(eventId)
                 override suspend fun insertEventField(field: FieldDefinition) = viewModel.insertEventField(field)
-                override fun insertEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: EventFieldValueMerge.Submission) {
-                    viewModel.insertEvent(event, characterIds, novelIds, fieldSubmission)
-                }
-                override fun updateEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: EventFieldValueMerge.Submission) {
-                    viewModel.updateEvent(event, characterIds, novelIds, fieldSubmission)
+                override suspend fun getDateConflicts(draft: TimelineEventWriter.Draft) = viewModel.eventDateConflicts(draft)
+                override suspend fun getOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) =
+                    viewModel.eventOrderConflicts(draft, shift)
+                override fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) {
+                    viewModel.saveEvent(draft, shift)
                 }
                 override suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<TimelineEvent> = when {
                     novelIds.isNotEmpty() ->
                         novelIds.flatMap { viewModel.getEventsByNovelList(it) }.distinctBy { it.id }
                     universeId != null -> viewModel.getEventsByUniverseList(universeId)
                     else -> viewModel.getAllEventsList()
-                }
-                override fun updateEventAndShiftOthers(
-                    event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>,
-                    shiftDirection: EventEditDialogFragment.ShiftDirection,
-                    delta: Int, originalNovelIds: List<Long>, originalUniverseId: Long?,
-                    fieldSubmission: EventFieldValueMerge.Submission
-                ) {
-                    viewModel.updateEventAndShiftOthers(event, characterIds, novelIds, shiftDirection, delta, originalNovelIds, originalUniverseId, fieldSubmission)
                 }
             }
     }

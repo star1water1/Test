@@ -7,6 +7,20 @@ import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEventNovelCrossRef
 import com.novelcharacter.app.data.model.EventNovelName
 
+private const val CHARACTER_EVENT_ROLES = """
+    SELECT participation.eventId, 0 AS fromRecord FROM timeline_character_cross_ref participation
+    WHERE participation.characterId = :characterId
+    UNION
+    SELECT reference.eventId, 1 AS fromRecord FROM temporal_event_references reference
+    JOIN temporal_attribute_records record ON record.code = reference.recordCode
+    WHERE record.characterId = :characterId AND record.withdrawn = 0 AND reference.eventId IS NOT NULL
+    UNION
+    SELECT owner.eventId, 1 AS fromRecord FROM temporal_event_bases owner
+    JOIN temporal_attribute_records owned ON owned.basisCode = owner.basisCode
+    WHERE owned.characterId = :characterId AND owned.withdrawn = 0 AND owner.eventId IS NOT NULL
+"""
+private const val CHARACTER_RELATED_EVENT_IDS = "SELECT eventId FROM (" + CHARACTER_EVENT_ROLES + ")"
+
 @Dao
 interface TimelineDao {
     @Query("SELECT * FROM timeline_events ORDER BY year ASC, month ASC, day ASC, displayOrder ASC")
@@ -63,12 +77,32 @@ interface TimelineDao {
     suspend fun deleteCrossRef(crossRef: TimelineCharacterCrossRef)
 
     @Transaction
-    suspend fun replaceEventCharacters(eventId: Long, characterIds: List<Long>) {
+    suspend fun replaceEventParticipants(eventId: Long, participants: List<TimelineCharacterCrossRef>) {
         deleteCrossRefsByEvent(eventId)
-        characterIds.forEach { characterId ->
-            insertCrossRef(TimelineCharacterCrossRef(eventId, characterId))
-        }
+        participants.forEach { insertCrossRef(it.copy(eventId = eventId)) }
     }
+
+    /**
+     * 당사자인지 정하지 않은 탄생·사망 사건의 인물 중, 기록된 출생·사망 날짜가 사건과 어긋나지 않는
+     * 인물을 당사자로 확정한다. 나머지는 사용자가 정할 때까지 그대로 둔다.
+     * 당사자 구분이 없던 파일·휴지통 항목을 들인 뒤에 부른다(70→71 이행과 같은 판정이다).
+     */
+    // SQL 쌍둥이: TimelineEvent.TYPE_BIRTH
+    // SQL 쌍둥이: TimelineEvent.TYPE_DEATH
+    // SQL 쌍둥이: CharacterStateChange.KEY_BIRTH
+    // SQL 쌍둥이: CharacterStateChange.KEY_DEATH
+    @Query("""
+        UPDATE timeline_character_cross_ref SET isSubject = 1
+        WHERE isSubject IS NULL AND EXISTS (
+            SELECT 1 FROM timeline_events e INNER JOIN character_state_changes s
+                ON s.characterId = timeline_character_cross_ref.characterId
+                AND s.fieldKey = CASE e.eventType WHEN 'birth' THEN '__birth' ELSE '__death' END
+            WHERE e.id = timeline_character_cross_ref.eventId AND e.eventType IN ('birth', 'death')
+                AND s.year = e.year AND (s.month IS NULL OR e.month IS NULL OR s.month = e.month)
+                AND (s.day IS NULL OR e.day IS NULL OR s.day = e.day)
+        )
+    """)
+    suspend fun settleLifeSubjects(): Int
 
     @Query("DELETE FROM timeline_character_cross_ref WHERE eventId = :eventId")
     suspend fun deleteCrossRefsByEvent(eventId: Long)
@@ -79,24 +113,21 @@ interface TimelineDao {
     @Query("SELECT * FROM timeline_character_cross_ref")
     suspend fun getAllCrossRefs(): List<TimelineCharacterCrossRef>
 
-    @Query("SELECT eventId FROM timeline_character_cross_ref WHERE characterId = :characterId")
-    suspend fun getEventIdsForCharacter(characterId: Long): List<Long>
+    @Query("SELECT * FROM timeline_character_cross_ref WHERE characterId = :characterId")
+    suspend fun getCrossRefsByCharacter(characterId: Long): List<TimelineCharacterCrossRef>
+
+    data class CharacterEventRole(val eventId: Long, val fromRecord: Boolean)
+
+    @Query(CHARACTER_EVENT_ROLES)
+    fun observeCharacterEventRoles(characterId: Long): LiveData<List<CharacterEventRole>>
 
     @Transaction
-    @Query("""
-        SELECT te.* FROM timeline_events te
-        INNER JOIN timeline_character_cross_ref tcr ON te.id = tcr.eventId
-        WHERE tcr.characterId = :characterId
-        ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC
-    """)
+    @Query("SELECT te.* FROM timeline_events te WHERE te.id IN (" + CHARACTER_RELATED_EVENT_IDS + ") " +
+        "ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC")
     fun getEventsForCharacter(characterId: Long): LiveData<List<TimelineEvent>>
 
-    @Query("""
-        SELECT te.* FROM timeline_events te
-        INNER JOIN timeline_character_cross_ref tcr ON te.id = tcr.eventId
-        WHERE tcr.characterId = :characterId
-        ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC
-    """)
+    @Query("SELECT te.* FROM timeline_events te WHERE te.id IN (" + CHARACTER_RELATED_EVENT_IDS + ") " +
+        "ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC")
     suspend fun getEventsForCharacterList(characterId: Long): List<TimelineEvent>
 
     @Transaction
@@ -131,6 +162,18 @@ interface TimelineDao {
     @Query("SELECT * FROM timeline_events WHERE code = :code LIMIT 1")
     suspend fun getEventByCode(code: String): TimelineEvent?
 
+    @Query("UPDATE timeline_events SET code = :code WHERE id = :eventId")
+    suspend fun assignEventCode(eventId: Long, code: String)
+
+    @Query("""
+        SELECT event.* FROM timeline_events event
+        WHERE (event.universeId IS :universeId) OR EXISTS (
+            SELECT 1 FROM timeline_event_novel_cross_ref link WHERE link.eventId = event.id AND link.novelId = :novelId
+        )
+        ORDER BY event.year DESC, event.month DESC, event.day DESC, event.displayOrder, event.id
+    """)
+    suspend fun eventsEligibleForRecordReference(universeId: Long?, novelId: Long?): List<TimelineEvent>
+
     /** 휴지통 복원의 참조 재해석용 일괄 조회 (B-1). 호출부에서 900개 단위로 청크할 것. */
     @Query("SELECT * FROM timeline_events WHERE id IN (:ids)")
     suspend fun getEventsByIds(ids: List<Long>): List<TimelineEvent>
@@ -140,12 +183,8 @@ interface TimelineDao {
 
     // Timeline filtering
     @Transaction
-    @Query("""
-        SELECT te.* FROM timeline_events te
-        INNER JOIN timeline_character_cross_ref tcr ON te.id = tcr.eventId
-        WHERE tcr.characterId = :characterId AND te.year BETWEEN :startYear AND :endYear
-        ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC
-    """)
+    @Query("SELECT te.* FROM timeline_events te WHERE te.id IN (" + CHARACTER_RELATED_EVENT_IDS + ") " +
+        "AND te.year BETWEEN :startYear AND :endYear ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC")
     fun getEventsForCharacterInRange(characterId: Long, startYear: Int, endYear: Int): LiveData<List<TimelineEvent>>
 
     @Query("""
@@ -158,14 +197,10 @@ interface TimelineDao {
 
     // AND 조합 필터: 소설 + 캐릭터 동시 필터
     @Transaction
-    @Query("""
-        SELECT DISTINCT te.* FROM timeline_events te
-        INNER JOIN timeline_character_cross_ref tcr ON te.id = tcr.eventId
-        INNER JOIN timeline_event_novel_cross_ref tenc ON te.id = tenc.eventId
-        WHERE tcr.characterId = :characterId AND tenc.novelId = :novelId
-            AND te.year BETWEEN :startYear AND :endYear
-        ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC
-    """)
+    @Query("SELECT te.* FROM timeline_events te " +
+        "INNER JOIN timeline_event_novel_cross_ref tenc ON te.id = tenc.eventId " +
+        "WHERE tenc.novelId = :novelId AND te.id IN (" + CHARACTER_RELATED_EVENT_IDS + ") " +
+        "AND te.year BETWEEN :startYear AND :endYear ORDER BY te.year ASC, te.month ASC, te.day ASC, te.displayOrder ASC")
     fun getEventsForCharacterAndNovelInRange(
         characterId: Long, novelId: Long, startYear: Int, endYear: Int
     ): LiveData<List<TimelineEvent>>

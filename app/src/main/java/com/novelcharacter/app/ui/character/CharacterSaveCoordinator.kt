@@ -847,7 +847,7 @@ class CharacterSaveCoordinator(
      * `ImageOwnershipGuard.deleteIfUnprotected`를 쓰지 않는 이유: 그쪽은 **라이브러리 meta 행이
      * 있는 파일을 통째로 보호**한다(그것이 그 함수의 목적이다). 여기서 쓰면 라이브러리에 든
      * 이미지는 사용자가 명시적으로 골라도 영영 안 지워진다. 대신 보호해야 할 것을 직접 본다 —
-     * **다른 엔티티가 쓰는가 · 휴지통이 쥐고 있는가.** 못 지운 것은 세어서 알린다(조용한 실패 금지).
+     * **다른 엔티티가 쓰는가 · 휴지통이 쥐고 있는가 · 시점 기록이 보여 주는가.** 못 지운 것은 세어서 알린다(조용한 실패 금지).
      */
     private suspend fun applyPendingImageDeletes(pending: List<String>): Pair<Int, Int>? {
         if (pending.isEmpty()) return null
@@ -857,6 +857,7 @@ class CharacterSaveCoordinator(
         runCatching {
             val ownerIndex = com.novelcharacter.app.util.ImageDeletionService.buildOwnerIndex(db, gson)
             val trashHeld = com.novelcharacter.app.util.StorageAnalyzer.collectTrashHeldPaths(db, gson)
+            val recordHeld = com.novelcharacter.app.util.TemporalImageRecords.liveUses(db).keys
             // **경로마다 묻던 `getByPath`를 이 루프 앞의 일괄 조회 한 번으로 내렸다 (B-243).**
             // 겹이 필요 없는 근거는 `ImageDeletionService.delete`의 `linkGroupId` 문단이 든다 —
             // 이 루프가 낡히는 토큰은 **식구 0인 토큰**뿐이고 그 UPDATE는 0행을 친다.
@@ -868,7 +869,7 @@ class CharacterSaveCoordinator(
             }
             for (path in pending) {
                 val canon = com.novelcharacter.app.util.ImagePathMatch.canonical(path)
-                val stillUsed = ownerIndex[canon]?.isEmpty == false || canon in trashHeld
+                val stillUsed = ownerIndex[canon]?.isEmpty == false || canon in trashHeld || canon in recordHeld
                 if (stillUsed) { protectedCount++; continue }
                 val freed = com.novelcharacter.app.util.ImageDeletionService.delete(
                     db = db, path = path,

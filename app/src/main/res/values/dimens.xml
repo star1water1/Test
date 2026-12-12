@@ -84,4 +84,7 @@
       높이를 못 박고 쪽 안을 가운데로 모으면 넘길 때 창이 안 흔들린다.
     -->
     <dimen name="birthday_celebration_page_height">300dp</dimen>
+    <!-- 연표의 시점 기록 줄. 사건 때 일어난 기록은 그 사건 아래에 들여 쓴다. -->
+    <dimen name="timeline_record_start">16dp</dimen>
+    <dimen name="timeline_nested_record_start">40dp</dimen>
 </resources>

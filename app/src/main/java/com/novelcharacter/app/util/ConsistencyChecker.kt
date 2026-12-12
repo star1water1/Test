@@ -359,7 +359,8 @@ object ConsistencyChecker {
         }
         if (semanticEvents.isEmpty()) return emptyList()
 
-        val charIdsByEvent = s.crossRefs.groupBy({ it.eventId }, { it.characterId })
+        // 당사자가 아니라고 정한 인물(목격자 등)은 사건의 날짜와 견줄 것이 없다. 미정은 견줘서 알린다.
+        val charIdsByEvent = s.crossRefs.filter { it.isSubject != false }.groupBy({ it.eventId }, { it.characterId })
         val charById = s.characters.associateBy { it.id }
         // 정본 한 행은 [SingletonStateChanges]가 고른다 — 형제 검사와 같은 술어여야
         // 두 카드가 같은 캐릭터를 두고 다른 연도를 말하지 않는다(R-34).

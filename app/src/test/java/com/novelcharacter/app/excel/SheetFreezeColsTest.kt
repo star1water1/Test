@@ -38,6 +38,7 @@ class SheetFreezeColsTest {
         allCharactersSpec(emptyList()),
         timelineSpec(emptyList()),
         stateChangeSpec(),
+        TemporalRecordSheet.spec(),
         quoteSpec(),
         relationshipSpec(),
         relationshipChangeSpec(),
@@ -87,8 +88,9 @@ class SheetFreezeColsTest {
     fun `이 목록이 예약 시트명 전량을 덮는다`() {
         // 손으로 적은 목록이라 낡을 수 있다 — 낡으면 새 시트가 조용히 검사 밖에 남는다(R-43).
         val covered = allSpecs().map { it.sheetName }.toSet()
+        // App-owned hidden sheets have no user-visible columns to pin.
         val expected = RESERVED_SHEET_NAMES -
-            setOf(GUIDE_SHEET_NAME, UNCLASSIFIED_SHEET_NAME, DROPDOWN_LIST_SHEET_NAME, "")
+            setOf(GUIDE_SHEET_NAME, UNCLASSIFIED_SHEET_NAME, "") - HIDDEN_APP_SHEET_NAMES
         val missing = expected - covered
         assertTrue("이 시험이 안 보는 예약 시트: $missing", missing.isEmpty())
     }

@@ -122,6 +122,13 @@ def main():
     print("\n[5] executeReset이 EXPLICIT 테이블을 실제로 지우는가")
     calls = reset_dao_calls()
     called_daos = {dao for dao, _ in calls}
+    temporal_calls = {
+        "temporal_attribute_records": "deleteAllRecords",
+        "temporal_order_links": "deleteAllOrderLinks",
+        "temporal_bases": "deleteAllBases",
+        "temporal_novel_calendars": "deleteAllNovelCalendars",
+        "temporal_calendars": "deleteAllCalendars",
+    }
     # 테이블 → 그 테이블을 지우는 DAO 이름(관례: 엔티티명 기반). 관례에서 벗어나는 것만 표기.
     special = {
         "timeline_character_cross_ref": "timelineDao",
@@ -150,6 +157,10 @@ def main():
     }
     for t, (how, _) in sorted(plan.items()):
         if how != "EXPLICIT":
+            continue
+        if t in temporal_calls:
+            method = temporal_calls[t]
+            check(("temporalRecordDao", method) in calls, f"{t}: executeReset이 {method}를 부른다")
             continue
         dao = special.get(t)
         check(dao is not None and dao in called_daos,

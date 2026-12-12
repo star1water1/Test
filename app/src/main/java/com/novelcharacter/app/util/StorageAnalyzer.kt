@@ -65,7 +65,7 @@ object StorageAnalyzer {
         // 정규화 실패 경로를 버리지 않는다 (B-106 ⓐ) — 종전 `mapNotNull { getOrNull() }`은
         // **참조된 이미지를 참조 집합에서 떨어뜨려 곧바로 '고아'로 분류**했다. 바로 위 주석이
         // 막겠다고 적어 둔 그 오분류이며, 화면에는 그저 정리 대상 숫자로만 보인다.
-        val referencedPaths = (ImageZipHelper.collectAllImagePaths(db, gson) +
+        val referencedPaths = (ImageZipHelper.collectAllImagePaths(db, gson) + TemporalImageRecords.livePaths(db) +
             com.novelcharacter.app.util.CharacterDraftPrefs.collectAllDraftImagePaths(context))
             .map { ImagePathMatch.canonical(it) }
             .filter { it.isNotEmpty() }
@@ -179,6 +179,11 @@ object StorageAnalyzer {
                 ImagePathMatch.canonical(p).takeIf { it.isNotEmpty() }?.let { result.add(it) }
             }
         }
+        // 지운 캐릭터의 시점 기록이 쓰던 이미지도 복원이 기다린다.
+        runCatching { TemporalImageRecords.trashedPaths(db) }.fold(
+            onSuccess = { paths -> paths.mapTo(result) { ImagePathMatch.canonical(it) } },
+            onFailure = { unreadable++ }
+        )
         return ImageZipHelper.CollectResult(result, unreadable)
     }
 

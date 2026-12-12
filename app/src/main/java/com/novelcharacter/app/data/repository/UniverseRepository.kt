@@ -73,70 +73,60 @@ class UniverseRepository(
      * 세력 소속·사건 연결을 더 이상 읽을 수 없다.
      */
     suspend fun deleteUniverse(universe: Universe) {
+        val deletion = db.withTransaction { deleteUniverseRows(universe) }
+        finishUniverseDeletion(deletion)
+    }
+
+    internal data class PendingDeletion(val trash: TrashRepository, val imagePaths: List<String>)
+
+    /** The caller owns the transaction. Disk cleanup follows the commit. */
+    internal suspend fun deleteUniverseRows(universe: Universe): PendingDeletion {
         val trash = TrashRepository(db)
-        // 이미지 파일 경로를 트랜잭션 전에 파싱 (DB 삭제 후에는 접근 불가)
-        // 하위 작품의 이미지도 함께 정리 대상 — 트랜잭션 전에 수집한다.
+        // DB 삭제 전에 세계관과 하위 작품의 이미지 경로를 수집한다.
         // (스냅샷이 같은 경로를 보유하므로 ImageOwnershipGuard가 실제로는 보존한다 —
         //  가드 호출은 스냅샷 생성이 실패한 경우의 안전망으로 남긴다)
         val novels = novelDao.getNovelsByUniverseList(universe.id)
         val imageFiles = parseImagePaths(universe.imagePaths) +
             novels.flatMap { parseImagePaths(it.imagePaths) }
 
-        db.withTransaction {
-            // 0. 스냅샷 — 삭제 전에 전부 수집한다.
-            //    같은 작업이 함께 지우는 대상 집합을 먼저 확정해야 링크를 어느 쪽이 담을지
-            //    결정할 수 있다(양쪽이 담으면 복원이 중복되고 거짓 경고가 뜬다).
-            val characters = db.characterDao().getCharactersByUniverseList(universe.id)
-            val characterIds = characters.map { it.id }
-            val doomedCharacterIds = characterIds.toSet()
-            val events = db.timelineDao().getEventsByUniverseList(universe.id)
-            val doomedEventIds = events.map { it.id }.toSet()
-            val factions = db.factionDao().getFactionsByUniverseList(universe.id)
+        // 삭제 대상 집합을 먼저 확정해 연결을 양쪽 스냅샷에 중복 수집하지 않는다.
+        val characterIds = db.characterDao().getCharactersByUniverseList(universe.id).map { it.id }
+        val doomedCharacterIds = characterIds.toSet()
+        val events = db.timelineDao().getEventsByUniverseList(universe.id)
+        val doomedEventIds = events.map { it.id }.toSet()
+        val factions = db.factionDao().getFactionsByUniverseList(universe.id)
 
-            trash.snapshotUniverse(universe)
-            for (novel in novels) trash.snapshotNovel(novel, doomedEventIds)
-            for (faction in factions) {
-                // 세력은 세계관 FK CASCADE로 죽는다 — 자동 관계는 삭제되지 않고
-                // factionId만 null이 되므로(SET_NULL) '유지' 쪽과 같은 형태다.
-                trash.snapshotFaction(
-                    faction, deleteRelationships = false, doomedCharacterIds = doomedCharacterIds
-                )
-            }
-            for (event in events) trash.snapshotEvent(event, doomedCharacterIds)
-
-            // 1. 하위 캐릭터 계단식 삭제 (휴지통 스냅샷 후 삭제 — 태그/필드값/관계 등은 FK CASCADE)
-            CharacterRepository.deleteCharactersCascade(db, trash, characterIds)
-
-            // 2. 하위 작품 삭제 (다른 세계관의 imageNovelId 참조는 FK SET_NULL이 정리)
-            if (novels.isNotEmpty()) {
-                SqlInChunks.each(novels.map { it.id }) { chunk ->
-                    db.recentActivityDao().deleteByEntityIds(RecentActivity.TYPE_NOVEL, chunk)
-                }
-                novels.forEach { novelDao.delete(it) }
-            }
-
-            // 3. 이 세계관의 사건 삭제 (사건 필드값·캐릭터/작품 연결은 FK CASCADE)
-            db.timelineDao().deleteAllByUniverse(universe.id)
-
-            // 4. 상태변화 이력은 **1단계가 이미 가져갔다** — `character_state_changes`는
-            //    `characterId`에 `onDelete = CASCADE`가 걸려 있고, 이 세계관의 캐릭터는
-            //    전부 1단계에서 지워진다. 종전에는 여기에 `deleteAllChangesByUniverse`가
-            //    있었는데 **언제나 0행을 지웠다**(같은 캐릭터 집합을 조건으로 걸었다).
-            //    미분류 캐릭터(`novelId IS NULL`)의 이력은 이 삭제의 범위 밖이며, 키만 보고
-            //    지우면 다른 세계관의 이력이 함께 사라진다(B-13 · `UnassignedHistoryScope`).
-            db.recentActivityDao().deleteByEntity(RecentActivity.TYPE_UNIVERSE, universe.id)
-            universeDao.delete(universe)
+        trash.snapshotUniverse(universe)
+        for (novel in novels) trash.snapshotNovel(novel, doomedEventIds)
+        for (faction in factions) {
+            trash.snapshotFaction(faction, deleteRelationships = false, doomedCharacterIds = doomedCharacterIds)
         }
+        for (event in events) trash.snapshotEvent(event, doomedCharacterIds)
 
+        CharacterRepository.deleteCharactersCascade(db, trash, characterIds)
+        if (novels.isNotEmpty()) {
+            SqlInChunks.each(novels.map { it.id }) { chunk ->
+                db.recentActivityDao().deleteByEntityIds(RecentActivity.TYPE_NOVEL, chunk)
+            }
+            novels.forEach { novelDao.delete(it) }
+        }
+        db.timelineDao().deleteAllByUniverse(universe.id)
+        db.recentActivityDao().deleteByEntity(RecentActivity.TYPE_UNIVERSE, universe.id)
+        universeDao.delete(universe)
+        return PendingDeletion(trash, imageFiles.map { it.absolutePath })
+    }
+
+    internal suspend fun finishUniverseDeletion(deletion: PendingDeletion) {
         // 캐릭터 이미지 파일은 휴지통 스냅샷이 살아 있는 동안 유지 — 정리 시점에 함께 삭제
-        trash.pruneIfNeeded()
+        // 스냅샷을 작성한 인스턴스가 이번 삭제 작업을 정리 대상에서 보호한다(R-3).
+        deletion.trash.pruneIfNeeded()
 
         // DB 트랜잭션 성공 후 디스크에서 이미지 파일 삭제 — 단, 다른 엔티티가 공유 중이거나
         // 라이브러리(image_meta)·휴지통이 보유한 파일은 지우지 않는다(경로 공유 배정 하 무음 파괴 방지).
         // Context 없는 저장소 계층이라 드래프트 보호는 생략된다(가드 문서 참조).
         try {
             com.novelcharacter.app.util.ImageOwnershipGuard.deleteIfUnprotected(
-                db, null, imageFiles.map { it.absolutePath },
+                db, null, deletion.imagePaths,
                 com.novelcharacter.app.util.AppFilesRoot.dir
             )
         } catch (e: Exception) {

@@ -9,7 +9,11 @@ import com.google.android.material.chip.Chip
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.databinding.ItemTimelineBinding
+import com.novelcharacter.app.databinding.ItemTimelineTemporalRecordBinding
+import com.novelcharacter.app.ui.timeline.TimelineBoard
+import com.novelcharacter.app.ui.timeline.TimelineRecordAdapter
 import com.novelcharacter.app.util.CardFieldSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -32,8 +36,18 @@ sealed class TimelineDisplayItem {
     data class GroupHeader(
         val label: String,
         val eventCount: Int,
-        val events: List<TimelineEvent>
+        val events: List<TimelineEvent>,
+        val recordCount: Int = 0,
+        val firstYear: Int = 0
     ) : TimelineDisplayItem()
+
+    /** `전체`의 기록 한 건. [nested]이면 바로 위 사건 때 일어난 기록이다. */
+    internal data class RecordItem(val entry: TimelineEntry, val nested: Boolean) : TimelineDisplayItem()
+
+    internal data class SectionItem(val section: TimelineBoard.Section) : TimelineDisplayItem()
+
+    /** 접어 둔 나머지를 펴는 줄. [key]는 사건이나 구역이다. */
+    internal data class MoreItem(val key: String, val hidden: Int, val nested: Boolean) : TimelineDisplayItem()
 }
 
 class TimelineAdapter(
@@ -79,6 +93,23 @@ class TimelineAdapter(
             }
         }
 
+    var recordReferenceEventIds: Set<Long> = emptySet()
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyItemRangeChanged(0, itemCount)
+            }
+        }
+
+    /** 사건마다 그 사건을 참고한 시점 기록 수. 화면의 캐릭터 필터로 줄이지 않는다. */
+    var recordReferenceCounts: Map<Long, Int> = emptyMap()
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyItemRangeChanged(0, itemCount)
+            }
+        }
+
     var onStartDrag: ((RecyclerView.ViewHolder) -> Unit)? = null
 
     var zoomLevel: Int = 4
@@ -105,6 +136,25 @@ class TimelineAdapter(
         }
 
     private var rawEvents: List<TimelineEvent> = emptyList()
+
+    /** 사건과 함께 보일 기록. null이면 사건만 그린다. 항목에 담아 DiffUtil이 바뀐 줄만 고치게 한다. */
+    private var placed: TimelineBoard.Placed? = null
+    private var descending = false
+    private val opened = hashSetOf<String>()
+
+    /** 시점 기록을 눌렀을 때. `전체`를 쓰는 화면만 넣는다. */
+    internal var onRecordClick: (TimelineEntry) -> Unit = {}
+
+    /** 사건 없이 기록만 있는 연대 묶음을 눌렀을 때. */
+    var onYearClick: (Int) -> Unit = {}
+
+    internal fun showRecords(records: TimelineBoard.Placed?, descending: Boolean) {
+        if (records == placed && descending == this.descending) return
+        if (records == null) opened.clear()
+        placed = records
+        this.descending = descending
+        reprocessEvents()
+    }
 
     /**
      * Accept a list of TimelineEvent and convert to display items based on zoom level.
@@ -153,7 +203,28 @@ class TimelineAdapter(
             5 -> rawEvents.map { eventItem(it) }  // Individual events with month/day
             else -> rawEvents.map { eventItem(it) }
         }
-        submitList(displayItems)
+        submitList(placed?.let { withRecords(displayItems, it) } ?: displayItems)
+    }
+
+    private fun withRecords(eventItems: List<TimelineDisplayItem>, records: TimelineBoard.Placed) = buildList {
+        if (zoomLevel < 4) addAll(eventItems)
+        else for (item in TimelineBoard.merge<TimelineDisplayItem>(rawEvents, records.onAxis, descending,
+            event = ::eventItem, record = { TimelineDisplayItem.RecordItem(it, nested = false) })) {
+            add(item)
+            if (item is TimelineDisplayItem.EventItem) {
+                addRecords("event:${item.event.id}", records.underEvents[item.event.id].orEmpty(), nested = true)
+            }
+        }
+        for (section in records.sections) {
+            add(TimelineDisplayItem.SectionItem(section))
+            addRecords(section.key, section.entries, nested = false)
+        }
+    }
+
+    private fun MutableList<TimelineDisplayItem>.addRecords(key: String, entries: List<TimelineEntry>, nested: Boolean) {
+        val shown = if (key in opened) entries else entries.take(TimelineBoard.PREVIEW)
+        shown.forEach { add(TimelineDisplayItem.RecordItem(it, nested)) }
+        if (shown.size < entries.size) add(TimelineDisplayItem.MoreItem(key, entries.size - shown.size, nested))
     }
 
     /**
@@ -161,23 +232,22 @@ class TimelineAdapter(
      * For example, interval=100 groups events into centuries.
      */
     private fun groupEvents(events: List<TimelineEvent>, interval: Int): List<TimelineDisplayItem> {
-        if (events.isEmpty()) return emptyList()
+        fun start(year: Int) = if (year >= 0) (year / interval) * interval else ((year - interval + 1) / interval) * interval
+        val groups = events.groupBy { start(it.year) }
+        val under = placed?.underEvents.orEmpty()
+        val recordYears = placed?.onAxis.orEmpty().groupBy({ start(checkNotNull(it.source.basis.year)) }, { checkNotNull(it.source.basis.year) })
 
-        val groups = events.groupBy { event ->
-            if (event.year >= 0) {
-                (event.year / interval) * interval
-            } else {
-                ((event.year - interval + 1) / interval) * interval
-            }
-        }
-
-        return groups.entries.sortedBy { it.key }.map { (groupStart, groupEvents) ->
+        return (groups.keys + recordYears.keys).sorted().map { groupStart ->
+            val groupEvents = groups[groupStart].orEmpty()
+            val years = recordYears[groupStart].orEmpty()
             val groupEnd = groupStart + interval - 1
             val label = formatGroupLabel(groupStart, groupEnd)
             TimelineDisplayItem.GroupHeader(
                 label = label,
                 eventCount = groupEvents.size,
-                events = groupEvents
+                events = groupEvents,
+                recordCount = years.size + groupEvents.sumOf { under[it.id].orEmpty().size },
+                firstYear = years.firstOrNull() ?: groupEvents.first().year
             )
         }
     }
@@ -196,7 +266,15 @@ class TimelineAdapter(
         return if (year < 0) "BC ${-year}" else "${year}"
     }
 
+    override fun getItemViewType(position: Int) = when (getItem(position)) {
+        is TimelineDisplayItem.EventItem, is TimelineDisplayItem.GroupHeader -> EVENT_VIEW
+        else -> RECORD_VIEW
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        if (viewType == RECORD_VIEW) return TimelineRecordAdapter.Holder(
+            ItemTimelineTemporalRecordBinding.inflate(LayoutInflater.from(parent.context), parent, false), coroutineScope
+        ) { onRecordClick(it) }
         val binding = ItemTimelineBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
         )
@@ -204,7 +282,24 @@ class TimelineAdapter(
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        (holder as TimelineViewHolder).bind(getItem(position))
+        val item = getItem(position)
+        if (holder is TimelineViewHolder) return holder.bind(item)
+        holder as TimelineRecordAdapter.Holder
+        val context = holder.itemView.context
+        when (item) {
+            is TimelineDisplayItem.RecordItem -> holder.bind(
+                TimelineRecordAdapter.Row.Record(item.entry, item.entry.source.calendar?.name), item.nested)
+            is TimelineDisplayItem.SectionItem -> holder.bindHeading(context.getString(R.string.timeline_section_count,
+                when {
+                    item.section.undated -> context.getString(R.string.temporal_history_date_unknown)
+                    else -> item.section.calendar?.name ?: context.getString(R.string.temporal_history_calendar_unknown)
+                }, item.section.entries.size))
+            is TimelineDisplayItem.MoreItem -> holder.bindMore(context.getString(R.string.timeline_records_more, item.hidden), item.nested) {
+                opened.add(item.key)
+                reprocessEvents()
+            }
+            is TimelineDisplayItem.EventItem, is TimelineDisplayItem.GroupHeader -> Unit
+        }
     }
 
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
@@ -237,6 +332,7 @@ class TimelineAdapter(
             when (item) {
                 is TimelineDisplayItem.EventItem -> bindEvent(item.event, item.fieldSummary)
                 is TimelineDisplayItem.GroupHeader -> bindGroup(item)
+                else -> Unit
             }
         }
 
@@ -246,6 +342,7 @@ class TimelineAdapter(
             boundEventId = event.id
             binding.yearText.text = formatEventDate(event)
             binding.calendarTypeText.text = event.calendarType
+            bindRecordReferences(listOf(event))
 
             // 드래그 핸들 표시/숨김
             binding.dragHandle.visibility = if (isReorderMode) android.view.View.VISIBLE else android.view.View.GONE
@@ -319,6 +416,19 @@ class TimelineAdapter(
             }
         }
 
+        /** 시점 기록과의 연결 — 왜 이 목록에 있는지와 참고한 기록이 몇 개인지. */
+        private fun bindRecordReferences(events: List<TimelineEvent>) {
+            val context = binding.root.context
+            val count = events.sumOf { recordReferenceCounts[it.id] ?: 0 }
+            val lines = buildList {
+                if (events.any { it.id in recordReferenceEventIds }) add(context.getString(R.string.temporal_reference_event_title))
+                if (count > 0) add(context.getString(R.string.temporal_reference_records_count, count))
+            }
+            binding.recordReferenceText.text = lines.joinToString(" · ")
+            binding.recordReferenceText.visibility =
+                if (lines.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
         /** 등장 캐릭터 칩 — 실어 온 표에서 오든 질의에서 오든 그리는 법은 하나다(R-33). */
         private fun addCharacterChips(characters: List<Character>) {
             for (character in characters) {
@@ -339,7 +449,14 @@ class TimelineAdapter(
             binding.eventFieldsMoreText.visibility = android.view.View.GONE
             binding.yearText.text = group.label
             binding.calendarTypeText.text = ""
-            binding.descriptionText.text = binding.root.context.getString(R.string.event_count_format, group.eventCount)
+            // 기록 하나는 사건 하나만 참고하므로 묶음의 합계에서 같은 기록이 겹치지 않는다.
+            bindRecordReferences(group.events)
+            binding.descriptionText.text = binding.root.context.let { context ->
+                listOfNotNull(
+                    context.getString(R.string.event_count_format, group.eventCount).takeIf { group.eventCount > 0 },
+                    context.getString(R.string.timeline_group_records, group.recordCount).takeIf { group.recordCount > 0 }
+                ).joinToString(" · ")
+            }
 
             binding.characterChipGroup.removeAllViews()
 
@@ -351,7 +468,7 @@ class TimelineAdapter(
                     true
                 }
             } else {
-                binding.root.setOnClickListener(null)
+                binding.root.setOnClickListener { onYearClick(group.firstYear) }
                 binding.root.setOnLongClickListener(null)
             }
         }
@@ -374,6 +491,11 @@ class TimelineAdapter(
         }
     }
 
+    private companion object {
+        const val EVENT_VIEW = 0
+        const val RECORD_VIEW = 1
+    }
+
     class TimelineDisplayDiffCallback : DiffUtil.ItemCallback<TimelineDisplayItem>() {
         override fun areItemsTheSame(
             oldItem: TimelineDisplayItem,
@@ -384,6 +506,11 @@ class TimelineAdapter(
                     oldItem.event.id == newItem.event.id
                 oldItem is TimelineDisplayItem.GroupHeader && newItem is TimelineDisplayItem.GroupHeader ->
                     oldItem.label == newItem.label
+                oldItem is TimelineDisplayItem.RecordItem && newItem is TimelineDisplayItem.RecordItem ->
+                    oldItem.entry.source.record.code == newItem.entry.source.record.code
+                oldItem is TimelineDisplayItem.SectionItem && newItem is TimelineDisplayItem.SectionItem ->
+                    oldItem.section.key == newItem.section.key
+                oldItem is TimelineDisplayItem.MoreItem && newItem is TimelineDisplayItem.MoreItem -> oldItem.key == newItem.key
                 else -> false
             }
         }

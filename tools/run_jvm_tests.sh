@@ -139,6 +139,8 @@ $MAIN/util/ImportLookupIndex.kt
 $MAIN/util/PreviewCreations.kt
 $MAIN/util/FieldValueCellPlan.kt
 $MAIN/util/LifeEventYearMismatch.kt
+$MAIN/util/LifeEventDates.kt
+$MAIN/excel/EventSubjectColumn.kt
 $MAIN/util/FieldValueOverlay.kt
 $MAIN/util/FieldValueScan.kt
 $MAIN/util/CharacterFieldColumns.kt
@@ -376,6 +378,8 @@ $MAIN/util/FieldDeleteScope.kt
 $MAIN/util/SpinnerChoice.kt
 $MAIN/util/SpinnerChangeGate.kt
 $MAIN/util/StateChangeFieldNames.kt
+$MAIN/util/LegacyStateChangeTime.kt
+$MAIN/util/TemporalFieldResolver.kt
 $MAIN/util/StateChangeDisplay.kt
 $MAIN/util/TimelineViewport.kt
 $MAIN/util/SilhouetteRebindRule.kt
@@ -438,6 +442,17 @@ $MAIN/util/CompanionPlacement.kt
 $MAIN/data/repository/FieldValueRules.kt
 $MAIN/share/WorldPackageFactionRelationships.kt
 $MAIN/share/WorldPackageContents.kt
+$MAIN/share/WorldPackageTemporal.kt
+$MAIN/data/repository/TemporalBackupSnapshot.kt
+$MAIN/data/repository/TemporalSubject.kt
+$MAIN/excel/TemporalBackupSheet.kt
+$MAIN/excel/TemporalRecordSheet.kt
+$MAIN/excel/TemporalSheetMerge.kt
+$MAIN/data/model/TemporalAttributeRecord.kt
+$MAIN/data/model/TemporalBasis.kt
+$MAIN/data/model/TemporalCalendar.kt
+$MAIN/data/model/TemporalNovelCalendarReference.kt
+$MAIN/data/model/TemporalOrderLink.kt
 $MAIN/share/WorldPackageImages.kt
 $MAIN/share/WorldPackageCodes.kt
 $MAIN/share/WorldPackageDuels.kt
@@ -457,6 +472,7 @@ $MAIN/pcbridge/BridgeAccessPolicy.kt
 $MAIN/pcbridge/BridgeRoute.kt
 $MAIN/pcbridge/BridgeImageRef.kt
 $MAIN/pcbridge/BridgeForm.kt
+$MAIN/pcbridge/BridgeMerge.kt
 $MAIN/pcbridge/BridgeRelationships.kt
 $MAIN/pcbridge/BridgeWeb.kt
 $STUBS/StatsHarnessStubs.kt
@@ -464,6 +480,7 @@ $STUBS/AndroidLogStub.kt
 $STUBS/AiServiceStub.kt
 "
 # NaturalBatchAnalysisTest needs AppDatabase/Room and AiService; Gradle testDebugUnitTest runs it.
+# TimelineBoardTest places TemporalRecordRepository entries, which need AppDatabase/Room; Gradle testDebugUnitTest runs it.
 TESTS="
 $TEST/util/RetainedWriteTest.kt
 $TEST/util/LatestRequestTest.kt
@@ -536,6 +553,8 @@ $TEST/util/SemanticYearEditPrecedenceTest.kt
 $TEST/util/PreviewCreationsTest.kt
 $TEST/util/FieldValueCellPlanTest.kt
 $TEST/util/LifeEventYearMismatchTest.kt
+$TEST/util/LifeEventDatesTest.kt
+$TEST/excel/EventSubjectColumnTest.kt
 $TEST/util/FieldValueScanTest.kt
 $TEST/util/DefaultFieldSlotGuardTest.kt
 $TEST/util/CharacterFieldColumnsTest.kt
@@ -715,6 +734,8 @@ $TEST/util/SpinnerChoiceTest.kt
 $TEST/util/SpinnerChangeGateTest.kt
 $TEST/util/StateChangeFieldNamesTest.kt
 $TEST/util/StateChangeDisplayTest.kt
+$TEST/util/TemporalFieldResolverTest.kt
+$TEST/excel/TemporalSheetMergeTest.kt
 $TEST/util/TimelineViewportTest.kt
 $TEST/util/SilhouetteRebindRuleTest.kt
 $TEST/util/FolderNameTokenTest.kt
@@ -809,6 +830,7 @@ $TEST/pcbridge/BridgeAccessPolicyTest.kt
 $TEST/pcbridge/BridgeRouteTest.kt
 $TEST/pcbridge/BridgeImageRefTest.kt
 $TEST/pcbridge/BridgeFormTest.kt
+$TEST/pcbridge/BridgeMergeTest.kt
 $TEST/pcbridge/BridgeRelationshipsTest.kt
 $TEST/data/RelationshipRulesTest.kt
 $TEST/pcbridge/BridgeWebTest.kt

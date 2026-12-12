@@ -7,12 +7,18 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalAspect
+import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineEvent
 import android.util.Log
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.model.CharacterStateChange
-import com.novelcharacter.app.data.repository.EventFieldValueMerge
-import com.novelcharacter.app.ui.timeline.EventEditDialogFragment.ShiftDirection
+import com.novelcharacter.app.data.repository.TemporalEventTimes
+import com.novelcharacter.app.data.repository.TimelineEventWriter
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineFilter
+import com.novelcharacter.app.ui.character.temporalSubjectLabel
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
 import com.novelcharacter.app.util.toastAndLogResult
@@ -20,29 +26,33 @@ import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.StandardYearSyncHelper
 import com.novelcharacter.app.util.TimelineDisplayOrder
 import com.novelcharacter.app.util.TimelineViewport
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 class TimelineViewModel(application: Application) : AndroidViewModel(application) {
 
+    internal enum class Content(val title: Int, val kind: Kind? = null) {
+        ALL(R.string.timeline_content_all), EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
+        CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION)
+    }
+
+    internal data class RecordWindow(val calendar: TemporalCalendar, val years: IntRange, val includeUndated: Boolean)
+
     private val app = application as NovelCharacterApp
     private val db = app.database
     private val timelineRepository = app.timelineRepository
+    private val temporalRecords = TemporalRecordRepository(db)
     private val novelRepository = app.novelRepository
     private val characterRepository = app.characterRepository
     private val universeRepository = app.universeRepository
     private val semanticSyncHelper = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
 
-    /**
-     * 출생·사망 사건 → 상태변화·필드 동기화의 **단일 소스** — 캐릭터 화면과 같은 클래스다
-     * (종전에는 이 화면과 `CharacterViewModel`에 글자까지 같은 루프가 두 벌 있었다).
-     */
-    private val eventStateSync = com.novelcharacter.app.util.EventStateChangeSync(
-        timelineRepository, characterRepository, novelRepository, universeRepository,
-        semanticSyncHelper, logTag = "TimelineViewModel"
-    )
+    /** 사건의 저장·이동·삭제 — 연표와 캐릭터 화면이 같은 클래스를 쓴다. */
+    private val eventWriter = TimelineEventWriter(app.database, characterRepository, universeRepository, novelRepository)
     private val prefs = application.getSharedPreferences("timeline_ui_state", Context.MODE_PRIVATE)
 
     // 데이터 처리 결과 알림 채널 — 사건 저장/수정/삭제 성공·실패를 OpResult로 일원화
@@ -75,8 +85,15 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     // 작품 필터 기반 사건 ID 캐시 (인메모리 검색 필터용)
     private val _novelEventIds = MutableLiveData<Set<Long>?>(null)
-    // 캐릭터 필터 기반 사건 ID 캐시
-    private val _characterEventIds = MutableLiveData<Set<Long>?>(null)
+    // 참여와 기록의 참고를 같은 조회 범위에서 추적한다. 사건의 참가자 목록에는 영향을 주지 않는다.
+    internal val characterEventRoles = _filterCharacterId.switchMap { characterId ->
+        liveData {
+            emit(emptyList())
+            if (characterId != null) emitSource(timelineRepository.observeCharacterEventRoles(characterId))
+        }
+    }
+    internal val eventReferenceCounts get() = timelineRepository.eventReferenceCounts
+    private val characterEventIds = characterEventRoles.map { roles -> roles.mapTo(hashSetOf()) { it.eventId } }
 
     /**
      * 기억한 해가 사건 범위 밖이면 가장 가까운 사건으로 옮긴다([TimelineViewport.placeCenter]).
@@ -92,23 +109,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
             isDescending()
         ) ?: return@Observer
         setSelectedYear(moved)
-    }
-
-    init {
-        allEvents.observeForever(placementObserver)
-        allEvents.observeForever(densityObserver)
-        // 저장된 작품 필터의 novelEventIds 캐시 초기 로딩
-        _filterNovelId.value?.let { nid ->
-            viewModelScope.launch {
-                _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
-            }
-        }
-        // 저장된 캐릭터 필터의 characterEventIds 캐시 초기 로딩
-        _filterCharacterId.value?.let { cid ->
-            viewModelScope.launch {
-                _characterEventIds.value = timelineRepository.getEventIdsForCharacter(cid).toSet()
-            }
-        }
     }
 
     // ===== Zoom Level Management =====
@@ -135,6 +135,18 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         val next = !isDescending()
         _sortDescending.value = next
         prefs.edit().putBoolean(TimelineDisplayOrder.PREF_KEY_DESCENDING, next).apply()
+    }
+
+    // 다시 연 화면에서는 이미 읽어 둔 사건이 등록 즉시 배달된다. 관측자가 읽는 값은 모두 이 위에 있어야 한다.
+    init {
+        allEvents.observeForever(placementObserver)
+        allEvents.observeForever(densityObserver)
+        // 저장된 작품 필터의 novelEventIds 캐시 초기 로딩
+        _filterNovelId.value?.let { nid ->
+            viewModelScope.launch {
+                _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
+            }
+        }
     }
 
     // 소설 필터에 연동된 캐릭터 목록
@@ -164,7 +176,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
      * 건너뛴다. 아무 고지도 없다. 형제들이 이미 같은 배선을 든다(`computeJob`·`combineJob`·`pruneJob`).
      */
     private var novelIdsJob: kotlinx.coroutines.Job? = null
-    private var characterIdsJob: kotlinx.coroutines.Job? = null
 
     fun setFilterNovel(novelId: Long?) {
         _filterNovelId.value = novelId
@@ -192,22 +203,14 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         prefs.edit().apply {
             if (characterId != null) putLong("filter_character_id", characterId) else remove("filter_character_id")
         }.apply()
-        characterIdsJob?.cancel()
-        characterIdsJob = viewModelScope.launch {
-            _characterEventIds.value = if (characterId != null) {
-                timelineRepository.getEventIdsForCharacter(characterId).toSet()
-            } else null
-        }
     }
     fun clearFilters() {
         // **비운 뒤에 뒤늦게 채워지지 않게** 먼저 끊는다 — 이 갈래는 아무 코루틴도 띄우지
         // 않으므로, 끊지 않으면 앞선 조회가 도착해 방금 비운 캐시를 되채운다.
         novelIdsJob?.cancel()
-        characterIdsJob?.cancel()
         _filterNovelId.value = null
         _filterCharacterId.value = null
         _novelEventIds.value = null
-        _characterEventIds.value = null
         prefs.edit().remove("filter_novel_id").remove("filter_character_id").apply()
     }
 
@@ -222,9 +225,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     private suspend fun refreshFilterCaches() {
         _filterNovelId.value?.let { nid ->
             _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
-        }
-        _filterCharacterId.value?.let { cid ->
-            _characterEventIds.value = timelineRepository.getEventIdsForCharacter(cid).toSet()
         }
     }
 
@@ -287,6 +287,61 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     // ===== Search =====
     private val _searchQuery = MutableLiveData("")
+    private val _content = MutableLiveData(Content.EVENTS)
+    internal val content: LiveData<Content> = _content
+    internal fun selectContent(value: Content) { _content.value = value }
+
+    private val _recordWindow = MutableLiveData<RecordWindow?>(null)
+    internal val recordWindow: LiveData<RecordWindow?> = _recordWindow
+    internal fun setRecordWindow(window: RecordWindow?) { _recordWindow.value = window }
+
+    private val aspectNames = listOf(TemporalAspect.NAME, TemporalAspect.IMAGE).associateWith {
+        application.temporalSubjectLabel(it, fieldName = null)
+    }
+    private val recordFilter = MediatorLiveData<TimelineFilter?>().apply {
+        fun refresh() {
+            val content = _content.value ?: Content.EVENTS
+            // `전체`는 사건과 같은 연도 이동을 쓰므로 기록만의 날짜 범위를 적용하지 않는다.
+            val window = _recordWindow.value.takeIf { content != Content.ALL }
+            value = if (content == Content.EVENTS) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
+                content.kind, window?.years ?: (Int.MIN_VALUE..Int.MAX_VALUE), _searchQuery.value.orEmpty(),
+                window?.calendar?.code, window?.includeUndated ?: true)
+        }
+        addSource(_content) { refresh() }
+        addSource(_filterNovelId) { refresh() }
+        addSource(_filterCharacterId) { refresh() }
+        addSource(_searchQuery) { refresh() }
+        addSource(_recordWindow) { refresh() }
+    }.distinctUntilChanged()
+
+    internal val recordRows: LiveData<Result<List<TimelineEntry>>?> = recordFilter.switchMap { filter ->
+        liveData {
+            val state = this
+            emit(null)
+            if (filter != null) temporalRecords.observeTimelineRecords(filter, aspectNames)
+                .catch { error ->
+                    Log.w("TimelineViewModel", "Reading timeline records", error)
+                    state.emit(Result.failure(error))
+                }.collect { emit(Result.success(it)) }
+        }
+    }
+    private val workCalendar = _filterNovelId.switchMap { novelId ->
+        liveData {
+            emit(null)
+            if (novelId != null) temporalRecords.observeNovelCalendar(novelId).collect { emit(it?.code) }
+        }
+    }
+
+    /** `전체`에서 사건과 함께 놓을 기록. 다른 보기이거나 아직 읽는 중이면 null. */
+    internal val boardRecords: LiveData<TimelineBoard.Records?> = MediatorLiveData<TimelineBoard.Records?>(null).apply {
+        fun update() {
+            val entries = recordRows.value?.getOrNull()?.takeIf { _content.value == Content.ALL }
+            value = entries?.let { TimelineBoard.Records(it, TimelineBoard.axis(workCalendar.value, it)) }
+        }
+        addSource(_content) { update() }
+        addSource(recordRows) { update() }
+        addSource(workCalendar) { update() }
+    }.distinctUntilChanged()
     private val _searchTrigger = MediatorLiveData<Unit>().apply {
         addSource(_searchQuery) { value = Unit }
         addSource(visibleRange) { value = Unit }
@@ -447,7 +502,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         val novelId = _filterNovelId.value
         val characterId = _filterCharacterId.value
         val novelIds = _novelEventIds.value
-        val charIds = _characterEventIds.value
+        val charIds = characterEventIds.value
         val query = _searchQuery.value?.takeIf { it.isNotBlank() }
 
         return events.filter { event ->
@@ -458,8 +513,18 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    internal fun matchingEventIds(): Set<Long> = getFilteredEventsInMemory().mapTo(hashSetOf()) { it.id }
+
+    /** 이전·다음이 오가는 해, 시간순. `전체`에서는 사건 사이에 놓인 기록도 하나로 센다. */
+    private fun navigableYears(): List<Int> {
+        val events = getFilteredEventsInMemory()
+        val records = boardRecords.value ?: return events.map { it.year }
+        val dated = TimelineBoard.datedOnAxis(records, events.mapTo(hashSetOf()) { it.id })
+        return (events.map { it.year } + dated.map { checkNotNull(it.source.basis.year) }).sorted()
+    }
+
     private fun computeNavState(): EventNavState {
-        val filtered = getFilteredEventsInMemory()
+        val filtered = navigableYears()
         val center = _centerYear.value ?: 0
 
         if (filtered.isEmpty()) return EventNavState(false, false, -1, 0)
@@ -468,14 +533,14 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         // '이전'은 언제나 **목록 위쪽**이다 — 역순이면 그것이 더 늦은 연도다(B-47).
         // 방향을 여기서 갈라 두지 않으면 `N / M`은 표시 순서로 세는데 버튼만 시간순이라,
         // '다음'을 누를 때마다 번호가 줄어든다.
-        val hasPrev = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(it.year, center, descending) }
-        val hasNext = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(center, it.year, descending) }
+        val hasPrev = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(it, center, descending) }
+        val hasNext = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(center, it, descending) }
 
         // 현재 center에 가장 가까운 위치 찾기 (시간순 기준으로 구한 뒤 표시 순서로 옮긴다)
-        val exactIdx = filtered.indexOfFirst { it.year >= center }
+        val exactIdx = filtered.indexOfFirst { it >= center }
         val ascIdx = when {
             exactIdx == -1 -> filtered.lastIndex               // 모든 사건이 center 이전
-            filtered[exactIdx].year == center -> exactIdx      // 정확히 일치
+            filtered[exactIdx] == center -> exactIdx      // 정확히 일치
             exactIdx > 0 -> exactIdx - 1                       // center가 두 사건 사이
             else -> -1                                         // center가 첫 사건 이전
         }
@@ -491,8 +556,9 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         addSource(_filterNovelId, update)
         addSource(_filterCharacterId, update)
         addSource(_novelEventIds, update)
-        addSource(_characterEventIds, update)
+        addSource(characterEventIds, update)
         addSource(_searchQuery, update)
+        addSource(boardRecords, update)
     }
 
     /** 표시 순서에서 **한 칸 위**의 사건으로 이동 (시간순이면 직전, 역순이면 직후 연도) */
@@ -507,16 +573,30 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
      * (두 벌로 두면 한쪽만 토글을 아는 상태가 생긴다).
      */
     private fun navigateInDisplayOrder(towardEnd: Boolean) {
-        val filtered = getFilteredEventsInMemory()   // 시간순
+        val filtered = navigableYears()
         val center = _centerYear.value ?: 0
         val toLaterYear = towardEnd != isDescending()
         val target = if (toLaterYear) {
-            filtered.firstOrNull { it.year > center }
+            filtered.firstOrNull { it > center }
         } else {
-            filtered.lastOrNull { it.year < center }
+            filtered.lastOrNull { it < center }
         } ?: return
-        setSelectedYear(target.year)
+        setSelectedYear(target)
     }
+
+    /** 슬라이더가 닿아야 하는 해. 필터와 무관한 사건 전부에, `전체`에서는 같은 시간축의 기록을 더한다. */
+    internal val axisYears: LiveData<List<Int>> = MediatorLiveData<List<Int>>().apply {
+        fun update() {
+            val events = allEvents.value ?: return
+            value = events.map { it.year } + boardRecords.value?.let { records ->
+                TimelineBoard.datedOnAxis(records, emptySet()).map { checkNotNull(it.source.basis.year) }
+            }.orEmpty()
+        }
+        addSource(allEvents) { update() }
+        addSource(boardRecords) { update() }
+    }
+
+    internal suspend fun charactersFor(event: TimelineEvent) = temporalRecords.charactersFor(event)
 
     // ===== Data access =====
     suspend fun getAllNovelsList(): List<Novel> = novelRepository.getAllNovelsList()
@@ -575,146 +655,30 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
             universeId = universeId,
             calendarType = calendar
         )
-        insertEvent(event, emptyList(), listOfNotNull(novelId))
+        saveEvent(TimelineEventWriter.Draft(event, emptyList(), listOfNotNull(novelId)))
     }
 
-    fun insertEvent(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long> = emptyList(),
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
-        try {
-            val newEventId = db.withTransaction {
-                val eventId = timelineRepository.insertEvent(event)
-                timelineRepository.updateEventCharacters(eventId, characterIds)
-                timelineRepository.updateEventNovels(eventId, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), eventId, fieldSubmission)
-                }
-                eventId
-            }
-            // 커밋 후 값 라이브러리 수확 (실패 무해)
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(newEventId)
-            refreshFilterCaches()
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_added)))
-        } catch (e: Exception) {
-            Log.e("TimelineViewModel", "Failed to insert event", e)
-            failEvent(R.string.result_event_save_failed, e)
-        }
-    }
+    suspend fun eventParticipants(eventId: Long) = eventWriter.participants(eventId)
+    suspend fun eventDateConflicts(draft: TimelineEventWriter.Draft) = eventWriter.dateConflicts(draft)
+    suspend fun eventLifeInfo(event: TimelineEvent) = eventWriter.lifeInfo(event)
+    suspend fun eventOrderConflicts(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) =
+        eventWriter.orderConflicts(draft, shift)
+    suspend fun eventDatedRecords(eventId: Long) = eventWriter.datedRecords(eventId)
 
-    fun updateEvent(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long> = emptyList(),
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
+    fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift? = null) = viewModelScope.launch {
+        val adding = draft.event.id == 0L
         try {
-            // 타입 변경 감지를 위해 기존 이벤트 조회
-            val oldEvent = timelineRepository.getEventById(event.id)
-            var preservedFieldValues = 0
-            db.withTransaction {
-                timelineRepository.updateEvent(event)
-                timelineRepository.updateEventCharacters(event.id, characterIds)
-                timelineRepository.updateEventNovels(event.id, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    preservedFieldValues =
-                        EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), event.id, fieldSubmission)
-                }
-            }
+            val saved = eventWriter.save(draft, shift)
             // 고지는 커밋 직후, 수확보다 먼저 — 보존은 이미 사실이 됐으므로 수확 실패에 연좌되면 안 된다
-            notifyPreservedEventFieldValues(preservedFieldValues)
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(event.id)
+            notifyPreservedEventFieldValues(saved.preservedFieldValues)
+            if (draft.fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(saved.eventId)
             refreshFilterCaches()
-            // 이전 타입이 birth/death였고 새 타입이 달라졌으면 상태변화 정리
-            if (oldEvent != null && oldEvent.eventType != event.eventType &&
-                (oldEvent.eventType == TimelineEvent.TYPE_BIRTH || oldEvent.eventType == TimelineEvent.TYPE_DEATH)) {
-                cleanupStateChangesForDeletedEvent(oldEvent)
-            }
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_updated)))
+            reportResult(_result, OpResult.success(OpResult.CAT_EVENT, EventSaveNotice.of(app, adding, saved)))
         } catch (e: Exception) {
-            Log.e("TimelineViewModel", "Failed to update event", e)
-            failEvent(R.string.result_event_update_failed, e)
-        }
-    }
-
-    fun updateEventAndShiftOthers(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long>,
-        shiftDirection: ShiftDirection,
-        delta: Int,
-        originalNovelIds: List<Long>,
-        originalUniverseId: Long?,
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
-        try {
-            val oldYear = event.year - delta
-            // 타입 변경 감지를 위해 기존 이벤트 조회
-            val oldEvent = timelineRepository.getEventById(event.id)
-            var preservedFieldValues = 0
-            db.withTransaction {
-                timelineRepository.updateEvent(event)
-                timelineRepository.updateEventCharacters(event.id, characterIds)
-                timelineRepository.updateEventNovels(event.id, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    preservedFieldValues =
-                        EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), event.id, fieldSubmission)
-                }
-
-                val scopeEvents = when {
-                    originalNovelIds.isNotEmpty() ->
-                        originalNovelIds.flatMap { timelineRepository.getEventsByNovelList(it) }
-                            .distinctBy { it.id }
-                    originalUniverseId != null -> timelineRepository.getEventsByUniverseList(originalUniverseId)
-                    else -> timelineRepository.getAllEventsList()
-                }.filter { it.id != event.id }
-
-                val eventsToShift = scopeEvents.filter { e ->
-                    when (shiftDirection) {
-                        ShiftDirection.AFTER -> e.year >= oldYear
-                        ShiftDirection.BEFORE -> e.year <= oldYear
-                    }
-                }
-
-                if (eventsToShift.isNotEmpty()) {
-                    val shifted = eventsToShift.mapNotNull { e ->
-                        val newYear = e.year.toLong() + delta.toLong()
-                        if (newYear in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
-                            e.copy(year = newYear.toInt())
-                        } else null
-                    }
-                    timelineRepository.updateAllEvents(shifted)
-
-                    // **옮긴 사건 전부를 한 벌로 동기화한다** — 종전에는 사건마다 참여
-                    // 캐릭터를 단건으로 묻고 캐릭터마다 다섯 질의 뭉치를 쳤고, 그 전부가
-                    // 이 쓰기 트랜잭션 안이었다(진행 표시도 취소도 없다).
-                    eventStateSync.syncShifted(shifted)
-                }
-            }
-            // 고지는 커밋 직후, 수확보다 먼저 — 보존은 이미 사실이 됐으므로 수확 실패에 연좌되면 안 된다
-            notifyPreservedEventFieldValues(preservedFieldValues)
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(event.id)
-            refreshFilterCaches()
-            // 이전 타입이 birth/death였고 새 타입이 달라졌으면 상태변화 정리
-            if (oldEvent != null && oldEvent.eventType != event.eventType &&
-                (oldEvent.eventType == TimelineEvent.TYPE_BIRTH || oldEvent.eventType == TimelineEvent.TYPE_DEATH)) {
-                cleanupStateChangesForDeletedEvent(oldEvent)
-            }
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_updated)))
-        } catch (e: Exception) {
-            Log.e("TimelineViewModel", "Failed to shift events", e)
-            failEvent(R.string.result_event_update_failed, e)
+            Log.e("TimelineViewModel", "Failed to save event", e)
+            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT, app.getString(
+                if (adding) R.string.result_event_save_failed else R.string.result_event_update_failed),
+                if (e is TemporalEventTimes.OrderBlocked) app.getString(R.string.event_order_conflict_detail) else e.message))
         }
     }
 
@@ -857,46 +821,15 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
             }
         }.await()
 
-    fun deleteEvent(event: TimelineEvent) = viewModelScope.launch {
+    /** [retract]로 고른 인물의 출생·사망 정보만 함께 지운다. 나머지 캐릭터 정보는 그대로 남는다. */
+    fun deleteEvent(event: TimelineEvent, retract: Set<Long> = emptySet()) = viewModelScope.launch {
         try {
-            // 상태변화 정리를 저장소에 **넘겨서** 실행한다 (B-1).
-            // 여기서 먼저 정리해 버리면 휴지통 스냅샷이 이미 지워진 출생·사망 이력을 담지 못해,
-            // 사건만 되살아나고 캐릭터의 기록은 영영 사라진다. 저장소가 스냅샷 뒤·삭제 앞에,
-            // 같은 트랜잭션 안에서 부른다(종전에는 서로 다른 자동커밋 단위였다).
-            timelineRepository.deleteEvent(event) {
-                if (event.eventType == TimelineEvent.TYPE_BIRTH ||
-                    event.eventType == TimelineEvent.TYPE_DEATH
-                ) {
-                    cleanupStateChangesForDeletedEvent(event)
-                }
-            }
+            eventWriter.delete(event, retract)
             refreshFilterCaches()
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_deleted)))
+            reportResult(_result, OpResult.success(OpResult.CAT_EVENT, app.getString(R.string.result_event_deleted)))
         } catch (e: Exception) {
             Log.e("TimelineViewModel", "Failed to delete event", e)
-            failEvent(R.string.result_event_delete_failed, e)
-        }
-    }
-
-    /**
-     * 출생/사망 사건 삭제 전, 연결된 캐릭터의 상태변화 + 필드값을 정리.
-     * [com.novelcharacter.app.util.EventStateChangeSync]의 역방향 처리.
-     */
-    private suspend fun cleanupStateChangesForDeletedEvent(event: TimelineEvent) {
-        val characterIds = timelineRepository.getCharacterIdsForEvent(event.id)
-        for (charId in characterIds) {
-            try {
-                val character = characterRepository.getCharacterById(charId) ?: continue
-                val novel = character.novelId?.let { novelRepository.getNovelById(it) } ?: continue
-                val universeId = novel.universeId ?: continue
-                when (event.eventType) {
-                    TimelineEvent.TYPE_BIRTH -> semanticSyncHelper.onBirthEventDeleted(charId, universeId)
-                    TimelineEvent.TYPE_DEATH -> semanticSyncHelper.onDeathEventDeleted(charId, universeId)
-                }
-            } catch (e: Exception) {
-                Log.w("TimelineViewModel", "Failed to cleanup state changes for character $charId", e)
-            }
+            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT, app.getString(R.string.result_event_delete_failed), e.message))
         }
     }
 }

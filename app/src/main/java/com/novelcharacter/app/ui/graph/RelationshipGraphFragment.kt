@@ -760,7 +760,7 @@ class RelationshipGraphFragment : Fragment() {
             m.leaveYear?.let { years.add(it) }
         }
         // year=0은 시간축과 무관한 시스템 상태변경(__alive 등)일 수 있어 제외
-        viewModel.stateChanges.value?.forEach { if (it.year != 0) years.add(it.year) }
+        viewModel.stateChanges.value?.mapNotNullTo(years, com.novelcharacter.app.util.LegacyStateChangeTime::timelineYear)
         return years
     }
 
