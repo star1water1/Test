@@ -301,7 +301,7 @@ class TemporalEventTimesTest {
         val rank = change("rank", flame, 20, "Captain")
         link(rank, war)
         XSSFWorkbook().use { book ->
-            ExcelExporter(context, db).populateWorkbook(book, includeTemporalBackup = true)
+            ExcelExporter(context, db).populateWorkbook(book)
             assertEquals("TemporalBackup/6", book.getSheet("시점 기록 백업").getRow(0).getCell(0).stringCellValue)
             val sheet = book.getSheet("사건 연표")
             val rows = (0..sheet.lastRowNum).mapNotNull(sheet::getRow)

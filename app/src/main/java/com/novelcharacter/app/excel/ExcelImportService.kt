@@ -203,7 +203,9 @@ data class CategoryAnalysis(
      * 없는 항목 삭제: 이름 은행 N개"*·덮어쓰기 삭제를 약속하는데, 가져오기는 그 시트를 건너뛰고
      * 덮어쓰기 가드도 지우지 않는다. 삭제 목록 둘은 이 깃발이 선 범주를 올리지 않는다.
      */
-    val sheetUnreadable: Boolean = false
+    val sheetUnreadable: Boolean = false,
+    /** 수만으로는 무엇이 바뀌는지 알 수 없는 범주가 펼쳐 보일 문장들. */
+    val details: List<String> = emptyList()
 ) {
     /**
      * **이 파일이 갱신하지 않는** DB 항목 수 ([deletedByOverwrite]인 범주에서는 덮어쓰기 시 삭제 대상).
@@ -223,9 +225,11 @@ data class CategoryAnalysis(
     val onlyInDb: Int get() = existingTotal - (updateCount + unchangedCount)
 }
 
-data class RestoreAnalysis(
+internal data class RestoreAnalysis(
     val categories: List<CategoryAnalysis>,
-    val characterConflicts: List<CharacterConflict> = emptyList()
+    val characterConflicts: List<CharacterConflict> = emptyList(),
+    /** '시점 기록' 시트가 할 일과 사용자가 정해야 할 것. 시트도 비교 기준도 없는 파일이면 null. */
+    val temporal: TemporalSheetImport.Review? = null
 )
 
 enum class ConflictResolution {
@@ -284,6 +288,8 @@ data class ImportResult(
     var newStateChanges: Int = 0,
     var updatedStateChanges: Int = 0,
     /** 명대사 (사용자 요청 2026.08.20). */
+    var newTemporalRecords: Int = 0,
+    var updatedTemporalRecords: Int = 0,
     var newQuotes: Int = 0,
     var updatedQuotes: Int = 0,
     var newRelationships: Int = 0,
@@ -387,6 +393,7 @@ class ExcelImportService(
     private val colorPacks: com.novelcharacter.app.data.repository.ColorPackRepository? = null
 ) {
     private val temporalRecords = TemporalRecordRepository(db)
+    private val temporalSheet = TemporalSheetImport(db)
 
     internal suspend fun analyzeTemporalBackup(workbook: Workbook): CategoryAnalysis? {
         val snapshot = readTemporalBackup(workbook) ?: return null
@@ -1036,12 +1043,13 @@ class ExcelImportService(
         )
     }
 
-    suspend fun importAll(
+    internal suspend fun importAll(
         workbook: Workbook,
         options: ExportOptions = ExportOptions(),
         strategy: ImportStrategy = ImportStrategy.MERGE,
         resolvedConflicts: Map<String, CharacterConflict> = emptyMap(),
         restoreTemporalBackup: Boolean = false,
+        temporalChoices: TemporalSheetImport.Choices = TemporalSheetImport.Choices(),
         onProgress: (ImportProgress) -> Unit = {}
     ): ImportResult {
         val result = ImportResult()
@@ -1397,6 +1405,12 @@ class ExcelImportService(
                                 child(relationshipSpec().sheetName, "character_relationships", effectiveOptions.relationships, relationshipSpec()),
                                 child(relationshipChangeSpec().sheetName, "character_relationship_changes", effectiveOptions.relationshipChanges, relationshipChangeSpec()),
                                 child(stateChangeSpec().sheetName, "character_state_changes", effectiveOptions.stateChanges, stateChangeSpec()),
+                                // 지운 캐릭터를 파일로 다시 만들어도 시점 기록은 새 행에 다시 붙지 않는다.
+                                OverwriteGuard.CascadeChild(
+                                    TemporalRecordSheet.NAME,
+                                    countRows("SELECT COUNT(*) FROM temporal_attribute_records WHERE characterId IS NOT NULL"),
+                                    RestoreSource.HAS_ROWS, reason = "지우면 캐릭터와의 연결이 끊김"
+                                ),
                                 child(quoteSpec().sheetName, "character_quotes", effectiveOptions.quotes, quoteSpec()),
                                 child(factionMembershipSpec().sheetName, "faction_memberships", effectiveOptions.factionMemberships, factionMembershipSpec()),
                                 child(timelineSpec(emptyList()).sheetName + " 참가자", "timeline_character_cross_ref", effectiveOptions.timeline, timelineSpec(emptyList())),
@@ -1494,6 +1508,10 @@ class ExcelImportService(
                             if (novelValueSource == RestoreSource.HAS_ROWS) 0 else countNovelValuesOutsideNovelSheet(workbook),
                             novelValueSource
                         ),
+                        OverwriteGuard.CascadeChild(
+                            "작품의 시간축", countRows("SELECT COUNT(*) FROM temporal_novel_calendars"),
+                            RestoreSource.HAS_ROWS, reason = "지우면 작품과의 연결이 끊김"
+                        ),
                         ownerColorChild("novel_color_overrides", ColorOverrideSheet.Kind.NOVEL)
                     ))
                     if (novelBlockers.isEmpty()) {
@@ -1564,6 +1582,7 @@ class ExcelImportService(
                                     countRows("SELECT COUNT(*) FROM timeline_events WHERE universeId IS NOT NULL"),
                                     RestoreSource.HAS_ROWS, keptOwner = true
                                 ),
+                                keptValues(TemporalRecordSheet.NAME, "temporal_attribute_records"),
                                 keptValues("캐릭터 필드값", "character_field_values"),
                                 keptValues("작품 필드값", "novel_field_values"),
                                 keptValues("사건 필드값", "event_field_values"),
@@ -1789,6 +1808,11 @@ class ExcelImportService(
                     throw IllegalStateException("시점 기록과 시간 근거를 복원하지 못했습니다. 백업의 참조를 확인해 주세요.", failure)
                 }
             }
+            // 명시 복원은 파일의 기록을 통째로 들이므로 시트를 따로 비교하지 않는다.
+            val temporalSource = if (effectiveOptions.stateChanges && temporalSnapshot == null) {
+                readTemporalSheet(workbook, result)?.let { it to temporalChoices }
+            } else null
+            if (temporalSource != null && temporalChoices.restoreAll) restoreTemporalWhole(temporalSource.first, result)
             // 파일이 옮긴 사건의 '이 사건 때 발생' 기록도 같은 날짜로 옮긴다.
             val kept = TemporalEventTimes(db).followOrRevert()
             if (kept.isNotEmpty()) {
@@ -1798,6 +1822,8 @@ class ExcelImportService(
                         "원래 날짜를 유지했습니다 — 그 기록의 시간 근거에서 순서를 고친 뒤 다시 가져오세요"
                 )
             }
+            // 사건을 따르는 날짜가 제자리에 온 뒤라야 시트의 날짜 칸이 고친 것인지 가릴 수 있다.
+            if (temporalSource != null) applyTemporalSheet(temporalSource, result)
             // 사건 날짜가 확정된 뒤에 견준다.
             reportLifeEventYearMismatches(result)
         }
@@ -3851,9 +3877,10 @@ class ExcelImportService(
         gradesJson = gradesJson
     )
 
-    suspend fun analyzeAll(
+    internal suspend fun analyzeAll(
         workbook: Workbook,
         options: ExportOptions = ExportOptions(),
+        restoreTemporalBackup: Boolean = false,
         onProgress: (ImportProgress) -> Unit = {}
     ): RestoreAnalysis {
         val categories = mutableListOf<CategoryAnalysis>()
@@ -3964,6 +3991,8 @@ class ExcelImportService(
         // '색 사전' — 가져오기와 같은 갈래·같은 판정이다(설계 color_pack_backup 4장).
         if (options.fieldDefinitions) analyzeColorPacks(workbook)?.let { categories.add(it) }
         if (options.stateChanges) categories.add(analyzeStateChanges(workbook, options, onProgress, totalRows))
+        val temporal = if (options.stateChanges && !restoreTemporalBackup) analyzeTemporalSheet(workbook, options) else null
+        temporal?.let { categories.add(it.first) }
         if (options.quotes) categories.add(analyzeQuotes(workbook, options, onProgress, totalRows))
         if (options.relationships) categories.add(analyzeRelationships(workbook, options, onProgress, totalRows))
         if (options.relationshipChanges) categories.add(analyzeRelationshipChanges(workbook, options, onProgress, totalRows))
@@ -3993,7 +4022,7 @@ class ExcelImportService(
         // (같은 사유로 `valueLedger.reset()`이 가져오기 끝에 서 있다).
         resetAnalysisSnapshots()
 
-        return RestoreAnalysis(categories, characterConflicts)
+        return RestoreAnalysis(categories, characterConflicts, temporal?.second)
     }
 
     // ── 대결 복원 미리보기 (R-33 — 가져오기와 **같은 read/merge 쌍**으로 판정한다) ──
@@ -10454,6 +10483,130 @@ class ExcelImportService(
         reportProgress(onProgress, "상태변화", sheet.lastRowNum)
     }
 
+    // ── 시점 기록 (설계 10.1.1) ──
+
+    /** 미리보기와 가져오기가 함께 쓰는 읽기. [result]가 없으면 고지하지 않는다. */
+    private suspend fun readTemporalSheet(workbook: Workbook, result: ImportResult?): TemporalSheetImport.Source? {
+        var damaged = false
+        val base = try {
+            withContext(Dispatchers.IO) { TemporalBackupSheet.read(workbook)?.also { it.requireValid() } }
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            android.util.Log.w("ExcelImportService", "Temporal comparison base is unreadable", failure)
+            damaged = true
+            null
+        }
+        val spec = TemporalRecordSheet.spec()
+        val sheet = if (result != null) findSheet(workbook, spec, result) else sheetForAnalysis(workbook, spec)
+        val header = sheet?.let {
+            if (result != null) headerRowOrReport(it, spec.firstColumnHeader, result) else locateHeaderRow(it, spec.firstColumnHeader)
+        }
+        val rows = mutableListOf<TemporalSheetMerge.Row>()
+        var unread: String? = null
+        if (sheet != null && header != null) {
+            if (result != null) reportUnknownColumns(header, spec, result)
+            val indexes = resolveHeaderColumns(header, result, spec.sheetName, spec.columns.mapTo(hashSetOf()) { it.header })
+            val columns = TemporalRecordSheet.Column.entries.mapNotNull { column -> indexes[column.header]?.let { column to it } }
+            // 코드 열이 없으면 이미 있는 기록을 모두 새 기록으로 읽게 된다.
+            if (TemporalRecordSheet.Column.CODE.header !in indexes && (base != null || damaged)) {
+                unread = "'코드' 열이 없어 기존 기록과 새 기록을 가릴 수 없습니다. 이 시트는 건너뜁니다."
+                result?.errors?.add("시트 '${spec.sheetName}': $unread")
+            } else for (i in dataRows(sheet, header)) {
+                val row = sheet.getRow(i) ?: continue
+                val cells = columns.associate { (column, index) ->
+                    val text = column in TemporalRecordSheet.Part.VALUE.columns || column == TemporalRecordSheet.Column.NOTE
+                    column to getCellString(row, index, maxLength = Int.MAX_VALUE, preserveText = text)
+                }
+                if (cells.values.any { it.isNotBlank() }) rows.add(TemporalSheetMerge.Row(excelRow(i), cells))
+            }
+        }
+        return TemporalSheetImport.Source(rows, base, damaged, unread).takeIf { rows.isNotEmpty() || base != null || damaged }
+    }
+
+    private suspend fun reviewTemporalSheet(
+        source: TemporalSheetImport.Source, accepted: Set<TemporalSheetMerge.Conflict>, preview: Boolean
+    ): TemporalSheetImport.Review {
+        val titles = NovelTitleIndex(if (preview) analysisNovels() else db.novelDao().getAllNovelsList())
+        return temporalSheet.review(source, accepted, preview, { imagePathRemap[it] ?: it }) { row ->
+            val code = row[TemporalRecordSheet.Column.CHARACTER_CODE]
+            if (code.isNotEmpty()) return@review characterByCode(code)
+            val name = row[TemporalRecordSheet.Column.CHARACTER]
+            val novel = (titles.resolve(row[TemporalRecordSheet.Column.NOVEL], null) as? NovelTitleLookup.Found)?.novel?.id
+            when (val found = resolveCharByNameNovel(name, novel)) {
+                is CharLookupResult.Found -> found.character
+                CharLookupResult.NotFound -> null
+                is CharLookupResult.Ambiguous -> throw TemporalRecordSheet.Unreadable(
+                    "'$name' 이름의 캐릭터가 ${found.count}명 있습니다. '작품'이나 '캐릭터코드' 칸으로 구분해 주세요"
+                )
+            }
+        }
+    }
+
+    // 세는 자리 없음(행마다 세지 않고 가져오기와 같은 판정 결과를 범주 수로 옮긴다 — 거절한 행도 '건너뜀'에 든다)
+    private suspend fun analyzeTemporalSheet(
+        workbook: Workbook, options: ExportOptions
+    ): Pair<CategoryAnalysis, TemporalSheetImport.Review>? {
+        val source = readTemporalSheet(workbook, result = null) ?: return null
+        val read = reviewTemporalSheet(source, emptySet(), preview = true)
+        // 같은 파일의 캐릭터·항목이 함께 들어오지 않으면 기다릴 것이 없다.
+        val arriving = read.arriving.takeIf { options.characters || options.fieldDefinitions } ?: 0
+        val review = read.copy(arriving = arriving)
+        val existing = db.temporalRecordDao().allRecords().size
+        val added = review.restorable + review.additions.size + review.arriving
+        val kept = if (review.restorable > 0) 0 else review.unchanged
+        val skipped = review.rejections.size + read.arriving - arriving
+        val details = buildList {
+            source.unread?.let { add(it) }
+            if (source.damagedBase) add("비교 기준을 읽지 못했습니다. 앱과 다른 칸은 모두 직접 고르게 합니다.")
+            if (review.conflicts.isNotEmpty()) add("앱과 파일에서 서로 다르게 고친 항목 ${review.conflicts.size}개는 다음 화면에서 직접 고릅니다.")
+            if (review.absent > 0) add("이 앱에 없는 기록 ${review.absent}개는 넣지 않습니다.")
+            for (request in review.requests.take(TEMPORAL_DETAIL_LIMIT)) {
+                add("${request.change.row.line}행 ${request.change.row.label} · ${request.part.label}: ${request.before.take(40)} → ${request.after.take(40)}")
+            }
+            if (review.requests.size > TEMPORAL_DETAIL_LIMIT) add("그 밖의 변경 ${review.requests.size - TEMPORAL_DETAIL_LIMIT}개")
+            review.rejections.take(TEMPORAL_DETAIL_LIMIT).forEach { add("${it.line}행 건너뜀: ${it.message}") }
+        }
+        return CategoryAnalysis(
+            "temporalRecords", TemporalRecordSheet.NAME, added + review.updatedRows + kept + skipped + review.conflicts.size,
+            added, review.updatedRows, kept, existing, skipped, deletedByOverwrite = false, details = details
+        ) to review
+    }
+
+    /** 시점 기록이 하나도 없는 앱에서 사용자가 파일의 기록 전부를 들이기로 했을 때만 온다. */
+    private suspend fun restoreTemporalWhole(source: TemporalSheetImport.Source, result: ImportResult) {
+        val base = source.base ?: return
+        if (!temporalRecords.backupSnapshot().isEmpty) {
+            result.warnings.add("그사이 앱에 시점 기록이 생겨 파일의 기록 전체를 넣지 않았습니다. 다시 가져와 주세요")
+        } else if (!temporalRecords.canRestore(base)) {
+            result.warnings.add("시점 기록이 가리키는 캐릭터·항목·작품·사건 가운데 이 파일에 없는 것이 있어 시점 기록 전체를 넣지 않았습니다. " +
+                "모든 항목을 선택해 다시 가져와 주세요")
+        } else {
+            temporalRecords.restoreBackup(base.withImagePaths(imagePathRemap))
+            result.newTemporalRecords += base.records.size
+        }
+    }
+
+    private suspend fun applyTemporalSheet(
+        temporal: Pair<TemporalSheetImport.Source, TemporalSheetImport.Choices>, result: ImportResult
+    ) {
+        val (source, choices) = temporal
+        val review = reviewTemporalSheet(source, choices.accepted, preview = false)
+        val applied = temporalSheet.apply(review) { imagePathRemap[it] ?: it }
+        result.newTemporalRecords += applied.added
+        result.updatedTemporalRecords += applied.updated
+        result.unchangedRows += review.unchanged
+        if (source.damagedBase) result.warnings.add("'${TemporalRecordSheet.NAME}'의 비교 기준을 읽지 못해, 앱과 다른 칸은 고른 것만 적용했습니다")
+        for (conflict in review.conflicts) {
+            result.warnings.add("시점 기록 보류 — ${conflict.label} · ${conflict.part.label}: 앱 '${conflict.app.take(60)}', 파일 '${conflict.file.take(60)}'. 앱의 값을 유지했습니다")
+        }
+        if (review.absent > 0) result.warnings.add("이 앱에 없는 시점 기록 ${review.absent}개는 넣지 않았습니다. 넣으려면 그 행의 '코드'와 '시간코드' 칸을 비우고 다시 가져와 주세요")
+        if (applied.disagreeing > 0) result.warnings.add("같은 때에 서로 다른 값을 적은 시점 기록이 ${applied.disagreeing}개 있습니다. 둘 다 보존했으니 시점 기록 화면에서 확인해 주세요")
+        for (rejection in review.rejections) {
+            result.skippedRows++
+            result.errors.add("${TemporalRecordSheet.NAME} 행 ${rejection.line}: ${rejection.message}")
+        }
+    }
+
     // ── 캐릭터 명대사 가져오기 (사용자 요청 2026.08.20) ──
 
     /**
@@ -15069,6 +15222,7 @@ class ExcelImportService(
     companion object {
         // 가져오기 저장 한도 = 내보내기 절단 한도 (SheetSpec 단일 소스).
         // 값이 어긋나면 순수 왕복만으로 데이터가 잘리므로 별도 값을 두지 않는다.
+        private const val TEMPORAL_DETAIL_LIMIT = 8
         private const val MAX_FIELD_LENGTH = EXCEL_CELL_TEXT_LIMIT
 
         /**

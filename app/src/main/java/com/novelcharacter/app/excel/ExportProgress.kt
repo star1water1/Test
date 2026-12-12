@@ -55,6 +55,8 @@ enum class ExportSheetStep {
     // 색 짝(캐릭터별 색 — 설계 color_owner_override 7장) — 주인 셋(작품·캐릭터·사건) 뒤다.
     COLOR_OVERRIDES,
     STATE_CHANGES,
+    TEMPORAL_RECORDS,
+    // 바로 위 시트의 비교 기준이자 명시 복원의 원본이다 — 숨김 시트라 사용자가 고칠 것이 아니다.
     TEMPORAL_BACKUP,
     // 명대사 (사용자 요청 2026.08.20) — 상태 변화와 같은 캐릭터 자식 표라 그 옆이다.
     QUOTES,
@@ -82,7 +84,7 @@ enum class ExportSheetStep {
          * `images`는 시트가 아니라 ZIP 래핑이라 여기에 없다 — 그 구간의 진행은
          * [ExportProgressSink.onImages]가 따로 보고한다.
          */
-        fun of(options: ExportOptions, includeTemporalBackup: Boolean = false): List<ExportSheetStep> = buildList {
+        fun of(options: ExportOptions): List<ExportSheetStep> = buildList {
             add(INSTRUCTIONS)
             if (options.universes) add(UNIVERSES)
             if (options.novels) add(NOVELS)
@@ -98,8 +100,11 @@ enum class ExportSheetStep {
             if (options.characters) add(CHARACTERS)
             if (options.timeline) add(TIMELINE)
             if (options.characters || options.novels || options.timeline) add(COLOR_OVERRIDES)
-            if (options.stateChanges) add(STATE_CHANGES)
-            if (options.stateChanges && includeTemporalBackup) add(TEMPORAL_BACKUP)
+            if (options.stateChanges) {
+                add(STATE_CHANGES)
+                add(TEMPORAL_RECORDS)
+                add(TEMPORAL_BACKUP)
+            }
             if (options.quotes) add(QUOTES)
             if (options.relationships) add(RELATIONSHIPS)
             if (options.relationshipChanges) add(RELATIONSHIP_CHANGES)

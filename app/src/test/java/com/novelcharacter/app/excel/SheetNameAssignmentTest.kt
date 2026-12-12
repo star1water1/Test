@@ -232,7 +232,7 @@ class SheetNameAssignmentTest {
         // 가져오기에서 빠진다 — 지문을 늘리거나 spec에 열을 추가할 때 이 테스트가 막는다.
         val reserved = listOf(
             universeSpec(), novelSpec(emptyList()), fieldDefinitionSpec(emptyList()),
-            timelineSpec(emptyList()), stateChangeSpec(), relationshipSpec(), relationshipChangeSpec(),
+            timelineSpec(emptyList()), stateChangeSpec(), TemporalRecordSheet.spec(), relationshipSpec(), relationshipChangeSpec(),
             nameBankSpec(), factionSpec(), factionMembershipSpec(), factionRelationshipSpec(),
             userPresetTemplateSpec(), searchPresetSpec(), characterListPresetSpec(),
             appSettingsSpec(), imageMetaSpec(), fieldValueLibrarySpec(), characterFieldValueSpec(),

@@ -38,6 +38,7 @@ class SheetFreezeColsTest {
         allCharactersSpec(emptyList()),
         timelineSpec(emptyList()),
         stateChangeSpec(),
+        TemporalRecordSheet.spec(),
         quoteSpec(),
         relationshipSpec(),
         relationshipChangeSpec(),

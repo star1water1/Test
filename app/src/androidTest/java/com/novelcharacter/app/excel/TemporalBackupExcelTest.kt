@@ -53,7 +53,7 @@ class TemporalBackupExcelTest {
             val file = File.createTempFile("temporal-backup", ".xlsx", context.cacheDir)
             try {
                 XSSFWorkbook().use { workbook ->
-                    ExcelExporter(context, source).populateWorkbook(workbook, includeTemporalBackup = true)
+                    ExcelExporter(context, source).populateWorkbook(workbook)
                     val backup = workbook.getSheet(TemporalBackupSheet.NAME)
                     assertTrue(workbook.isSheetHidden(workbook.getSheetIndex(backup)))
                     assertEquals("TemporalBackup/3", backup.getRow(0).getCell(0).stringCellValue)
@@ -92,7 +92,7 @@ class TemporalBackupExcelTest {
         withDatabase { source ->
             seed(source)
             XSSFWorkbook().use { workbook ->
-                ExcelExporter(context, source).populateWorkbook(workbook, includeTemporalBackup = true)
+                ExcelExporter(context, source).populateWorkbook(workbook)
                 val backup = checkNotNull(workbook.getSheet(TemporalBackupSheet.NAME))
                 assertEquals("TemporalBackup/1", backup.getRow(0).getCell(0).stringCellValue)
                 assertEquals(TemporalRecordRepository(source).backupSnapshot(),

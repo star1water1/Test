@@ -2302,6 +2302,16 @@
     <string name="import_result_events">사건 %d개</string>
     <string name="import_result_events_updated">사건 %1$d개 (업데이트 %2$d개)</string>
     <string name="import_result_state_changes">상태변화 %d개</string>
+    <string name="import_result_temporal">시점 기록 %1$d건 (갱신 %2$d)</string>
+    <string name="temporal_import_title">시점 기록 확인</string>
+    <string name="temporal_import_restore_all">이 앱에는 시점 기록이 없습니다. 파일의 기록 %1$d개를 모두 넣기</string>
+    <string name="temporal_import_conflict_message">내보낸 뒤 앱과 파일에서 서로 다르게 고친 항목이 %1$d개 있습니다. 항목마다 남길 값을 골라 주세요. 고르지 않으면 앱의 값을 유지합니다.</string>
+    <string name="temporal_import_shared_date">같은 때의 기록 %1$d개가 함께 옮겨집니다.</string>
+    <string name="temporal_import_all_app">모두 앱의 값</string>
+    <string name="temporal_import_all_file">모두 파일의 값</string>
+    <string name="temporal_import_keep_app">앱: %1$s</string>
+    <string name="temporal_import_use_file">파일: %1$s</string>
+    <string name="temporal_import_continue">계속</string>
     <string name="import_result_quotes">명대사 %1$d건</string>
     <string name="import_result_quotes_updated">명대사 %1$d건 (갱신 %2$d)</string>
     <string name="import_result_state_changes_updated">상태변화 %1$d개 (업데이트 %2$d개)</string>

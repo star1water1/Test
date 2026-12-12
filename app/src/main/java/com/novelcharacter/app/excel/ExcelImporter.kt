@@ -1561,7 +1561,7 @@ class ExcelImporter(context: Context) {
             val temporalAnalysis = if (restoreTemporalBackup && options.stateChanges) {
                 importService.analyzeTemporalBackup(workbook)
             } else null
-            val baseAnalysis = importService.analyzeAll(workbook, options) { p ->
+            val baseAnalysis = importService.analyzeAll(workbook, options, restoreTemporalBackup) { p ->
                 postProgress(
                     analyzeWindow, p.processedRows, p.totalRows,
                     appContext.getString(
@@ -1595,6 +1595,11 @@ class ExcelImporter(context: Context) {
                 emptyMap()
             }
 
+            // Phase 3.6: 시점 기록 — 앱과 파일이 다르게 고친 항목을 사용자가 직접 고른다(설계 D-6).
+            val temporalChoices = analysis.temporal?.takeIf { it.needsDecision }?.let {
+                askTemporalReview(it) ?: return reportAskUnanswered()
+            } ?: TemporalSheetImport.Choices()
+
             // Phase 4: 실제 가져오기 진행.
             //
             // **이 구간은 취소를 제공하지 않는다.** 전략(덮어쓰기·병합)이 여러 표에 걸쳐 반영되므로
@@ -1618,7 +1623,7 @@ class ExcelImporter(context: Context) {
 
                 // 진행 콜백이 이미 시트 이름과 행 수를 나르므로 따로 세지 않는다 — 따로 세면 갈린다.
                 val result = importService.importAll(
-                    workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup
+                    workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup, temporalChoices
                 ) { p ->
                     lastDonePhase = p.currentPhase
                     lastDoneRows = p.processedRows
@@ -1831,6 +1836,13 @@ class ExcelImporter(context: Context) {
                     }
                     addClearedLine()
                     addSkippedLine()
+                    for (detail in cat.details) {
+                        catLayout.addView(TextView(act).apply {
+                            text = detail
+                            textSize = 12f
+                            setPadding(dp8, 0, 0, 0)
+                        })
+                    }
 
                     container.addView(catLayout)
                 }
@@ -2024,6 +2036,15 @@ class ExcelImporter(context: Context) {
             }
         }
     }
+
+    private suspend fun askTemporalReview(review: TemporalSheetImport.Review): TemporalSheetImport.Choices? =
+        withContext(Dispatchers.Main) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                val act = currentActivityRef?.get()
+                if (act == null || act.isFinishing || act.isDestroyed) cont.resume(null, null)
+                else TemporalReviewDialog.show(act, review) { cont.resume(it, null) }
+            }
+        }
 
     // ── 동명이인 충돌 해결 다이얼로그 ──
 
@@ -2467,6 +2488,10 @@ class ExcelImporter(context: Context) {
             } else {
                 r.getString(com.novelcharacter.app.R.string.import_result_state_changes, scTotal)
             })
+        }
+        val temporalTotal = result.newTemporalRecords + result.updatedTemporalRecords
+        if (temporalTotal > 0) {
+            parts.add(r.getString(com.novelcharacter.app.R.string.import_result_temporal, temporalTotal, result.updatedTemporalRecords))
         }
         // 명대사 (사용자 요청 2026.08.20) — 상태 변화와 같은 모양으로 갱신 수를 함께 적는다.
         val quoteTotal = result.newQuotes + result.updatedQuotes

@@ -200,6 +200,7 @@ val RESERVED_SHEET_NAMES = setOf(
     UNCLASSIFIED_SHEET_NAME,
     timelineSpec(emptyList()).sheetName,
     stateChangeSpec().sheetName,
+    TemporalRecordSheet.NAME,
     quoteSpec().sheetName,
     relationshipSpec().sheetName,
     relationshipChangeSpec().sheetName,
@@ -780,7 +781,7 @@ object SheetTabColors {
 
     /** 기록 — 사건·관계·대결처럼 시간·관계를 적는 시트. */
     val RECORD_SHEETS = setOf(
-        timelineSpec(emptyList()).sheetName, stateChangeSpec().sheetName, quoteSpec().sheetName,
+        timelineSpec(emptyList()).sheetName, stateChangeSpec().sheetName, TemporalRecordSheet.NAME, quoteSpec().sheetName,
         relationshipSpec().sheetName, ColorOverrideSheet.SHEET_NAME,
         relationshipChangeSpec().sheetName, factionSpec().sheetName, factionMembershipSpec().sheetName,
         factionRelationshipSpec().sheetName, duelAxisSpec().sheetName, duelMatchSpec().sheetName,

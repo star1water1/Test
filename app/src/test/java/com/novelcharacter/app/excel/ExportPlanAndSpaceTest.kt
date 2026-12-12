@@ -24,12 +24,18 @@ class ExportPlanAndSpaceTest {
 
     @Test
     fun `자동 백업 기본 옵션은 사용 안내를 포함한 전 시트를 순서대로 든다`() {
-        val plan = ExportSheetStep.of(ExportOptions(), includeTemporalBackup = true)
+        val plan = ExportSheetStep.of(ExportOptions())
         // '사용 안내'는 선택 대상이 아니라 늘 첫 번째다
         assertEquals(ExportSheetStep.INSTRUCTIONS, plan.first())
         // 열거형 전체가 기본 옵션에서 한 번씩 나온다 — 빠진 단계가 있으면 여기서 걸린다
         assertEquals(ExportSheetStep.entries.toList(), plan)
-        assertEquals(plan - ExportSheetStep.TEMPORAL_BACKUP, ExportSheetStep.of(ExportOptions()))
+    }
+
+    @Test
+    fun `시점 기록 시트는 비교 기준과 함께 나가고 함께 빠진다`() {
+        val without = ExportSheetStep.of(ExportOptions(stateChanges = false))
+        assertFalse(ExportSheetStep.TEMPORAL_RECORDS in without)
+        assertFalse(ExportSheetStep.TEMPORAL_BACKUP in without)
     }
 
     @Test

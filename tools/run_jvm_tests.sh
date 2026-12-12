@@ -444,6 +444,10 @@ $MAIN/share/WorldPackageFactionRelationships.kt
 $MAIN/share/WorldPackageContents.kt
 $MAIN/share/WorldPackageTemporal.kt
 $MAIN/data/repository/TemporalBackupSnapshot.kt
+$MAIN/data/repository/TemporalSubject.kt
+$MAIN/excel/TemporalBackupSheet.kt
+$MAIN/excel/TemporalRecordSheet.kt
+$MAIN/excel/TemporalSheetMerge.kt
 $MAIN/data/model/TemporalAttributeRecord.kt
 $MAIN/data/model/TemporalBasis.kt
 $MAIN/data/model/TemporalCalendar.kt
@@ -729,6 +733,7 @@ $TEST/util/SpinnerChangeGateTest.kt
 $TEST/util/StateChangeFieldNamesTest.kt
 $TEST/util/StateChangeDisplayTest.kt
 $TEST/util/TemporalFieldResolverTest.kt
+$TEST/excel/TemporalSheetMergeTest.kt
 $TEST/util/TimelineViewportTest.kt
 $TEST/util/SilhouetteRebindRuleTest.kt
 $TEST/util/FolderNameTokenTest.kt

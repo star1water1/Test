@@ -395,7 +395,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         target: Target,
         kind: Kind,
         content: Content,
-        reviewedConflict: ConflictReview? = null
+        reviewedConflict: ConflictReview? = null,
+        keepConflict: Boolean = false
     ): TemporalAttributeRecord = db.withTransaction {
         require(code.isNotBlank())
         val (character, subject) = requireTarget(target)
@@ -409,7 +410,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             if (current != record) throw ConcurrentEdit(code)
             return@withTransaction current
         }
-        requireReviewedConflict(record, target, subject, reviewedConflict)
+        if (!keepConflict) requireReviewedConflict(record, target, subject, reviewedConflict)
         dao.insertRecord(record)
         record
     }
@@ -698,6 +699,20 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         applied
     }
 
+    /** The stored record as something an author can correct, or null when its character or item is out of reach. */
+    internal suspend fun editSource(code: String): RecordEditSource? = db.withTransaction {
+        dao.record(code)?.let { readAttachedRecordSource(it) }
+    }
+
+    /** How many of these records state another value than a record beside them at the same boundary. */
+    internal suspend fun disagreeing(codes: Collection<String>): Int = db.withTransaction {
+        codes.count { code ->
+            val source = editSource(code)?.takeUnless { it.entry.record.withdrawn } ?: return@count false
+            conflictingRecords(source.entry.record, activeRecords(source.owner.characterId, source.subject),
+                source.subject.valueKey()).isNotEmpty()
+        }
+    }
+
     private suspend fun readRecordEditSource(record: TemporalAttributeRecord): RecordEditSource =
         readAttachedRecordSource(record) ?: throw ConcurrentEdit(record.code)
 
@@ -892,6 +907,21 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         // A deleted event brought back later must not take over a date corrected in the meantime.
         dao.removeEventBasis(basis.code)
         revised.copy(revision = revised.revision + 1).also { dao.updateBasis(it) }
+    }
+
+    /** Which of these occurrences cannot take these dates. They are judged together, since they may move past one another. */
+    internal suspend fun blockedMoves(dates: Map<String, Date?>): Set<String> = db.withTransaction {
+        contradicted(SqlInChunks.flat(dates.keys, query = dao::bases).map { it.withDate(dates.getValue(it.code)) })
+    }
+
+    internal suspend fun moveOccurrences(dates: Map<String, Date?>) = db.withTransaction {
+        for (basis in SqlInChunks.flat(dates.keys, query = dao::bases)) {
+            if (dao.eventBasis(basis.code)?.eventId != null) throw OwnedByEvent()
+            val revised = basis.withDate(dates.getValue(basis.code))
+            if (revised == basis) continue
+            dao.removeEventBasis(basis.code)
+            dao.updateBasis(revised.copy(revision = basis.revision + 1))
+        }
     }
 
     /** Which of these occurrences, at the dates given here, take part in a contradiction. */
@@ -1310,8 +1340,33 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         if (present && incoming.profileLinks.isNullOrEmpty()) return@withTransaction
         if (!present && !current.isEmpty) throw BackupConflict()
 
+        val targets = snapshotTargets(incoming)
+        if (!present) writeTemporalSnapshot(incoming, targets)
+        else {
+            // The file's profile values arrive with it, so the values they last received do too.
+            incoming.requireValid()
+            writeProfileLinks(incoming, targets)
+        }
+    }
+
+    /** Whether everything the snapshot refers to is here. A file of chosen categories may leave some of it out. */
+    internal suspend fun canRestore(snapshot: TemporalBackupSnapshot): Boolean = db.withTransaction {
+        val targets = snapshotTargets(snapshot)
+        snapshot.records.all {
+            (!it.hasCharacterReference || it.fact.characterCode in targets.characters) &&
+                (it.fieldReference == null || it.fieldReference in targets.fields)
+        } && snapshot.novelCalendars.orEmpty().all { it.novelCode in targets.novels } &&
+            snapshot.eventReferences.orEmpty().all { !it.attached || it.eventCode in targets.events } &&
+            snapshot.eventBases.orEmpty().all { !it.attached || it.eventCode in targets.events } &&
+            snapshot.profileLinks.orEmpty().all {
+                it.characterCode in targets.characters && (it.fieldReference == null || it.fieldReference in targets.fields)
+            }
+    }
+
+    private suspend fun snapshotTargets(incoming: TemporalBackupSnapshot): SnapshotTargets {
         val characters = SqlInChunks.flat(
-            incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode }.distinct(),
+            (incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode } +
+                incoming.profileLinks.orEmpty().map { it.characterCode }).distinct(),
             query = db.characterDao()::getCharactersByCodes
         ).associate { it.code to it.id }
         val universes = db.universeDao().getAllUniversesList().associate { it.id to it.code }
@@ -1323,13 +1378,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             incoming.eventBases.orEmpty().filter { it.attached }.map { it.eventCode }
         val events = SqlInChunks.flat(eventCodes.distinct(),
             query = db.timelineDao()::getEventsByCodes).associate { requireNotNull(it.code) to it.id }
-        val targets = SnapshotTargets(characters, fields, novels, events)
-        if (!present) writeTemporalSnapshot(incoming, targets)
-        else {
-            // The file's profile values arrive with it, so the values they last received do too.
-            incoming.requireValid()
-            writeProfileLinks(incoming, targets)
-        }
+        return SnapshotTargets(characters, fields, novels, events)
     }
 
     internal suspend fun restoreWorldSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) =
