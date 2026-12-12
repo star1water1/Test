@@ -698,6 +698,8 @@ class WorldPackageImporter(context: Context) {
                     }
                     db.timelineDao().insertCrossRef(cr.copy(eventId = eid, characterId = cid))
                 }
+                // 당사자 구분이 없던 패키지는 함께 들인 출생·사망 날짜로 당사자를 정한다.
+                db.timelineDao().settleLifeSubjects()
                 for (cr in contents.eventNovelCrossRefs) {
                     val eid = eventIdMap[cr.eventId]
                     val nid = novelIdMap[cr.novelId]

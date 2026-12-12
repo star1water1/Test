@@ -147,6 +147,35 @@
             android:layout_height="200dp"
             android:nestedScrollingEnabled="true" />
 
+        <!-- 탄생·사망 사건의 당사자 — 관련 인물 중에서 고른다 -->
+        <LinearLayout
+            android:id="@+id/eventSubjectSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/eventSubjectLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.App.BodyStrong"
+                android:textColor="@color/primary" />
+
+            <TextView
+                android:id="@+id/eventSubjectHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="@style/TextAppearance.App.Caption" />
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/eventSubjectGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
         <!-- 사건 커스텀 필드 (B-10) — 선택된 작품의 세계관 필드로 동적 구성 -->
         <TextView
             android:id="@+id/eventFieldSectionLabel"

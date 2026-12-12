@@ -15,7 +15,7 @@ import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
 import com.novelcharacter.app.util.toastAndLogResult
 import com.novelcharacter.app.data.repository.CharacterRepository
-import com.novelcharacter.app.data.repository.EventFieldValueMerge
+import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.NameBankLinkOutcome
 import com.novelcharacter.app.util.EpochMemo
 import com.novelcharacter.app.util.FieldFilterHelper
@@ -57,7 +57,7 @@ import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.model.BirthdayCharacterItem
 import com.novelcharacter.app.util.BirthdayHelper
-import com.novelcharacter.app.ui.timeline.EventEditDialogFragment.ShiftDirection
+import com.novelcharacter.app.ui.timeline.EventSaveNotice
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.StandardYearSyncHelper
 import android.util.Log
@@ -143,14 +143,8 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    /**
-     * 출생·사망 사건 → 상태변화·필드 동기화의 **단일 소스** — 연표 탭과 같은 클래스다
-     * (종전에는 이 화면과 `TimelineViewModel`에 글자까지 같은 루프가 두 벌 있었다).
-     */
-    private val eventStateSync = com.novelcharacter.app.util.EventStateChangeSync(
-        timelineRepository, characterRepository, novelRepository, universeRepository,
-        semanticSyncHelper, logTag = "CharacterViewModel"
-    )
+    /** 사건의 저장·이동·삭제 — 연표와 캐릭터 화면이 같은 클래스를 쓴다. */
+    private val eventWriter = TimelineEventWriter(app.database, characterRepository, universeRepository, novelRepository)
 
     val allCharacters: LiveData<List<Character>> = characterRepository.allCharacters
     val allNovels: LiveData<List<Novel>> = novelRepository.allNovels
@@ -2890,129 +2884,22 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Event CRUD (캐릭터 화면에서 사건 생성용) =====
     private val db = app.database
 
-    fun insertEvent(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long> = emptyList(),
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
-        try {
-            val newEventId = db.withTransaction {
-                val eventId = timelineRepository.insertEvent(event)
-                timelineRepository.updateEventCharacters(eventId, characterIds)
-                timelineRepository.updateEventNovels(eventId, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), eventId, fieldSubmission)
-                }
-                eventId
-            }
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(newEventId)
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_added)))
-        } catch (e: Exception) {
-            Log.e("CharacterViewModel", "Failed to insert event", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_save_failed), e.message))
-        }
-    }
+    suspend fun eventParticipants(eventId: Long) = eventWriter.participants(eventId)
+    suspend fun eventDateConflicts(draft: TimelineEventWriter.Draft) = eventWriter.dateConflicts(draft)
+    suspend fun eventLifeInfo(event: TimelineEvent) = eventWriter.lifeInfo(event)
 
-    fun updateEvent(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long> = emptyList(),
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
+    fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift? = null) = viewModelScope.launch {
+        val adding = draft.event.id == 0L
         try {
-            var preservedFieldValues = 0
-            db.withTransaction {
-                timelineRepository.updateEvent(event)
-                timelineRepository.updateEventCharacters(event.id, characterIds)
-                timelineRepository.updateEventNovels(event.id, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    preservedFieldValues =
-                        EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), event.id, fieldSubmission)
-                }
-            }
+            val saved = eventWriter.save(draft, shift)
             // 고지는 커밋 직후, 수확보다 먼저 — 보존은 이미 사실이 됐으므로 수확 실패에 연좌되면 안 된다
-            notifyPreservedEventFieldValues(preservedFieldValues)
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(event.id)
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_updated)))
+            notifyPreservedEventFieldValues(saved.preservedFieldValues)
+            if (draft.fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(saved.eventId)
+            reportResult(_result, OpResult.success(OpResult.CAT_EVENT, EventSaveNotice.of(app, adding, saved)))
         } catch (e: Exception) {
-            Log.e("CharacterViewModel", "Failed to update event", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_update_failed), e.message))
-        }
-    }
-
-    fun updateEventAndShiftOthers(
-        event: TimelineEvent,
-        characterIds: List<Long>,
-        novelIds: List<Long>,
-        shiftDirection: ShiftDirection,
-        delta: Int,
-        originalNovelIds: List<Long>,
-        originalUniverseId: Long?,
-        fieldSubmission: EventFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
-        try {
-            val oldYear = event.year - delta
-            var preservedFieldValues = 0
-            db.withTransaction {
-                timelineRepository.updateEvent(event)
-                timelineRepository.updateEventCharacters(event.id, characterIds)
-                timelineRepository.updateEventNovels(event.id, novelIds)
-                if (fieldSubmission != null) {
-                    // 폼의 권한은 렌더한 필드까지(R-5/S-6) — 커버 밖 기존 값은 건드리지 않는다
-                    preservedFieldValues =
-                        EventFieldValueMerge.saveWithinCover(db.eventFieldValueDao(), event.id, fieldSubmission)
-                }
-
-                val scopeEvents = when {
-                    originalNovelIds.isNotEmpty() ->
-                        originalNovelIds.flatMap { timelineRepository.getEventsByNovelList(it) }
-                            .distinctBy { it.id }
-                    originalUniverseId != null -> timelineRepository.getEventsByUniverseList(originalUniverseId)
-                    else -> timelineRepository.getAllEventsList()
-                }.filter { it.id != event.id }
-
-                val eventsToShift = scopeEvents.filter { e ->
-                    when (shiftDirection) {
-                        ShiftDirection.AFTER -> e.year >= oldYear
-                        ShiftDirection.BEFORE -> e.year <= oldYear
-                    }
-                }
-
-                if (eventsToShift.isNotEmpty()) {
-                    val shifted = eventsToShift.mapNotNull { e ->
-                        val newYear = e.year.toLong() + delta.toLong()
-                        if (newYear in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
-                            e.copy(year = newYear.toInt())
-                        } else null
-                    }
-                    timelineRepository.updateAllEvents(shifted)
-
-                    // 연표 탭과 **같은 통로**로 한 벌에 동기화한다(단일 소스) — 종전에는
-                    // 사건마다 참여 캐릭터를 단건으로 묻고 캐릭터마다 다섯 질의를 쳤다.
-                    eventStateSync.syncShifted(shifted)
-                }
-            }
-            // 고지는 커밋 직후, 수확보다 먼저 — 보존은 이미 사실이 됐으므로 수확 실패에 연좌되면 안 된다
-            notifyPreservedEventFieldValues(preservedFieldValues)
-            if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForEvent(event.id)
-            eventStateSync.sync(event, characterIds)
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_updated)))
-        } catch (e: Exception) {
-            Log.e("CharacterViewModel", "Failed to shift events", e)
-            // 연쇄 이동은 트랜잭션 하나라 실패하면 **사건 수정 자체가 안 된 것**이다 —
-            // 수정 실패 문구를 그대로 쓴다(별도 문구를 두면 같은 사실을 두 가지로 말한다).
-            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_update_failed), e.message))
+            Log.e("CharacterViewModel", "Failed to save event", e)
+            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT, app.getString(
+                if (adding) R.string.result_event_save_failed else R.string.result_event_update_failed), e.message))
         }
     }
 
@@ -3058,46 +2945,14 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun getEventsByUniverseList(universeId: Long) = timelineRepository.getEventsByUniverseList(universeId)
     suspend fun getAllEventsList() = timelineRepository.getAllEventsList()
 
-    /**
-     * 사건 삭제 — 캐릭터 화면에서도 연표 탭과 **같은 경로**로 지운다.
-     *
-     * 종전에는 사건을 지우려면 반드시 연표 탭으로 가야 했다(원칙 04 — 조작 마찰).
-     * 저장소가 휴지통 스냅샷을 남기고, 출생·사망 사건이면 캐릭터 쪽 상태변화 정리를
-     * **스냅샷 뒤·삭제 앞에 같은 트랜잭션 안에서** 실행한다(TimelineViewModel과 동일 규약).
-     * 순서가 바뀌면 스냅샷이 이미 지워진 이력을 담지 못해 사건만 되살아난다.
-     */
-    fun deleteEvent(event: TimelineEvent) = viewModelScope.launch {
+    /** [retract]로 고른 인물의 출생·사망 정보만 함께 지운다. 나머지 캐릭터 정보는 그대로 남는다. */
+    fun deleteEvent(event: TimelineEvent, retract: Set<Long> = emptySet()) = viewModelScope.launch {
         try {
-            timelineRepository.deleteEvent(event) {
-                if (event.eventType == TimelineEvent.TYPE_BIRTH ||
-                    event.eventType == TimelineEvent.TYPE_DEATH
-                ) {
-                    cleanupStateChangesForDeletedEvent(event)
-                }
-            }
-            reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_deleted)))
+            eventWriter.delete(event, retract)
+            reportResult(_result, OpResult.success(OpResult.CAT_EVENT, app.getString(R.string.result_event_deleted)))
         } catch (e: Exception) {
             Log.e("CharacterViewModel", "Failed to delete event", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT,
-                app.getString(R.string.result_event_delete_failed), e.message))
-        }
-    }
-
-    /** 출생/사망 사건 삭제 전, 연결된 캐릭터의 상태변화 + 파생 필드값 정리 (TimelineViewModel과 동일). */
-    private suspend fun cleanupStateChangesForDeletedEvent(event: TimelineEvent) {
-        for (charId in timelineRepository.getCharacterIdsForEvent(event.id)) {
-            try {
-                val character = characterRepository.getCharacterById(charId) ?: continue
-                val novel = character.novelId?.let { novelRepository.getNovelById(it) } ?: continue
-                val universeId = novel.universeId ?: continue
-                when (event.eventType) {
-                    TimelineEvent.TYPE_BIRTH -> semanticSyncHelper.onBirthEventDeleted(charId, universeId)
-                    TimelineEvent.TYPE_DEATH -> semanticSyncHelper.onDeathEventDeleted(charId, universeId)
-                }
-            } catch (e: Exception) {
-                Log.w("CharacterViewModel", "Failed to cleanup state changes for character $charId", e)
-            }
+            reportResult(_result, OpResult.failure(OpResult.CAT_EVENT, app.getString(R.string.result_event_delete_failed), e.message))
         }
     }
 

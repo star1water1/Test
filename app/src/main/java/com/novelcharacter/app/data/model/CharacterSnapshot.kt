@@ -27,6 +27,8 @@ data class CharacterSnapshot(
     val relationshipChanges: List<CharacterRelationshipChange>? = null,
     val factionMemberships: List<FactionMembership>? = null,
     val eventIds: List<Long>? = null,
+    /** [eventIds] 중 당사자인지 정한 사건 — 사건 id(문자열) → 당사자인가([EventParticipant]). */
+    val eventSubjects: Map<String, Boolean>? = null,
     /**
      * 위 목록들이 담은 DB id의 안정 식별자 (N1). 구버전 payload에는 이 키가 없어 Gson이
      * null을 주입하며, 그때는 종전대로 id 단독 해석으로 폴백한다. 상세는 [SnapshotRefs].

@@ -155,6 +155,38 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun lifeEventSubjectsComeOnlyFromAgreeingDates() {
+        helper.createDatabase(TEST_DB, 70).use { old ->
+            for ((id, code) in listOf(1 to "dead", 2 to "elsewhen", 3 to "witness")) {
+                val columns = old.query("PRAGMA table_info(characters)").use { c ->
+                    buildList { while (c.moveToNext()) if (c.getInt(3) == 1 && c.isNull(4) && c.getInt(5) == 0) add(c.getString(1) to c.getString(2)) }
+                }.filter { it.first !in listOf("name", "code") }
+                val names = columns.joinToString("") { ", `${it.first}`" }
+                val values = columns.joinToString("") { if (it.second == "TEXT") ", ''" else ", 0" }
+                old.execSQL("INSERT INTO characters (id, name, code$names) VALUES ($id, '$code', '$code'$values)")
+            }
+            for ((id, type) in listOf(10 to "death", 11 to "")) old.execSQL("""INSERT INTO timeline_events
+                (id, year, month, calendarType, description, eventType, displayOrder, isTemporary, createdAt, code)
+                VALUES ($id, 1300, 5, '', 'Event', '$type', 0, 0, 1, 'event$id')""")
+            for (event in listOf(10, 11)) for (person in 1..3)
+                old.execSQL("INSERT INTO timeline_character_cross_ref (eventId, characterId) VALUES ($event, $person)")
+            for ((person, year) in listOf(1 to 1300, 2 to 1320)) old.execSQL("""INSERT INTO character_state_changes
+                (characterId, year, month, day, fieldKey, newValue, description, createdAt, code)
+                VALUES ($person, $year, NULL, NULL, '__death', '$year', '', 1, 'change$person')""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 71, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT eventId, characterId, isSubject FROM timeline_character_cross_ref ORDER BY eventId, characterId").use {
+                val rows = buildList { while (it.moveToNext()) add(Triple(it.getInt(0), it.getInt(1), if (it.isNull(2)) null else it.getInt(2))) }
+                assertEquals(listOf(Triple(10, 1, 1), Triple(10, 2, null), Triple(10, 3, null),
+                    Triple(11, 1, null), Triple(11, 2, null), Triple(11, 3, null)), rows)
+            }
+            migrated.query("SELECT year FROM character_state_changes ORDER BY characterId").use {
+                assertTrue(it.moveToFirst()); assertEquals(1300, it.getInt(0))
+                assertTrue(it.moveToNext()); assertEquals(1320, it.getInt(0))
+            }
+        }
+    }
+
     @Test fun nameAndImageMigrationKeepsExistingRecordsAsFieldRecords() {
         helper.createDatabase(TEST_DB, 68).use { old ->
             old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")

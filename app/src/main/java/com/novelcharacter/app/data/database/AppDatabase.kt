@@ -149,7 +149,7 @@ import com.novelcharacter.app.util.stringOr
         TemporalEventReference::class,
         TemporalProfileLink::class
     ],
-    version = 70,
+    version = 71,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2458,6 +2458,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_70_71 = object : Migration(70, 71) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 종전에는 관련 인물 전원이 당사자였다. 날짜로 확인되는 인물만 당사자로 옮기고 나머지는 미정으로 둔다.
+                db.execSQL("ALTER TABLE timeline_character_cross_ref ADD COLUMN isSubject INTEGER")
+                db.execSQL("""
+                    UPDATE timeline_character_cross_ref SET isSubject = 1
+                    WHERE EXISTS (
+                        SELECT 1 FROM timeline_events e INNER JOIN character_state_changes s
+                            ON s.characterId = timeline_character_cross_ref.characterId
+                            AND s.fieldKey = CASE e.eventType WHEN 'birth' THEN '__birth' ELSE '__death' END
+                        WHERE e.id = timeline_character_cross_ref.eventId AND e.eventType IN ('birth', 'death')
+                            AND s.year = e.year AND (s.month IS NULL OR e.month IS NULL OR s.month = e.month)
+                            AND (s.day IS NULL OR e.day IS NULL OR s.day = e.day)
+                    )
+                """.trimIndent())
+            }
+        }
+
         private val MIGRATION_69_70 = object : Migration(69, 70) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // No item follows its records until the author turns that on.
@@ -2679,7 +2697,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_66_67,
             MIGRATION_67_68,
             MIGRATION_68_69,
-            MIGRATION_69_70
+            MIGRATION_69_70, MIGRATION_70_71
         )
 
         fun getDatabase(context: Context): AppDatabase {

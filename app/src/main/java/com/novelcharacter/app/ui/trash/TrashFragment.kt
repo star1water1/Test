@@ -652,7 +652,8 @@ class TrashFragment : Fragment() {
                     result.losses, result.relinkedByCode, result.duplicateRelationships,
                     warned, predicted, semanticStateChanges = result.restoredSemanticStateChanges,
                     revertedMemberships = result.revertedMemberships,
-                    revertedStateChanges = result.revertedStateChanges
+                    revertedStateChanges = result.revertedStateChanges,
+                    keptLifeInfo = result.keptLifeInfo
                 )
             } catch (e: CancellationException) {
                 // **취소는 실패가 아니다.** 위 구간이 `NonCancellable`이라 복원 자체는 끝났고,
@@ -691,7 +692,8 @@ class TrashFragment : Fragment() {
          * *"미리보기가 예고하지 못하는 결과만 사후에 알린다"*이므로 자리는 여기다.
          */
         revertedMemberships: Int = 0,
-        revertedStateChanges: Int = 0
+        revertedStateChanges: Int = 0,
+        keptLifeInfo: Int = 0
     ) {
         val notes = mutableListOf<String>()
         extraNote?.let { notes.add(it) }
@@ -699,6 +701,7 @@ class TrashFragment : Fragment() {
         if (semanticStateChanges > 0) {
             notes.add(getString(R.string.trash_restore_semantic_note, semanticStateChanges))
         }
+        if (keptLifeInfo > 0) notes.add(getString(R.string.trash_restore_life_info_kept, keptLifeInfo))
         // 고지 없이 진행했거나, 실제 유실이 예고보다 커졌으면 사실대로 알린다.
         if (losses.any && (!warned || losses.exceeds(predicted))) {
             val details = buildSkipDetails(losses)
@@ -828,7 +831,8 @@ class TrashFragment : Fragment() {
                     semanticStateChanges = result.restoredSemanticStateChanges,
                     // 작업 전체 복원도 되돌리기를 한다 — 항목 하나 복원과 같은 것을 말해야 한다.
                     revertedMemberships = result.revertedMemberships,
-                    revertedStateChanges = result.revertedStateChanges
+                    revertedStateChanges = result.revertedStateChanges,
+                    keptLifeInfo = result.keptLifeInfo
                 )
             } catch (e: CancellationException) {
                 // **취소는 실패가 아니다.** 위 구간이 `NonCancellable`이라 복원 자체는 끝났고,

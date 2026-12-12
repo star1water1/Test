@@ -1318,6 +1318,8 @@ class ExcelExporter(
             GuideLine("", styles.guideBody, "  '등급체계' 열은 GRADE 필드가 참조하는 '등급 체계' 시트의 체계명입니다 — 아래 그 시트 안내 참조"),
             GuideLine("", styles.guideBody, "• 캐릭터 시트 (세계관 이름): 코드로 매칭. 코드 없을 시 이름+작품으로 매칭"),
             GuideLine("", styles.guideBody, "• 사건 연표: 코드로 매칭 (코드 없을 시 연도+설명). 관련 캐릭터는 쉼표로 구분. 세계관 열이 소속 기준"),
+            GuideLine("", styles.guideBody, "  '${EventSubjectColumn.HEADER}'은 탄생·사망 사건의 당사자입니다 — 관련 캐릭터 중에서 적으면 그 캐릭터의 출생·사망 날짜가 사건을 따릅니다."),
+            GuideLine("", styles.guideBody, "  당사자가 없으면 '없음'으로 적습니다. 이름 뒤 '(미확인)'은 아직 정하지 않은 인물이며, 빈칸이면 앱에서 정한 대로 둡니다."),
             // 사용자 보고(2026.12.01): 연표 순서가 꼬인다 — 행 순서와 '정렬순서' 칸의 뜻을 말하지 않았다.
             GuideLine("", styles.guideBody, "  행 순서는 상관없습니다 — 앱은 연도 → 월 → 일 순으로 정렬해 보여 주고, 내보낼 때도 그 순서로 씁니다."),
             GuideLine("", styles.guideBody, "  새 사건은 맨 아래에 붙여도 됩니다. 월·일이 빈 사건은 같은 해의 날짜가 적힌 사건보다 앞에 놓입니다."),
@@ -2434,7 +2436,7 @@ class ExcelExporter(
 
         // Batch load all cross-refs and characters to avoid N+1 queries
         val allCrossRefs = db.timelineDao().getAllCrossRefs()
-        val eventCharIdMap = allCrossRefs.groupBy({ it.eventId }, { it.characterId })
+        val eventRefMap = allCrossRefs.groupBy { it.eventId }
         val allChars = db.characterDao().getAllCharactersList()
         val charMap = allChars.associateBy { it.id }
         // Novel cross-ref: 사건별 연결 작품 (다대다)
@@ -2457,7 +2459,8 @@ class ExcelExporter(
             val novels = novelIds.mapNotNull { novelMap[it] }
             row.createCell(6).setTextSafe(joinCsv(novels) { it.title })
 
-            val eventCharIds = eventCharIdMap[event.id] ?: emptyList()
+            val eventRefs = eventRefMap[event.id].orEmpty()
+            val eventCharIds = eventRefs.map { it.characterId }
             val characterNames = eventCharIds.mapNotNull { charMap[it]?.name }
             row.createCell(7).setTextSafe(joinCsv(characterNames))
 
@@ -2475,12 +2478,15 @@ class ExcelExporter(
             val eventUniverse = event.universeId?.let { universesById[it] }
             row.createCell(14).setTextSafe(eventUniverse?.name ?: "")
             row.createCell(15).setTextSafe(eventUniverse?.code ?: "")
+            row.createCell(16).setTextSafe(EventSubjectColumn.write(event.eventType, eventRefs.mapNotNull { ref ->
+                charMap[ref.characterId]?.let { EventSubjectColumn.Person(it.name, it.code, ref.isSubject) }
+            }))
 
             // 사건 커스텀 필드 값 (B-10)
             val fieldValues = eventFieldValuesByEvent[event.id]?.associateBy { it.fieldDefinitionId } ?: emptyMap()
             eventFieldColumns.forEachIndexed { fi, (fieldDef, _) ->
                 fieldValues[fieldDef.id]?.let {
-                    row.createCell(16 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fieldDef.id))
+                    row.createCell(17 + fi).setFieldValue(fieldDef, it.value, ownerRowsOf(ColorOverrideSheet.Kind.EVENT, event.id, fieldDef.id))
                 }
             }
             finishDataRow(row, spec, banded = events.size < BANDING_ROW_LIMIT)

@@ -399,7 +399,7 @@ class SemanticFieldSyncHelper(
      *
      * 이 본문은 종전에 `syncFieldToStateChange`의 *"사망연도가 빈 문자열이면"* 갈래에
      * 있었는데, **빈 값을 넘기는 호출처가 하나도 없어 닿지 못하는 코드였다**(필드를 비우면
-     * 값 행 자체가 사라진다). 사건 삭제 경로([onDeathEventDeleted])와 같은 처분을 쓴다.
+     * 값 행 자체가 사라진다). 사건 삭제 경로([clearDeathInfo])와 같은 처분을 쓴다.
      *
      * @param rewriteAlive 생존여부까지 '생존'으로 되쓸 것인가. **같은 저장이 생존여부를
      *   명시로 실어 왔으면 `false`다** — 그때 생존여부를 정하는 것은 이쪽이 아니라 그 값이고
@@ -546,11 +546,11 @@ class SemanticFieldSyncHelper(
     }
 
     /**
-     * 출생 사건 삭제 시 관련 상태변화 + 필드값 정리.
+     * 출생 정보를 거둔다 — 사건을 지우며 사용자가 함께 지우기로 고른 인물에게만 쓴다.
      * - __birth CharacterStateChange 삭제
      * - birth_year, age, birth_date 필드값 클리어
      */
-    suspend fun onBirthEventDeleted(characterId: Long, universeId: Long?) = syncMutex.withLock {
+    suspend fun clearBirthInfo(characterId: Long, universeId: Long?) = syncMutex.withLock {
         val fields = universeRepository.getFieldsForCharacterScope(universeId)
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_BIRTH)
         findFieldByRole(fields, SemanticRole.BIRTH_YEAR)?.let { deleteFieldValueIfExists(characterId, it.id) }
@@ -559,12 +559,12 @@ class SemanticFieldSyncHelper(
     }
 
     /**
-     * 사망 사건 삭제 시 관련 상태변화 + 필드값 정리.
+     * 사망 정보를 거둔다 — 사건을 지우며 사용자가 함께 지우기로 고른 인물에게만 쓴다.
      * - __death CharacterStateChange 삭제
      * - death_year 필드값 클리어
      * - alive 필드를 "생존"으로 복원 (출생 기록이 있을 때) 또는 클리어
      */
-    suspend fun onDeathEventDeleted(characterId: Long, universeId: Long?) = syncMutex.withLock {
+    suspend fun clearDeathInfo(characterId: Long, universeId: Long?) = syncMutex.withLock {
         val fields = universeRepository.getFieldsForCharacterScope(universeId)
         deleteStateChangeByKey(characterId, CharacterStateChange.KEY_DEATH)
         clearAutoDeathMark(characterId)
@@ -572,9 +572,14 @@ class SemanticFieldSyncHelper(
         // 사망 **기록 자체**가 없어진 것이므로 사망 기준 나이도 함께 지운다. 사망연도 칸만
         // 비우는 [clearDeathDerived]와는 다르다 — 그쪽은 연도만 모른다. **'생존' 선택과도 다르다** —
         // 그쪽은 이제 아무 값도 지우지 않는다([DeathWhileAliveLink]). 여기 남는 것은
-        // *사용자가 사망 사건을 지웠다*는 명시적 삭제뿐이다.
+        // *사용자가 사망 정보까지 지우기로 골랐다*는 명시적 삭제뿐이다.
         findFieldByRole(fields, SemanticRole.DEATH_AGE)?.let { deleteFieldValueIfExists(characterId, it.id) }
         syncDeathToAlive(characterId, fields, isDead = false)
+    }
+
+    /** 생일(월·일) 필드만 비운다 — 사건의 월이 바뀌어 옛 생일의 근거가 사라졌을 때. */
+    suspend fun clearBirthDate(characterId: Long, fields: List<FieldDefinition>) = syncMutex.withLock {
+        findFieldByRole(fields, SemanticRole.BIRTH_DATE)?.let { deleteFieldValueIfExists(characterId, it.id) }
     }
 
     /** standardYear 연동 활성 여부를 외부에서 확인할 수 있도록 프록시 제공 */

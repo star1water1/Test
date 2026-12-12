@@ -1436,7 +1436,8 @@ fun timelineSpec(
         // 사건의 세계관 소속 — 작품 미연결 사건도 신규 기기 복원 시 세계관을 잃지 않게 한다.
         // 이 열이 없던 구버전 파일은 기존처럼 관련 작품의 세계관에서 유도한다(하위 호환).
         ColumnSpec("세계관", dropdownOptions = universeNames.takeIf { it.isNotEmpty() }, width = 6000),
-        ColumnSpec("세계관코드", readOnly = true, width = 4000)
+        ColumnSpec("세계관코드", readOnly = true, width = 4000),
+        ColumnSpec(EventSubjectColumn.HEADER, width = 6000)
     ) + eventFieldColumns.map { (field, header) ->
         // 캐릭터 시트와 **같은 함수**로 드롭다운을 정한다 (B-10 · R-18)
         ColumnSpec(

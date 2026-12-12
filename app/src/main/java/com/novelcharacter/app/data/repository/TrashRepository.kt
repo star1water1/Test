@@ -24,6 +24,7 @@ import com.novelcharacter.app.data.model.DuelMatch
 import com.novelcharacter.app.data.model.DuelMatchesSnapshot
 import com.novelcharacter.app.data.model.EntityRefs
 import com.novelcharacter.app.data.model.EventFieldValue
+import com.novelcharacter.app.data.model.EventParticipant
 import com.novelcharacter.app.data.model.EventSnapshot
 import com.novelcharacter.app.data.model.Faction
 import com.novelcharacter.app.data.model.FactionMembership
@@ -40,6 +41,7 @@ import com.novelcharacter.app.data.model.GradeSystemRef
 import com.novelcharacter.app.data.model.GradeSystemSnapshot
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.NovelFieldValue
+import com.novelcharacter.app.data.model.LifeInfoEdit
 import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
@@ -247,6 +249,8 @@ class TrashRepository(
          * 여부)은 그 사이 사용자가 고쳤을 수 있어 되돌리지 않았다는 사실을 함께 알려야 한다.
          */
         val restoredSemanticStateChanges: Int = 0,
+        /** 사건과 함께 지운 뒤 사용자가 다시 고쳐 되돌리지 않은 출생·사망 정보의 자리 수. */
+        val keptLifeInfo: Int = 0,
         /**
          * 되살린 것이 아니라 **살아 있는 대상을 되돌렸다** (B-21).
          *
@@ -277,6 +281,7 @@ class TrashRepository(
         // 그래서 형제 둘(되돌리기가 보충한 세력 소속·상태변화)은 아예 안 적혀 **작업 전체
         // 복원만 그 고지를 빠뜨렸다**(R-33 — 같은 판단이 두 자리에 살면 한쪽이 낡는다).
         val restoredSemanticStateChanges: Int get() = restored.sumOf { it.restoredSemanticStateChanges }
+        val keptLifeInfo: Int get() = restored.sumOf { it.keptLifeInfo }
         val revertedMemberships: Int get() = restored.sumOf { it.revertedMemberships }
         val revertedStateChanges: Int get() = restored.sumOf { it.revertedStateChanges }
     }
@@ -321,7 +326,8 @@ class TrashRepository(
         // 캐릭터의 색 — 값과 같은 생애다(캐릭터를 지우면 CASCADE). 쉬는 짝(값에 그 말이 없는 짝)도 담는다.
         val colorOverrides = db.characterColorOverrideDao().getByOwner(character.id)
         val factionMemberships = db.factionMembershipDao().getMembershipsByCharacterList(character.id)
-        val eventIds = db.timelineDao().getEventIdsForCharacter(character.id)
+        val participations = db.timelineDao().getCrossRefsByCharacter(character.id)
+        val eventIds = participations.map { it.eventId }
         // 짝 범위(4-4) — 값 갈래를 되돌리는 편집 백업에만 적는다. 처음 백업: 지금 값·짝이 있는 필드 ∪ 이번 편집이 넣을 필드.
         val scope: List<Long>? = if (kind == TrashSnapshot.KIND_EDIT_BACKUP &&
             revertScope?.contains(RestoreModes.SCOPE_FIELD_VALUES) == true
@@ -340,6 +346,7 @@ class TrashRepository(
             relationshipChanges = relationshipChanges,
             factionMemberships = factionMemberships,
             eventIds = eventIds,
+            eventSubjects = subjectFlags(participations) { it.eventId },
             refs = buildRefs(
                 character, fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId } +
                     scope.orEmpty(),
@@ -704,13 +711,17 @@ class TrashRepository(
      * 조용히 끊긴다** — 이력 자체는 살아남기 때문에 어떤 캐릭터 스냅샷도 그 손실을 담지 못한다.
      *
      * @param doomedCharacterIds 같은 작업이 함께 삭제하는 캐릭터 — 사건 연결은 캐릭터 쪽이 담는다.
+     * @param lifeInfoEdits 이 삭제가 함께 지운 출생·사망 정보. 사건만 지우면 비어 있다.
      */
-    suspend fun snapshotEvent(event: TimelineEvent, doomedCharacterIds: Set<Long> = emptySet()) {
+    suspend fun snapshotEvent(
+        event: TimelineEvent, doomedCharacterIds: Set<Long> = emptySet(), lifeInfoEdits: List<LifeInfoEdit> = emptyList()
+    ) {
         val fieldValues = db.eventFieldValueDao().getValuesByEventList(event.id)
         // 사건의 색(v63) — 값과 같은 생애(사건 CASCADE).
         val colorOverrides = db.eventColorOverrideDao().getByOwner(event.id)
-        val characterIds = db.timelineDao().getCharacterIdsForEvent(event.id)
-            .filter { it !in doomedCharacterIds }
+        val participants = db.timelineDao().getCrossRefsByEventIds(listOf(event.id))
+            .filter { it.characterId !in doomedCharacterIds }
+        val characterIds = participants.map { it.characterId }
         val novelIds = db.timelineDao().getNovelIdsForEvent(event.id)
 
         // 이 사건을 가리키는 관계 변화 이력 — 단, 그 관계의 캐릭터가 이번에 함께 지워진다면
@@ -729,44 +740,13 @@ class TrashRepository(
             }
         }
 
-        // 출생/사망 사건은 삭제 시 캐릭터의 `__birth`/`__death` 이력까지 함께 지운다
-        // (SemanticFieldSyncHelper의 역방향 처리 — FK가 아니라 코드가 지운다).
-        // 담지 않으면 사건만 되살아나고 캐릭터의 출생·사망 기록은 영영 사라진다.
-        val stateKey = when (event.eventType) {
-            TimelineEvent.TYPE_BIRTH -> CharacterStateChange.KEY_BIRTH
-            TimelineEvent.TYPE_DEATH -> CharacterStateChange.KEY_DEATH
-            else -> null
-        }
-        val linkedStateChanges = ArrayList<CharacterStateChange>()
-        if (stateKey != null) {
-            // 함께 지워지는 캐릭터의 이력은 그 캐릭터 스냅샷이 통째로 담으므로 제외한다.
-            //
-            // **일괄로 묻는다** — 종전에는 참여 캐릭터마다 질의 하나였다(N+1). 사건 하나에
-            // 걸리는 인원에 상한이 없어(대규모 전투·집단 사망) 삭제 한 번이 질의 수백 개가
-            // 됐다. 바로 위 관계 이력 조회가 이미 `SqlInChunks`로 도는 그 꼴이다.
-            //
-            // **순서는 종전과 글자 그대로 같게 다시 세운다** — 스냅샷에 담기는 내용의
-            // 순서라 조각 경계에서 흐트러지면 안 된다. 종전 루프는 `characterIds` 차례로
-            // 돌며 각 캐릭터의 이력을 `year` 오름차순으로 붙였다(중복 id가 있으면 두 번
-            // 붙는 것까지 같다).
-            val byChar = SqlInChunks
-                .flat(characterIds.distinct(), reservedBinds = 1) {
-                    db.characterStateChangeDao().getChangesByCharacterIdsAndField(it, stateKey)
-                }
-                .groupBy { it.characterId }
-            for (charId in characterIds) {
-                byChar[charId]?.let { rows ->
-                    linkedStateChanges.addAll(rows.sortedBy { it.year })
-                }
-            }
-        }
-
         val characterCodes = HashMap<String, String>()
-        collectCharacterCodes(characterIds + linkedStateChanges.map { it.characterId }, characterCodes)
+        collectCharacterCodes(characterIds + lifeInfoEdits.map { it.characterId }, characterCodes)
         val novelCodes = HashMap<String, String>()
         for (id in novelIds) novelCode(id)?.let { novelCodes[id.toString()] = it }
         val fieldDefs = HashMap<String, FieldDefRef>()
-        for (id in (fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId }).distinct()) {
+        for (id in (fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId } +
+            lifeInfoEdits.flatMap { edit -> edit.values.orEmpty().map { it.fieldDefinitionId } }).distinct()) {
             fieldDefRef(id)?.let { fieldDefs[id.toString()] = it }
         }
 
@@ -776,7 +756,8 @@ class TrashRepository(
             characterIds = characterIds,
             novelIds = novelIds,
             relationshipChangeCodes = survivingChangeCodes,
-            linkedStateChanges = linkedStateChanges,
+            subjects = subjectFlags(participants) { it.characterId },
+            lifeInfoEdits = lifeInfoEdits.takeIf { it.isNotEmpty() },
             refs = EntityRefs(
                 universeCode = event.universeId?.let { universeCode(it) },
                 characters = characterCodes,
@@ -1941,6 +1922,9 @@ class TrashRepository(
     }
 
     /** 복원 계획 — 미리보기와 실제 복원이 **같은 해석 결과**를 쓰도록 한 곳에서 만든다. */
+    /** 되살릴 캐릭터가 다시 이어질 사건과, 정해 둔 당사자 여부. */
+    private data class EventLink(val eventId: Long, val isSubject: Boolean?)
+
     private data class CharacterPlan(
         val data: CharacterSnapshot,
         val novelId: Long?,
@@ -1950,7 +1934,7 @@ class TrashRepository(
         val colorOverrides: List<CharacterColorOverride>,
         val relationships: List<PlannedRelationship>,
         val memberships: List<FactionMembership>,
-        val eventIds: List<Long>,
+        val events: List<EventLink>,
         val temporalLinks: TemporalRestoreLinks,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
@@ -2209,13 +2193,14 @@ class TrashRepository(
             plannedMemberships.add(m.copy(factionId = newId))
         }
 
-        val plannedEvents = LinkedHashSet<Long>()
+        val plannedEvents = LinkedHashMap<Long, EventLink>()
         var skippedEvents = 0
         for (old in data.eventIds.orEmpty()) {
             val res = resolveEvent(old)
             val newId = res.id
             // 서로 다른 옛 id가 같은 사건으로 수렴하는 것은 유실이 아니라 병합이다 — 집계하지 않는다.
-            if (newId == null) skippedEvents++ else plannedEvents.add(newId)
+            if (newId == null) skippedEvents++
+            else plannedEvents.putIfAbsent(newId, EventLink(newId, data.eventSubjects?.get(old.toString())))
         }
 
         // 같은 코드의 캐릭터가 아직 살아 있는가 — **되돌리기 대상 판정은 code 단독으로만** 한다.
@@ -2269,7 +2254,7 @@ class TrashRepository(
             colorOverrides = resolvedOverrides.map { (row, id) -> row.copy(fieldDefinitionId = id) },
             relationships = plannedRelationships,
             memberships = plannedMemberships,
-            eventIds = plannedEvents.toList(),
+            events = plannedEvents.values.toList(),
             temporalLinks = temporalLinks,
             losses = RestoreLossCounts(
                 fieldValues = skippedFieldValues,
@@ -2454,9 +2439,10 @@ class TrashRepository(
             db.factionMembershipDao().insert(membership.copy(id = 0, characterId = targetId))
         }
 
-        for (eventId in plan.eventIds) {
-            db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(eventId, targetId))
+        for (link in plan.events) {
+            db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(link.eventId, targetId, link.isSubject))
         }
+        if (plan.events.isNotEmpty()) db.timelineDao().settleLifeSubjects()
 
         // 이름 은행 사용 표시 되붙이기 (B-3) — 캐릭터 행이 생긴 뒤라야 FK가 성립한다.
         // 사본을 만든 복원(REVIVE_AS_COPY, 동의 없는 REVERT 폴백)은 되붙이지도 세지도 않는다 —
@@ -3540,6 +3526,10 @@ class TrashRepository(
     // 복원 — 사건
     // ──────────────────────────────────────────────────────────────────────
 
+    /** 당사자인지 정한 연결만 적는다 — 빠진 연결은 미정으로 읽힌다. */
+    private fun subjectFlags(refs: List<TimelineCharacterCrossRef>, idOf: (TimelineCharacterCrossRef) -> Long): Map<String, Boolean>? =
+        refs.mapNotNull { ref -> ref.isSubject?.let { idOf(ref).toString() to it } }.toMap().takeIf { it.isNotEmpty() }
+
     private data class EventPlan(
         val snapshotId: Long,
         val data: EventSnapshot,
@@ -3547,11 +3537,13 @@ class TrashRepository(
         val fieldValues: List<EventFieldValue>,
         /** 값과 같은 필드 해석으로 치환된 사건의 색(v63) */
         val colorOverrides: List<EventColorOverride>,
-        val characterIds: List<Long>,
+        val participants: List<EventParticipant>,
         val novelIds: List<Long>,
         val changeCodes: List<String>,
-        /** 해석된 characterId로 치환된 출생/사망 이력 */
+        /** 해석된 characterId로 치환된 출생/사망 이력 — 옛 payload 전용 */
         val stateChanges: List<CharacterStateChange>,
+        /** 해석된 characterId·필드 id로 치환된 출생·사망 정보 */
+        val lifeInfoEdits: List<LifeInfoEdit>,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -3586,7 +3578,8 @@ class TrashRepository(
         val fieldRefs = refs?.fieldDefs.orEmpty()
         val fieldIndex = buildFieldDefIndex(
             oldIds = (values.map { it.fieldDefinitionId } +
-                data.colorOverrides.orEmpty().map { it.fieldDefinitionId }).distinct(),
+                data.colorOverrides.orEmpty().map { it.fieldDefinitionId } +
+                data.lifeInfoEdits.orEmpty().flatMap { edit -> edit.values.orEmpty().map { it.fieldDefinitionId } }).distinct(),
             refs = fieldRefs.values,
             session = session
         )
@@ -3626,7 +3619,7 @@ class TrashRepository(
 
         val charIds = data.characterIds.orEmpty()
         val charIndex = characterIndex(charIds, refs?.characters?.values.orEmpty(), session)
-        val plannedChars = LinkedHashSet<Long>()
+        val plannedChars = LinkedHashMap<Long, EventParticipant>()
         var lostChars = 0
         for (old in charIds) {
             val code = refs?.characters?.get(old.toString())
@@ -3636,7 +3629,8 @@ class TrashRepository(
                 ),
                 RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_CHARACTER, old, code)
             )
-            if (res.id == null) lostChars++ else plannedChars.add(res.id)
+            if (res.id == null) lostChars++
+            else plannedChars.putIfAbsent(res.id, EventParticipant(res.id, data.subjects?.get(old.toString())))
         }
 
         val novelIds = data.novelIds.orEmpty()
@@ -3686,6 +3680,36 @@ class TrashRepository(
             }
         }
 
+        // 사건과 함께 지운 출생·사망 정보. 캐릭터·필드를 못 찾은 몫은 유실로 센다.
+        val plannedLifeInfo = ArrayList<LifeInfoEdit>()
+        val lifeIndex = characterIndex(
+            data.lifeInfoEdits.orEmpty().map { it.characterId }, refs?.characters?.values.orEmpty(), session
+        )
+        for (edit in data.lifeInfoEdits.orEmpty()) {
+            val code = refs?.characters?.get(edit.characterId.toString())
+            val ownerId = tally.note(
+                SnapshotRefResolver.resolveByCode(
+                    edit.characterId, code, lifeIndex.codeById, lifeIndex.idByCode, lifeIndex.liveIds
+                ),
+                RestoreTally.pendingKeyOf(TrashSnapshot.TYPE_CHARACTER, edit.characterId, code)
+            ).id
+            if (ownerId == null) {
+                lostStateChanges++
+                continue
+            }
+            val edits = edit.values.orEmpty().mapNotNull { value ->
+                val fieldRef = fieldRefs[value.fieldDefinitionId.toString()]
+                tally.noteFieldDef(
+                    SnapshotRefResolver.resolveFieldDef(
+                        value.fieldDefinitionId, fieldRef, fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+                    ),
+                    fieldRef
+                ).id?.let { value.copy(fieldDefinitionId = it) }
+            }
+            lostValues += edit.values.orEmpty().size - edits.size
+            plannedLifeInfo.add(LifeInfoEdit(ownerId, edits, edit.changes.orEmpty()))
+        }
+
         val livingSame = data.event.code?.takeIf { it.isNotBlank() }
             ?.let { db.timelineDao().getEventByCode(it) != null } ?: false
 
@@ -3695,10 +3719,11 @@ class TrashRepository(
             universeId = universe.id,
             fieldValues = plannedValues,
             colorOverrides = plannedOverrides.map { (row, id) -> row.copy(fieldDefinitionId = id) },
-            characterIds = plannedChars.toList(),
+            participants = plannedChars.values.toList(),
             novelIds = plannedNovels.toList(),
             changeCodes = data.relationshipChangeCodes.orEmpty(),
             stateChanges = plannedStateChanges,
+            lifeInfoEdits = plannedLifeInfo,
             losses = RestoreLossCounts(
                 fieldValues = lostValues,
                 mergedFieldValues = mergedValues,
@@ -3742,8 +3767,8 @@ class TrashRepository(
         if (plan.colorOverrides.isNotEmpty()) {
             db.eventColorOverrideDao().upsertAll(plan.colorOverrides.map { it.copy(id = 0, eventId = newId) })
         }
-        for (characterId in plan.characterIds) {
-            db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(newId, characterId))
+        for (person in plan.participants) {
+            db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(newId, person.characterId, person.isSubject))
         }
         for (novelId in plan.novelIds) {
             db.timelineDao().insertEventNovelCrossRef(TimelineEventNovelCrossRef(newId, novelId))
@@ -3761,6 +3786,10 @@ class TrashRepository(
             db.characterStateChangeDao().insertAll(listOf(change.copy(id = 0, code = safeCode)))
             restoredStateChanges++
         }
+
+        val keptLifeInfo = plan.lifeInfoEdits.sumOf { restoreLifeInfo(it) }
+        // 당사자 구분이 없던 옛 항목은 되살린 기록의 날짜로 정한다.
+        db.timelineDao().settleLifeSubjects()
 
         // 사건이 지워질 때 SET_NULL로 끊긴 관계 변화 이력을 되붙인다.
         var lostChanges = 0
@@ -3780,8 +3809,49 @@ class TrashRepository(
             relinkedByCode = plan.relinkedByCode,
             // 파생 필드값(생년·나이·생존 여부)은 되돌리지 않는다 — 그 사이 사용자가 고쳤을 수
             // 있어 덮어쓰기가 되기 때문이다. 되살린 이력이 있으면 그 사실을 알린다.
-            restoredSemanticStateChanges = restoredStateChanges
+            restoredSemanticStateChanges = restoredStateChanges,
+            keptLifeInfo = keptLifeInfo
         )
+    }
+
+    /**
+     * 사건과 함께 지운 정보를 되돌린다. 지운 뒤 달라진 자리는 사용자가 고친 것이므로 두고 그 수를 돌려준다.
+     */
+    private suspend fun restoreLifeInfo(edit: LifeInfoEdit): Int {
+        val values = db.characterFieldValueDao()
+        val changes = db.characterStateChangeDao()
+        var kept = 0
+        for (value in edit.values.orEmpty()) {
+            val current = values.getValue(edit.characterId, value.fieldDefinitionId)
+            if (current?.value != value.after) {
+                if (current?.value != value.before) kept++
+                continue
+            }
+            when (val before = value.before) {
+                null -> values.deleteValue(edit.characterId, value.fieldDefinitionId)
+                else -> values.upsert(
+                    current?.copy(value = before)
+                        ?: CharacterFieldValue(characterId = edit.characterId, fieldDefinitionId = value.fieldDefinitionId, value = before)
+                )
+            }
+        }
+        for (change in edit.changes.orEmpty()) {
+            val current = SingletonStateChanges.pick(changes.getChangesByField(edit.characterId, change.fieldKey), change.fieldKey)
+            if (!LifeInfoEdit.sameContent(current, change.after)) {
+                if (!LifeInfoEdit.sameContent(current, change.before)) kept++
+                continue
+            }
+            val before = change.before
+            when {
+                before == null -> current?.let { changes.delete(it) }
+                current != null -> changes.update(before.copy(id = current.id, characterId = current.characterId, code = current.code))
+                else -> changes.insert(before.copy(
+                    id = 0, characterId = edit.characterId,
+                    code = before.code?.takeIf { changes.getChangeByCode(it) == null } ?: generateEntityCode()
+                ))
+            }
+        }
+        return kept
     }
 
     // ──────────────────────────────────────────────────────────────────────

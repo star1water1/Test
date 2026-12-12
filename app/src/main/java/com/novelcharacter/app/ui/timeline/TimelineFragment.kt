@@ -29,6 +29,7 @@ import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
@@ -358,12 +359,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             } else {
                 getString(R.string.event_delete_confirm, event.description)
             }
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.delete)
-                .setMessage(message)
-                .setPositiveButton(R.string.delete) { _, _ -> viewModel.deleteEvent(event) }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            val lifeInfo = viewModel.eventLifeInfo(event)
+            if (!isAdded) return@launch
+            EventDeleteDialog.show(requireContext(), event, message, lifeInfo) { viewModel.deleteEvent(event, it) }
         }
     }
 
@@ -925,17 +923,15 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         object : EventEditDialogFragment.DataProvider {
             override suspend fun getAllNovelsList(): List<Novel> = viewModel.getAllNovelsList()
             override suspend fun getAllCharactersList(): List<Character> = viewModel.getAllCharactersList()
-            override suspend fun getCharacterIdsForEvent(eventId: Long): List<Long> = viewModel.getCharacterIdsForEvent(eventId)
+            override suspend fun getParticipants(eventId: Long) = viewModel.eventParticipants(eventId)
             override suspend fun getNovelIdsForEvent(eventId: Long): List<Long> = viewModel.getNovelIdsForEvent(eventId)
             override suspend fun getEventFieldsForUniverse(universeId: Long?) = viewModel.getEventFieldsForUniverse(universeId)
             override suspend fun getEventFieldValuesForEvent(eventId: Long) = viewModel.getEventFieldValuesForEvent(eventId)
             override suspend fun insertEventField(field: com.novelcharacter.app.data.model.FieldDefinition) =
                 viewModel.insertEventField(field)
-            override fun insertEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) {
-                viewModel.insertEvent(event, characterIds, novelIds, fieldSubmission)
-            }
-            override fun updateEvent(event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>, fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission) {
-                viewModel.updateEvent(event, characterIds, novelIds, fieldSubmission)
+            override suspend fun getDateConflicts(draft: TimelineEventWriter.Draft) = viewModel.eventDateConflicts(draft)
+            override fun saveEvent(draft: TimelineEventWriter.Draft, shift: TimelineEventWriter.Shift?) {
+                viewModel.saveEvent(draft, shift)
             }
             override suspend fun getEventsInScope(novelIds: List<Long>, universeId: Long?): List<TimelineEvent> {
                 return when {
@@ -944,14 +940,6 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                     universeId != null -> viewModel.getEventsByUniverseList(universeId)
                     else -> viewModel.getAllEventsList()
                 }
-            }
-            override fun updateEventAndShiftOthers(
-                event: TimelineEvent, characterIds: List<Long>, novelIds: List<Long>,
-                shiftDirection: EventEditDialogFragment.ShiftDirection,
-                delta: Int, originalNovelIds: List<Long>, originalUniverseId: Long?,
-                fieldSubmission: com.novelcharacter.app.data.repository.EventFieldValueMerge.Submission
-            ) {
-                viewModel.updateEventAndShiftOthers(event, characterIds, novelIds, shiftDirection, delta, originalNovelIds, originalUniverseId, fieldSubmission)
             }
         }
 

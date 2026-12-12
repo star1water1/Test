@@ -73,12 +73,28 @@ interface TimelineDao {
     suspend fun deleteCrossRef(crossRef: TimelineCharacterCrossRef)
 
     @Transaction
-    suspend fun replaceEventCharacters(eventId: Long, characterIds: List<Long>) {
+    suspend fun replaceEventParticipants(eventId: Long, participants: List<TimelineCharacterCrossRef>) {
         deleteCrossRefsByEvent(eventId)
-        characterIds.forEach { characterId ->
-            insertCrossRef(TimelineCharacterCrossRef(eventId, characterId))
-        }
+        participants.forEach { insertCrossRef(it.copy(eventId = eventId)) }
     }
+
+    /**
+     * 당사자인지 정하지 않은 탄생·사망 사건의 인물 중, 기록된 출생·사망 날짜가 사건과 어긋나지 않는
+     * 인물을 당사자로 확정한다. 나머지는 사용자가 정할 때까지 그대로 둔다.
+     * 당사자 구분이 없던 파일·휴지통 항목을 들인 뒤에 부른다(70→71 이행과 같은 판정이다).
+     */
+    @Query("""
+        UPDATE timeline_character_cross_ref SET isSubject = 1
+        WHERE isSubject IS NULL AND EXISTS (
+            SELECT 1 FROM timeline_events e INNER JOIN character_state_changes s
+                ON s.characterId = timeline_character_cross_ref.characterId
+                AND s.fieldKey = CASE e.eventType WHEN 'birth' THEN '__birth' ELSE '__death' END
+            WHERE e.id = timeline_character_cross_ref.eventId AND e.eventType IN ('birth', 'death')
+                AND s.year = e.year AND (s.month IS NULL OR e.month IS NULL OR s.month = e.month)
+                AND (s.day IS NULL OR e.day IS NULL OR s.day = e.day)
+        )
+    """)
+    suspend fun settleLifeSubjects(): Int
 
     @Query("DELETE FROM timeline_character_cross_ref WHERE eventId = :eventId")
     suspend fun deleteCrossRefsByEvent(eventId: Long)
@@ -89,8 +105,8 @@ interface TimelineDao {
     @Query("SELECT * FROM timeline_character_cross_ref")
     suspend fun getAllCrossRefs(): List<TimelineCharacterCrossRef>
 
-    @Query("SELECT eventId FROM timeline_character_cross_ref WHERE characterId = :characterId")
-    suspend fun getEventIdsForCharacter(characterId: Long): List<Long>
+    @Query("SELECT * FROM timeline_character_cross_ref WHERE characterId = :characterId")
+    suspend fun getCrossRefsByCharacter(characterId: Long): List<TimelineCharacterCrossRef>
 
     data class CharacterEventRole(val eventId: Long, val fromRecord: Boolean)
 
