@@ -110,17 +110,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         setSelectedYear(moved)
     }
 
-    init {
-        allEvents.observeForever(placementObserver)
-        allEvents.observeForever(densityObserver)
-        // 저장된 작품 필터의 novelEventIds 캐시 초기 로딩
-        _filterNovelId.value?.let { nid ->
-            viewModelScope.launch {
-                _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
-            }
-        }
-    }
-
     // ===== Zoom Level Management =====
     private val _zoomLevel = MutableLiveData(prefs.getInt("zoom_level", 4).coerceIn(1, 5))
     val zoomLevel: LiveData<Int> = _zoomLevel
@@ -145,6 +134,18 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         val next = !isDescending()
         _sortDescending.value = next
         prefs.edit().putBoolean(TimelineDisplayOrder.PREF_KEY_DESCENDING, next).apply()
+    }
+
+    // 다시 연 화면에서는 이미 읽어 둔 사건이 등록 즉시 배달된다. 관측자가 읽는 값은 모두 이 위에 있어야 한다.
+    init {
+        allEvents.observeForever(placementObserver)
+        allEvents.observeForever(densityObserver)
+        // 저장된 작품 필터의 novelEventIds 캐시 초기 로딩
+        _filterNovelId.value?.let { nid ->
+            viewModelScope.launch {
+                _novelEventIds.value = timelineRepository.getEventIdsByNovel(nid).toSet()
+            }
+        }
     }
 
     // 소설 필터에 연동된 캐릭터 목록
