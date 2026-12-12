@@ -85,6 +85,11 @@ class PdfExporter(private val context: Context) {
         }.groupBy({ it.eventId }, { it.novelId })
         val nameBank = if (config.includeNameBank) db.nameBankDao().getAllNamesList() else emptyList()
 
+        // 프로필 값이 기준연도의 기록과 다르거나 정해지지 않은 항목은 그 사정을 값 옆에 적는다(설계 temporal 11.1).
+        val recordNotes = if (config.includeProfiles) com.novelcharacter.app.data.repository.TemporalRecordRepository(db)
+            .readProfiles(characterIds).groupBy { it.target.characterId }
+            .mapValues { com.novelcharacter.app.data.repository.ProfileRecordNotes.of(it.value) } else emptyMap()
+
         return buildString {
             append("""
 <!DOCTYPE html>
@@ -164,6 +169,9 @@ class PdfExporter(private val context: Context) {
                 for (char in characters) {
                     append("<div class='profile-card'>")
                     append("<div class='profile-name'>${escHtml(char.name)}</div>")
+                    val records = recordNotes[char.id]
+                    records?.year?.let { append("<div class='profile-sub'>작품 기준연도 ${it}년</div>") }
+                    records?.name?.let { append("<div class='profile-sub'>${escHtml(it)}</div>") }
                     if (char.firstName.isNotBlank() || char.lastName.isNotBlank()) {
                         val fullName = listOf(char.lastName, char.firstName).filter { it.isNotBlank() }.joinToString(" ")
                         append("<div class='profile-sub'>${escHtml(fullName)}</div>")
@@ -208,7 +216,9 @@ class PdfExporter(private val context: Context) {
                     if (orderedFieldValues.isNotEmpty()) {
                         append("<table>")
                         for ((fd, fv) in orderedFieldValues) {
-                            append("<tr><td>${escHtml(fd.name)}</td><td>${escHtml(fv.value)}</td></tr>")
+                            append("<tr><td>${escHtml(fd.name)}</td><td>${escHtml(fv.value)}")
+                            records?.fields?.get(fd.id)?.let { (_, note) -> append("<div class='profile-sub'>${escHtml(note)}</div>") }
+                            append("</td></tr>")
                         }
                         append("</table>")
                     }

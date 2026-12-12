@@ -159,6 +159,14 @@
             android:valueTo="100.0"
             android:contentDescription="@string/graph_year_slider" />
 
+        <TextView
+            android:id="@+id/graphNameNotice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAppearance="@style/TextAppearance.App.Caption"
+            android:textColor="@color/text_secondary"
+            android:visibility="gone" />
+
     </LinearLayout>
 
     <!-- Stats bar -->

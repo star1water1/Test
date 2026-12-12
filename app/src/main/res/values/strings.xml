@@ -1497,6 +1497,10 @@
     <string name="graph_no_scope_relationships">이 작품·세계관 범위에 관계가 없습니다</string>
     <string name="graph_summary_mode">관계가 많은 %1$d명까지 그렸습니다 — 나머지 %2$d명은 접었습니다.</string>
     <string name="graph_filter_hint">관계 유형 필터</string>
+    <string name="graph_recorded_names">시점 기록의 이름 %1$d명</string>
+    <string name="graph_recorded_names_undecided">시점 기록의 이름 %1$d명 · 정해지지 않아 지금 이름으로 표시 %2$d명</string>
+    <string name="graph_names_own_calendar">이름은 작품마다 연결된 달력의 연도로 읽습니다.</string>
+    <string name="graph_name_with_current">%1$s (지금 이름 %2$s)</string>
     <string name="graph_node_count">노드: %d개</string>
     <string name="graph_edge_count">관계: %d개</string>
     <string name="graph_edge_count_plain">관계: %1$d개 · 세력 자동 %2$d개는 선만</string>

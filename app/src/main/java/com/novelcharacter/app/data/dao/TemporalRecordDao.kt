@@ -146,6 +146,9 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_attribute_records ORDER BY code")
     abstract suspend fun allRecords(): List<TemporalAttributeRecord>
 
+    @Query("SELECT * FROM temporal_attribute_records WHERE aspect = 'NAME' AND withdrawn = 0 AND characterId IS NOT NULL ORDER BY code")
+    abstract suspend fun activeNameRecords(): List<TemporalAttributeRecord>
+
     @Query("SELECT * FROM temporal_calendars WHERE code = :code")
     abstract suspend fun calendar(code: String): TemporalCalendar?
 
@@ -156,6 +159,9 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_novel_calendars WHERE novelId = :novelId")
     abstract suspend fun novelCalendar(novelId: Long): TemporalNovelCalendar?
+
+    @Query("SELECT * FROM temporal_novel_calendars")
+    abstract suspend fun allNovelCalendars(): List<TemporalNovelCalendar>
 
     @Query("""
         SELECT novels.code AS novelCode, temporal_novel_calendars.calendarCode, temporal_novel_calendars.revision

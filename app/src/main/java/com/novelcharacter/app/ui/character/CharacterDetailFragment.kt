@@ -1132,10 +1132,12 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
                             )?.let { com.novelcharacter.app.util.CharacterImageLoader.decodeThumbnail(it, getAppDir(), 1024) }
                         }
 
+                        val records = com.novelcharacter.app.data.repository.ProfileRecordNotes.of(
+                            TemporalRecordRepository(app.database).readProfiles(listOf(characterId)))
                         val config = CharacterCardRenderer.CardConfig(theme = selectedTheme)
                         val renderer = CharacterCardRenderer(requireContext())
                         val cardBitmap = withContext(Dispatchers.Default) {
-                            renderer.render(character, fieldValues, fieldDefs, relationships, charBitmap, config)
+                            renderer.render(character, fieldValues, fieldDefs, relationships, charBitmap, config, records)
                         }
 
                         // Save to cache/exports and share

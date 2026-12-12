@@ -257,7 +257,9 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val recorded: String?,
         val gap: ProfileGap?,
         /** The value last placed on the profile, or null when this item does not follow its records. */
-        val applied: String?
+        val applied: String?,
+        /** Why nothing definite is recorded at [year], for readers that pass the reason on. Null once [recorded] is known. */
+        val result: TemporalFieldResolver.Result? = null
     ) {
         val follows: Boolean get() = applied != null
         val matches: Boolean get() = recorded != null && same(recorded, profile)
@@ -1130,6 +1132,40 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         readProfiles(listOf(target), dao.profileLinksFor(listOf(target.characterId))).singleOrNull()
     }
 
+    /** Every item of this character that has records, beside its profile value. */
+    suspend fun readProfiles(characterIds: List<Long>): List<ProfileReading> = db.withTransaction {
+        val records = SqlInChunks.flat(characterIds.distinct(), query = dao::recordsForCharacters).filterNot { it.withdrawn }
+            .filterNot { it.aspect == TemporalAspect.FIELD && it.fieldDefinitionId == null }
+        readProfiles(records.map { it.target() }.distinct(), SqlInChunks.flat(characterIds.distinct(), query = dao::profileLinksFor))
+    }
+
+    /** The recorded names of every character, read once: a slider then asks for any year without the database. */
+    suspend fun recordedNames(): RecordedNames = db.withTransaction {
+        val records = dao.activeNameRecords().groupBy { checkNotNull(it.characterId) }
+        val calendars = dao.allNovelCalendars().associate { it.novelId to it.calendarCode }
+        val characters = SqlInChunks.flat(records.keys, query = db.characterDao()::getCharactersByIds)
+        val graph = Graph(dao.allBases().associateBy { it.code }, dao.allOrderLinks().filterNotTo(linkedSetOf()) { it.withdrawn })
+        RecordedNames(graph, characters.associate { it.id to (calendars[it.novelId] to records.getValue(it.id)) })
+    }
+
+    /** Answers in each character's own novel calendar. A character whose novel has none stays undecided. */
+    class RecordedNames internal constructor(
+        private val graph: Graph, private val items: Map<Long, Pair<String?, List<TemporalAttributeRecord>>>
+    ) {
+        val years: List<Int> = items.values.flatMap { (calendar, records) ->
+            records.mapNotNull { record -> graph.bases[record.basisCode]?.takeIf { it.calendarCode == calendar }?.year }
+        }
+
+        fun calendars(characterIds: Collection<Long>): Set<String> = characterIds.mapNotNullTo(hashSetOf()) { items[it]?.first }
+
+        /** The main name, as a profile holds it, of each character with a recorded one; null where the records leave this year undecided. */
+        fun at(year: Int): Map<Long, String?> = items.mapValues { (_, item) ->
+            val (calendar, records) = item
+            val result = calendar?.let { graph.resolve(Boundary.PeriodEnd(it, Date(year)), records, TemporalSubject.NAME.valueKey()) }
+            (((result as? TemporalFieldResolver.Result.Determined)?.value as? Value.Text)?.raw)?.let(TemporalName::parse)?.forProfile()?.name
+        }
+    }
+
     /** Also answers a held value: the reviewed record replaces what the author had typed. */
     suspend fun followRecords(reviewed: ProfileReading) = db.withTransaction {
         val live = readProfile(reviewed.target)
@@ -1193,7 +1229,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 placed == null -> ProfileGap.IMAGE_MISSING
                 else -> null
             }
-            ProfileReading(target, subject, novel?.standardYear, profile, placed, gap, applied[character.id to subject.id])
+            ProfileReading(target, subject, novel?.standardYear, profile, placed, gap, applied[character.id to subject.id],
+                result.takeIf { placed == null })
         }
     }
 
@@ -1609,7 +1646,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         return Graph(SqlInChunks.flat(visited, query = dao::bases).associateBy { it.code }, links)
     }
 
-    private class Graph(val bases: Map<String, TemporalBasis>, val links: Set<TemporalOrderLink>) {
+    internal class Graph(val bases: Map<String, TemporalBasis>, val links: Set<TemporalOrderLink>) {
         val basisCodes: Set<String> get() = bases.keys
 
         fun withBasis(basis: TemporalBasis) = Graph(bases + (basis.code to basis), links)

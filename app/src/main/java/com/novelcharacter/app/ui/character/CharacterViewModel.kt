@@ -193,6 +193,17 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         beforeWrite: suspend () -> Unit = {}) =
         formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors, beforeWrite)
 
+    /** AI에 함께 전할 시점 기록의 사정. null은 조회 실패다 — '없음'과 가른다. */
+    internal suspend fun getRecordNotes(characterId: Long): com.novelcharacter.app.data.repository.ProfileRecordNotes? = try {
+        com.novelcharacter.app.data.repository.ProfileRecordNotes.of(
+            com.novelcharacter.app.data.repository.TemporalRecordRepository(app.database).readProfiles(listOf(characterId)))
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.e("CharacterViewModel", "Failed to read record notes", e)
+        null
+    }
+
     /** 폼이 고친 항목만 쓰게 하는 비교 — PC 폼과 같은 클래스다. */
     val formMerger by lazy {
         com.novelcharacter.app.data.repository.CharacterFormMerger(characterRepository, novelRepository, universeRepository, formFields)

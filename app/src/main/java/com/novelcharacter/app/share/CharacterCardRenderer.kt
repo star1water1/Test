@@ -27,13 +27,15 @@ class CharacterCardRenderer(private val context: Context) {
         val borderColor: Int? = null
     )
 
-    fun render(
+    internal fun render(
         character: Character,
         fieldValues: List<CharacterFieldValue>,
         fieldDefinitions: List<FieldDefinition>,
         relationships: List<Pair<String, String>>, // name to type
         characterBitmap: Bitmap?,
-        config: CardConfig
+        config: CardConfig,
+        /** 프로필 값이 기준연도의 기록과 다르거나 정해지지 않은 사정 — 값 아래에 작게 적는다. */
+        records: com.novelcharacter.app.data.repository.ProfileRecordNotes = com.novelcharacter.app.data.repository.ProfileRecordNotes.NONE
     ): Bitmap {
         val w = config.ratio.widthPx
         val h = config.ratio.heightPx
@@ -91,6 +93,20 @@ class CharacterCardRenderer(private val context: Context) {
         canvas.drawText(character.name, w / 2f, yOffset + 42f, namePaint)
         yOffset += 52f
 
+        val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.textSecondary
+            textSize = 17f
+        }
+        fun note(text: String, x: Float, y: Float, width: Float) = canvas.drawText(
+            android.text.TextUtils.ellipsize("· $text", android.text.TextPaint(notePaint), width, android.text.TextUtils.TruncateAt.END).toString(),
+            x, y, notePaint)
+        records.name?.let {
+            notePaint.textAlign = Paint.Align.CENTER
+            note(it, w / 2f, yOffset + 20f, w - margin * 2)
+            notePaint.textAlign = Paint.Align.LEFT
+            yOffset += 28f
+        }
+
         // Full name (firstName + lastName)
         if (character.firstName.isNotBlank() || character.lastName.isNotBlank()) {
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -147,6 +163,10 @@ class CharacterCardRenderer(private val context: Context) {
             canvas.drawText("${fd.name}:", margin, yOffset + 20f, labelPaint)
             canvas.drawText(value, margin + 180f, yOffset + 20f, fieldPaint)
             yOffset += 28f
+            records.fields[fd.id]?.let { (_, text) ->
+                note(text, margin + 180f, yOffset + 14f, w - margin * 2 - 180f)
+                yOffset += 24f
+            }
         }
 
         // Relationships
@@ -176,7 +196,7 @@ class CharacterCardRenderer(private val context: Context) {
             textSize = 16f
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("NovelCharacter", w / 2f, h - 12f, footerPaint)
+        canvas.drawText(records.year?.let { "작품 기준연도 ${it}년 · NovelCharacter" } ?: "NovelCharacter", w / 2f, h - 12f, footerPaint)
 
         return bitmap
     }
