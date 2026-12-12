@@ -3,6 +3,7 @@ package com.novelcharacter.app.data.repository
 import com.novelcharacter.app.data.dao.TimelineFactDao
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FactionMembership
+import com.novelcharacter.app.util.FactionStanding
 import com.novelcharacter.app.util.SingletonStateChanges
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -41,7 +42,7 @@ internal data class TimelineFact(
             (join != null && join > years.last) || (leave != null && leave < years.first) -> false
             (join != null && join in years) || (leave != null && leave in years) -> true
             // 남은 것은 범위 앞에서 가입했거나 범위 뒤에 탈퇴한 소속이다. 다른 쪽 끝을 알아야 걸친다고 할 수 있다.
-            else -> (join != null && (leave != null || span.leaveType == null)) || undecided
+            else -> (join != null && (leave != null || FactionStanding.isCurrent(span))) || undecided
         }
     }
 
