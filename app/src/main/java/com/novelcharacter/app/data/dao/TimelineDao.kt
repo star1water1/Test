@@ -87,6 +87,10 @@ interface TimelineDao {
      * 인물을 당사자로 확정한다. 나머지는 사용자가 정할 때까지 그대로 둔다.
      * 당사자 구분이 없던 파일·휴지통 항목을 들인 뒤에 부른다(70→71 이행과 같은 판정이다).
      */
+    // SQL 쌍둥이: TimelineEvent.TYPE_BIRTH
+    // SQL 쌍둥이: TimelineEvent.TYPE_DEATH
+    // SQL 쌍둥이: CharacterStateChange.KEY_BIRTH
+    // SQL 쌍둥이: CharacterStateChange.KEY_DEATH
     @Query("""
         UPDATE timeline_character_cross_ref SET isSubject = 1
         WHERE isSubject IS NULL AND EXISTS (
