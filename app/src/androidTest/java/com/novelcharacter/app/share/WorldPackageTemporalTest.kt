@@ -20,6 +20,8 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.data.repository.TemporalName
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
@@ -29,6 +31,8 @@ import java.io.File
 import java.util.UUID
 import java.util.zip.ZipFile
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -208,6 +212,73 @@ class WorldPackageTemporalTest {
             extract.deleteRecursively()
             file?.parentFile?.deleteRecursively()
             plainFile?.parentFile?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun namesAndPastImagesTravelWithTheirFiles() = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val repo = TemporalRecordRepository(db)
+        val oldTime = repo.backupSnapshot()
+        val oldFiles = context.filesDir.listFiles().orEmpty().toSet()
+        val worlds = mutableListOf<Long>()
+        val extract = File(context.cacheDir, "temporal-images-$suffix").apply { mkdirs() }
+        val packages = mutableListOf<File>()
+        try {
+            val current = File(context.filesDir, "char_current_$suffix.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val past = File(context.filesDir, "char_past_$suffix.png").apply { writeBytes(byteArrayOf(4, 5, 6, 7)) }
+            val worldId = db.universeDao().insert(Universe(name = "Images $suffix", code = "images-$suffix")).also(worlds::add)
+            val work = db.novelDao().insert(Novel(title = "Images", universeId = worldId))
+            val character = db.characterDao().insert(Character(name = "Flame", novelId = work,
+                imagePaths = JSONArray(listOf(current.absolutePath)).toString()))
+            val clock = "image-clock-$suffix"
+            repo.applyNovelCalendar(repo.planNovelCalendar(work, CalendarSelection.Create(TemporalCalendar(clock, "Clock"))))
+            val image = Target(character, TemporalSubject.IMAGE)
+            val name = TemporalName("Ignis", "Ig", "nis").encode()
+            repo.create("image-past-$suffix", image, Kind.OBSERVATION, Content(Time.PeriodEnd(clock, Date(1)), Value.Text(past.absolutePath)))
+            repo.create("image-now-$suffix", image, Kind.OBSERVATION, Content(Time.PeriodEnd(clock, Date(2)), Value.Text(current.absolutePath)))
+            repo.create("name-$suffix", Target(character, TemporalSubject.NAME), Kind.CHANGE,
+                Content(Time.PeriodEnd(clock, Date(1)), Value.Text(name)))
+
+            val reader = WorldPackageImporter(context)
+            val folders = mutableMapOf<WorldPackageContents, File>()
+            suspend fun exported(images: Boolean): WorldPackageContents {
+                val folder = File(extract, "images-$images").apply { mkdirs() }
+                val result = WorldPackageExporter(context, db).export(WorldPackageExporter.ExportConfig(worldId, includeImages = images))
+                packages.add(result.file)
+                return (reader.read(result.file, folder) as WorldPackageImporter.ReadResult.Ok).contents.also { folders[it] = folder }
+            }
+            val contents = exported(images = true)
+            assertEquals(WorldPackageEntries.CHARACTER_ASPECT_SCHEMA_VERSION, contents.manifest.schemaVersion)
+            // The current image already travels with the character.
+            assertEquals(listOf(past.absolutePath), contents.temporal?.images)
+
+            suspend fun copyOf(source: WorldPackageContents): Map<Int?, File> {
+                val copied = reader.import(source, WorldPackageImporter.Mode.AS_NEW, null, folders.getValue(source), emptySet())
+                val world = db.universeDao().getAllUniversesList().single { it.name == copied.universeName }.also { worlds.add(it.id) }
+                val owner = db.characterDao().getCharactersByUniverseList(world.id).single()
+                val history = repo.history(owner.id)
+                assertEquals(Value.Text(name), history.single { it.subject == TemporalSubject.NAME }.entries.single().value)
+                val recorded = history.single { it.subject == TemporalSubject.IMAGE }.entries
+                    .associate { it.basis.year to File((it.value as Value.Text).raw) }
+                if (source === contents) assertEquals(listOf(recorded.getValue(2).path), JSONArray(owner.imagePaths).let { paths ->
+                    List(paths.length()) { paths.getString(it) }
+                })
+                return recorded
+            }
+            val copied = copyOf(contents)
+            assertNotEquals(past.path, copied.getValue(1).path)
+            assertArrayEquals(past.readBytes(), copied.getValue(1).readBytes())
+            assertArrayEquals(current.readBytes(), copied.getValue(2).readBytes())
+
+            // Without images the evidence still arrives, and nothing else takes the missing file's place.
+            val textOnly = exported(images = false)
+            assertEquals(past.name, copyOf(textOnly).getValue(1).name)
+        } finally {
+            removeFixture(worlds, emptyList(), oldTime, repo)
+            extract.deleteRecursively()
+            packages.forEach { it.parentFile?.deleteRecursively() }
+            context.filesDir.listFiles().orEmpty().filter { it !in oldFiles && it.isFile && it.name.startsWith("char_") }.forEach { it.delete() }
         }
     }
 

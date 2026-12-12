@@ -2,18 +2,41 @@ package com.novelcharacter.app.ui.character
 
 import android.content.Context
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.repository.TemporalName
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Reason
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import java.io.File
 
-internal fun Context.temporalValueLabel(value: Value): String = when (value) {
-    is Value.Text -> value.raw.ifEmpty { getString(R.string.temporal_history_value_empty_text) }
+internal fun Context.temporalSubjectLabel(aspect: TemporalAspect, fieldName: String?): String = when (aspect) {
+    TemporalAspect.FIELD -> fieldName.orEmpty()
+    TemporalAspect.NAME -> getString(R.string.character_name)
+    TemporalAspect.IMAGE -> getString(R.string.temporal_subject_image)
+}
+
+internal fun Context.temporalSubjectLabel(subject: TemporalSubject): String =
+    temporalSubjectLabel(subject.aspect, subject.definition?.name)
+
+/** File names are random, so a short ending is enough to tell two images apart in text. */
+internal fun Context.temporalImageLabel(path: String): String {
+    val mark = File(path).nameWithoutExtension.takeLast(6)
+    return getString(if (File(path).exists()) R.string.temporal_image_value else R.string.temporal_image_value_missing, mark)
+}
+
+internal fun Context.temporalValueLabel(value: Value, aspect: TemporalAspect): String = when (value) {
+    is Value.Text -> when (aspect) {
+        TemporalAspect.FIELD -> value.raw
+        TemporalAspect.NAME -> TemporalName.parse(value.raw)?.displayName ?: value.raw
+        TemporalAspect.IMAGE -> temporalImageLabel(value.raw)
+    }.ifEmpty { getString(R.string.temporal_history_value_empty_text) }
     Value.Unknown -> getString(R.string.temporal_history_value_unknown)
     Value.Clear -> getString(R.string.temporal_history_value_clear)
     Value.NoRecord -> getString(R.string.temporal_history_value_no_record)
@@ -61,17 +84,19 @@ internal class TemporalEvidenceText(private val context: Context, items: List<Hi
         boundary(BoundaryReference(link.laterBasisCode, link.laterPhase)))
 }
 
-internal fun Context.temporalResultLabel(result: Result): String = when (result) {
-    is Result.Determined -> temporalValueLabel(result.value)
+internal fun Context.temporalResultLabel(result: Result, aspect: TemporalAspect): String = when (result) {
+    is Result.Determined -> temporalValueLabel(result.value, aspect)
     is Result.OrderUnknown -> (listOf(getString(R.string.temporal_history_order_unknown)) +
-        result.alternatives.map { temporalValueLabel(it.value) }).joinToString("\n")
+        result.alternatives.map { temporalValueLabel(it.value, aspect) }).joinToString("\n")
     is Result.Conflict -> (listOf(getString(R.string.temporal_history_conflict)) +
-        result.claims.values.flatten().map { temporalValueLabel(it.value) }.distinct() +
-        result.possibleValues.map { getString(R.string.temporal_history_alternative, temporalValueLabel(it.value)) })
+        result.claims.values.flatten().map { temporalValueLabel(it.value, aspect) }.distinct() +
+        result.possibleValues.map { getString(R.string.temporal_history_alternative, temporalValueLabel(it.value, aspect)) })
         .joinToString("\n")
-    is Result.Unsupported -> getString(when (result.reason) {
-        Reason.UNRESOLVED_CONTEXT -> R.string.temporal_history_unresolved
-        Reason.DIFFERENT_CALENDAR -> R.string.temporal_history_different_calendar
-        Reason.CONTRADICTORY_ORDER -> R.string.temporal_history_contradiction
-    })
+    is Result.Unsupported -> temporalProblemLabel(result)
 }
+
+internal fun Context.temporalProblemLabel(problem: Result.Unsupported): String = getString(when (problem.reason) {
+    Reason.UNRESOLVED_CONTEXT -> R.string.temporal_history_unresolved
+    Reason.DIFFERENT_CALENDAR -> R.string.temporal_history_different_calendar
+    Reason.CONTRADICTORY_ORDER -> R.string.temporal_history_contradiction
+})

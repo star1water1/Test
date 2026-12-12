@@ -2,12 +2,21 @@ package com.novelcharacter.app.share
 
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
 import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.TemporalAspect
 
 /** A world's records and the dates and ordering links used by those records. */
 data class WorldPackageTemporal(
     val snapshot: TemporalBackupSnapshot,
-    val detachedFieldLinks: Int
+    val detachedFieldLinks: Int,
+    /** Recorded images outside the characters' current lists, in the order of their `images/temporal_*` entries. */
+    val images: List<String>? = null
 ) {
+    val schemaVersion: Int get() = when {
+        snapshot.hasCharacterAspects -> WorldPackageEntries.CHARACTER_ASPECT_SCHEMA_VERSION
+        !snapshot.eventReferences.isNullOrEmpty() -> WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION
+        else -> WorldPackageEntries.TEMPORAL_SCHEMA_VERSION
+    }
+
     data class Summary(
         val records: Int, val orderLinks: Int, val referenceOnlyBases: Int, val detachedFieldLinks: Int,
         val unresolvedEventReferences: Int = 0
@@ -22,9 +31,11 @@ data class WorldPackageTemporal(
     internal fun requireScope(contents: WorldPackageContents) {
         snapshot.requireValid()
         require(!snapshot.isEmpty)
-        require((contents.manifest.schemaVersion >= WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION) ==
-            !snapshot.eventReferences.isNullOrEmpty())
-        require(detachedFieldLinks in 0..snapshot.records.count { it.fieldReference == null })
+        require(contents.manifest.schemaVersion == schemaVersion)
+        require(images.orEmpty().let { it.size == it.distinct().size && snapshot.imagePaths.containsAll(it) })
+        require(detachedFieldLinks in 0..snapshot.records.count {
+            it.fieldReference == null && it.fact.aspect == TemporalAspect.FIELD
+        })
         val universeCode = contents.universe.code
         require(universeCode.isNotBlank())
         val novelsByCode = contents.novels.groupBy { it.code }

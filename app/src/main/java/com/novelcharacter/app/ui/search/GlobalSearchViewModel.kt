@@ -4,11 +4,13 @@ import android.app.Application
 import androidx.lifecycle.*
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.dao.TemporalRecordDao
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.FieldFilter
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.SearchPreset
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.TemporalName
 import androidx.room.InvalidationTracker
 import com.novelcharacter.app.util.EpochMemo
 import com.novelcharacter.app.util.Event
@@ -23,7 +25,8 @@ import com.novelcharacter.app.data.model.FieldType
 
 sealed class SearchResultItem {
     data class SectionHeader(val title: String) : SearchResultItem()
-    data class CharacterResult(val character: Character) : SearchResultItem()
+    /** [recordedName] explains a result whose current names do not contain the query. */
+    data class CharacterResult(val character: Character, val recordedName: String? = null) : SearchResultItem()
     data class EventResult(val event: TimelineEvent) : SearchResultItem()
     data class NovelResult(val novel: Novel) : SearchResultItem()
 }
@@ -118,7 +121,8 @@ class GlobalSearchViewModel(application: Application) : AndroidViewModel(applica
     private data class RawResults(
         val chars: List<Character>,
         val events: List<TimelineEvent>,
-        val novels: List<Novel>
+        val novels: List<Novel>,
+        val recordedNames: List<TemporalRecordDao.RecordedName> = emptyList()
     )
 
     // blank query일 때만 필터 활성이 base에 영향을 준다(전체 캐릭터를 불러와 걸러야 하므로).
@@ -147,11 +151,14 @@ class GlobalSearchViewModel(application: Application) : AndroidViewModel(applica
         }
         val eventSrc = if (query.isNotBlank()) timelineRepository.searchEvents(query) else MutableLiveData(emptyList())
         val novelSrc = if (query.isNotBlank()) novelRepository.searchNovels(query) else MutableLiveData(emptyList())
+        val nameSrc = if (query.isNotBlank()) characterRepository.searchRecordedNames(query) else MutableLiveData(emptyList())
+        var names: List<TemporalRecordDao.RecordedName> = emptyList()
         var chars: List<Character> = emptyList()
         var events: List<TimelineEvent> = emptyList()
         var novels: List<Novel> = emptyList()
-        fun emit() { mediator.value = RawResults(chars, events, novels) }
+        fun emit() { mediator.value = RawResults(chars, events, novels, names) }
         mediator.addSource(charSrc) { chars = it; emit() }
+        mediator.addSource(nameSrc) { names = it; emit() }
         mediator.addSource(eventSrc) { events = it; emit() }
         mediator.addSource(novelSrc) { novels = it; emit() }
         mediator
@@ -255,7 +262,12 @@ class GlobalSearchViewModel(application: Application) : AndroidViewModel(applica
         // tag 정렬 모드는 캐릭터만 표시
         if (rankedChars.isNotEmpty()) {
             items.add(SearchResultItem.SectionHeader(appContext.getString(R.string.section_header_format, appContext.getString(R.string.tab_characters), rankedChars.size)))
-            items.addAll(rankedChars.map { SearchResultItem.CharacterResult(it) })
+            val recordedNames = raw.recordedNames.groupBy({ it.characterId }) { it.rawText }
+            items.addAll(rankedChars.map { c ->
+                val byCurrentName = listOf(c.name, c.anotherName, c.firstName, c.lastName).any { it.contains(query, ignoreCase = true) }
+                SearchResultItem.CharacterResult(c, recordedNames[c.id].orEmpty().takeUnless { byCurrentName }
+                    ?.firstNotNullOfOrNull(TemporalName::parse)?.displayName)
+            })
         }
         if (sort != SearchPreset.SORT_TAG) {
             if (rankedEvents.isNotEmpty()) {

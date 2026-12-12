@@ -1217,6 +1217,10 @@ class ExcelImporter(context: Context) {
                             com.novelcharacter.app.data.repository.DuelRepository(db)
                                 .followImageRenames(imagePathRemap.filter { (old, new) -> old != new })
                         }
+                        runCatching {
+                            com.novelcharacter.app.util.TemporalImageRecords
+                                .followRenames(db, imagePathRemap.filter { (old, new) -> old != new })
+                        }
                     }
                 }
 

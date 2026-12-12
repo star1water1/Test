@@ -323,8 +323,10 @@ class WorldPackageImporter(context: Context) {
         //     옛 경로가 그대로 들어 있으므로 **제자리 대응**으로 담는다.
         // 담기지 않은 경로(장을 못 찾았거나 이미지 미포함 패키지)는 그래서 미해석이 되고,
         // 매퍼가 그 판을 세어 알린다 — 조용히 남의 그림에 붙는 것보다 낫다.
+        // 시점 기록만 쓰는 과거 이미지도 같은 표로 새 위치를 찾는다.
+        val recordImagePaths = restoreImagePaths(contents.temporal?.images?.let(gson::toJson), WorldPackageImages.TEMPORAL_PREFIX)
         val imagePathRemap = HashMap<String, String>()
-        for (restored in charImagePaths.values) {
+        for (restored in charImagePaths.values + recordImagePaths) {
             imagePathRemap.putAll(restored.renames)
             for (path in com.novelcharacter.app.util.CharacterRepresentativeImage.paths(restored.json)) {
                 imagePathRemap.putIfAbsent(path, path)
@@ -845,7 +847,8 @@ class WorldPackageImporter(context: Context) {
                     val temporalFields = contents.fieldDefinitions.filter { it.entityType == FieldDefinition.ENTITY_CHARACTER }
                         .mapNotNull { definition -> defIdMap[definition.id]?.let { definition.key to it } }.toMap()
                     WorldPackageTemporalTransfer.restore(
-                        db, temporal, oldUniverse.code, universeRow.code, characterTargets, novelTargets, eventTargets, temporalFields
+                        db, temporal, oldUniverse.code, universeRow.code, characterTargets, novelTargets, eventTargets, temporalFields,
+                        imagePathRemap
                     )
                 } ?: 0
 

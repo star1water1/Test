@@ -253,7 +253,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             coroutineScope = viewLifecycleOwner.lifecycleScope,
             loadCharactersForEvent = { eventId -> viewModel.getCharactersForEvent(eventId) }
         )
-        recordAdapter = TimelineRecordAdapter(::openTimelineRecord)
+        recordAdapter = TimelineRecordAdapter(viewLifecycleOwner.lifecycleScope, ::openTimelineRecord)
         binding.timelineRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.timelineRecyclerView.adapter = adapter
     }

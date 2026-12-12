@@ -54,8 +54,9 @@ private fun Fragment.recordLabel(entry: TimelineEntry): String {
     val kind = getString(if (source.record.kind == Kind.CHANGE) R.string.temporal_history_change else R.string.temporal_history_observation)
     val subject = listOfNotNull(entry.novelTitle, entry.characterName).joinToString(" · ")
     return listOf(
-        getString(R.string.timeline_temporal_title, subject, entry.fieldName, kind),
+        getString(R.string.timeline_temporal_title, subject,
+            requireContext().temporalSubjectLabel(source.record.aspect, entry.fieldName), kind),
         requireContext().temporalBoundaryLabel(source.basis, source.record.phase, source.calendar?.name),
-        requireContext().temporalValueLabel(source.value)
+        requireContext().temporalValueLabel(source.value, source.record.aspect)
     ).joinToString("\n")
 }

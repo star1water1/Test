@@ -52,6 +52,8 @@ import com.novelcharacter.app.data.model.Universe
  *   임포터가 "대결이 없는 형식"임을 고지한다(그 고지가 B-118 ⓐ의 재사용이다).
  * - 7: temporal_history.json 필수. 시점 기록이나 작품 달력 연결이 있는 패키지에 사용한다.
  * - 8: temporal_history.json에 시점 원본의 참고 사건 연결 포함. 범위 밖 사건은 미연결 코드만 보존한다.
+ * - 9: temporal_history.json에 이름·대표 이미지의 시점 원본 포함. 옛 앱은 이것을 속성 기록으로 잘못 읽는다.
+ *   캐릭터의 현재 이미지 목록에 없는 기록 이미지는 `images/temporal_*`에 담는다(순서는 [WorldPackageTemporal.images]).
  *
  * **v6 유지 (2026.08.25): `faction_relationships.json`의 `code` 칸도 판올림이 아니다.**
  * 세력 간 관계가 안정 식별자를 갖게 되면서(스키마 v58) 그 칸을 DTO에 더했는데, **옛 규칙으로
@@ -82,7 +84,8 @@ object WorldPackageEntries {
     const val BASE_SCHEMA_VERSION = 6
     const val TEMPORAL_SCHEMA_VERSION = 7
     const val EVENT_REFERENCE_SCHEMA_VERSION = 8
-    const val CURRENT_SCHEMA_VERSION = EVENT_REFERENCE_SCHEMA_VERSION
+    const val CHARACTER_ASPECT_SCHEMA_VERSION = 9
+    const val CURRENT_SCHEMA_VERSION = CHARACTER_ASPECT_SCHEMA_VERSION
 
     const val MANIFEST = "manifest.json"
     const val UNIVERSE = "universe.json"
@@ -252,7 +255,9 @@ object WorldPackageParser {
         val temporal = if (manifest.schemaVersion >= e.TEMPORAL_SCHEMA_VERSION) {
             val json = entries[e.TEMPORAL_HISTORY] ?: return WorldPackageParseResult.MissingEntry(e.TEMPORAL_HISTORY)
             try {
-                gson.fromJson(json, WorldPackageTemporal::class.java) ?: return malformed(e.TEMPORAL_HISTORY)
+                val stored = gson.fromJson(json, WorldPackageTemporal::class.java) ?: return malformed(e.TEMPORAL_HISTORY)
+                if (manifest.schemaVersion >= e.CHARACTER_ASPECT_SCHEMA_VERSION) stored
+                else stored.copy(snapshot = stored.snapshot.fromFieldOnlyFormat())
             } catch (_: Exception) {
                 return malformed(e.TEMPORAL_HISTORY)
             }

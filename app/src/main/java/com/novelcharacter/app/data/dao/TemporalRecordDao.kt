@@ -1,9 +1,11 @@
 package com.novelcharacter.app.data.dao
 
+import androidx.lifecycle.LiveData
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalCalendar
@@ -174,16 +176,55 @@ abstract class TemporalRecordDao {
 
     @Query("""
         SELECT * FROM temporal_attribute_records
-        WHERE characterId = :characterId AND fieldDefinitionId = :fieldId AND withdrawn = 0
+        WHERE characterId = :characterId AND withdrawn = 0 AND aspect = :aspect
+          AND (:aspect <> 'FIELD' OR fieldDefinitionId = :fieldId)
         ORDER BY code
     """)
-    abstract suspend fun activeRecords(characterId: Long, fieldId: Long): List<TemporalAttributeRecord>
+    abstract suspend fun activeRecords(characterId: Long, aspect: TemporalAspect, fieldId: Long): List<TemporalAttributeRecord>
 
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId = :characterId ORDER BY code")
     abstract suspend fun characterRecords(characterId: Long): List<TemporalAttributeRecord>
 
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId IN (:characterIds) ORDER BY code")
     abstract suspend fun recordsForCharacters(characterIds: List<Long>): List<TemporalAttributeRecord>
+
+    data class RecordedName(val characterId: Long, val rawText: String)
+
+    /** The recorded names behind a character found by [CharacterDao.searchCharacters]. */
+    @Query("""
+        SELECT DISTINCT characterId, rawText FROM temporal_attribute_records
+        WHERE aspect = 'NAME' AND withdrawn = 0 AND characterId IS NOT NULL
+          AND rawText LIKE '%' || :recordedQuery || '%' ESCAPE '\'
+        ORDER BY characterId, rawText
+    """)
+    abstract fun searchNames(recordedQuery: String?): LiveData<List<RecordedName>>
+
+    data class ImageUse(val path: String, val recordCount: Int)
+
+    /** Images that a retained record, withdrawn ones included, still shows for a living character. */
+    @Query("""
+        SELECT rawText AS path, COUNT(*) AS recordCount FROM temporal_attribute_records
+        WHERE aspect = 'IMAGE' AND rawText IS NOT NULL AND characterId IS NOT NULL
+        GROUP BY rawText
+    """)
+    abstract suspend fun liveImageUses(): List<ImageUse>
+
+    data class TrashedImage(val snapshotId: Long, val path: String)
+
+    /** Images that a deleted character's records need again when the character returns from the trash. */
+    @Query("""
+        SELECT reference.snapshotId, record.rawText AS path FROM temporal_attribute_records record
+        JOIN temporal_trash_references reference ON reference.recordCode = record.code
+        WHERE record.aspect = 'IMAGE' AND record.rawText IS NOT NULL AND record.characterId IS NULL
+    """)
+    abstract suspend fun trashedImages(): List<TrashedImage>
+
+    @Query("SELECT * FROM temporal_attribute_records WHERE aspect = 'IMAGE' AND rawText IS NOT NULL ORDER BY code")
+    abstract suspend fun imageRecords(): List<TemporalAttributeRecord>
+
+    /** A moved file is the same evidence, so the record keeps its revision. */
+    @Query("UPDATE temporal_attribute_records SET rawText = :path WHERE code = :code AND aspect = 'IMAGE'")
+    abstract suspend fun moveImage(code: String, path: String)
 
     data class EventReferenceCount(val eventId: Long, val recordCount: Int)
 

@@ -13,6 +13,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ObservationSource
@@ -125,7 +126,7 @@ class TemporalRecordEditDialog : DialogFragment() {
             if (profile == null) return@setOnClickListener
             copiedProfile = true
             selectedMode = TemporalValueMode.TEXT
-            raw = profile.value
+            raw = profile
             color = null
             clearReview()
             renderInput()
@@ -193,15 +194,23 @@ class TemporalRecordEditDialog : DialogFragment() {
     }
 
     private fun renderInput() {
-        val field = source?.field ?: observation?.field ?: return
+        val subject = source?.subject ?: observation?.subject ?: return
+        val characterId = source?.owner?.characterId ?: observation?.owner?.characterId ?: return
         val form = binding ?: return
         val editor = input ?: return
         form.editRecordValueMode.setText(selectedMode.label)
-        editor.bind(field.key.takeIf { selectedMode == TemporalValueMode.TEXT }, field.name, field, raw, color) { target ->
-            ColorPickerSheet.open(childFragmentManager, field, editor.raw, allowName = false,
-                initialTarget = target, editorSnapshot = editor.colorSnapshot)
-        }
-        childFragmentManager.setFragmentResultListener(ColorPickerSheet.resultKey(field.id), this) { _, result ->
+        editor.bind(subject, raw.takeIf { selectedMode == TemporalValueMode.TEXT }, lifecycleScope, color,
+            pickColor = { target ->
+                ColorPickerSheet.open(childFragmentManager, subject.field, editor.raw, allowName = false,
+                    initialTarget = target, editorSnapshot = editor.colorSnapshot, resultChannel = PICKER)
+            },
+            pickImage = { TemporalImagePicker.open(childFragmentManager, characterId, editor.raw, PICKER) })
+        childFragmentManager.setFragmentResultListener(PICKER, this) { _, result ->
+            result.getString(TemporalImagePicker.RESULT_PATH)?.let { path ->
+                raw = path
+                editor.acceptImage(path)
+                return@setFragmentResultListener
+            }
             val value = result.getString(ColorPickerSheet.RESULT_VALUE) ?: return@setFragmentResultListener
             raw = value
             color = result.getString(ColorPickerSheet.RESULT_EDITOR)
@@ -222,7 +231,7 @@ class TemporalRecordEditDialog : DialogFragment() {
         if (action == Action.RESTORE) return Submission.Edit(RecordEdit.Restore)
         retainInput()
         val value = selectedMode.value(raw) ?: return null
-        val storedText = observation?.savedProfile?.value
+        val storedText = observation?.savedProfile
         val keepsExistingBlank = value == source?.entry?.value ||
             (copiedProfile && storedText != null && value == Value.Text(storedText))
         if (value is Value.Text && value.raw.isBlank() && !keepsExistingBlank) {
@@ -238,7 +247,7 @@ class TemporalRecordEditDialog : DialogFragment() {
             val loaded = checkNotNull(source)
             val plan = repo.planRecordEdit(loaded, submission.command)
             val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { loaded.entry.copy(record = it).value }
-            Review(submission, summary((submission.command as? RecordEdit.CorrectValue)?.value, plan.boundaryValues,
+            Review(submission, summary(loaded.subject.aspect, (submission.command as? RecordEdit.CorrectValue)?.value, plan.boundaryValues,
                 plan.workYearValues, loaded.workYear, conflicts), conflicts.isNotEmpty()) {
                 repo.applyRecordEdit(plan, keepConflict = conflicts.isNotEmpty())
             }
@@ -247,23 +256,23 @@ class TemporalRecordEditDialog : DialogFragment() {
             val operationId = UUID.fromString(requireArguments().getString(OPERATION))
             val plan = repo.planObservation(operationId, checkNotNull(observation), submission.value, submission.note)
             val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { HistoryEntry(it, plan.basis, plan.source.point.calendar).value }
-            Review(submission, summary(submission.value, plan.values, null, null, conflicts), conflicts.isNotEmpty()) {
+            Review(submission, summary(plan.source.subject.aspect, submission.value, plan.values, null, null, conflicts), conflicts.isNotEmpty()) {
                 repo.createObservation(plan, keepConflict = conflicts.isNotEmpty())
             }
         }
     }
 
     private fun summary(
-        proposed: Value?, boundary: RecordValueChange, work: RecordValueChange?, workYear: Int?, conflicts: List<Value>
+        aspect: TemporalAspect, proposed: Value?, boundary: RecordValueChange, work: RecordValueChange?, workYear: Int?, conflicts: List<Value>
     ): String = buildString {
         val context = requireContext()
         fun showChange(title: String, values: RecordValueChange) {
             appendLine(title)
-            appendLine(getString(R.string.temporal_record_before_apply, context.temporalResultLabel(values.before)))
-            appendLine(getString(R.string.temporal_record_after_apply, context.temporalResultLabel(values.after)))
+            appendLine(getString(R.string.temporal_record_before_apply, context.temporalResultLabel(values.before, aspect)))
+            appendLine(getString(R.string.temporal_record_after_apply, context.temporalResultLabel(values.after, aspect)))
         }
         if (proposed != null) {
-            appendLine(getString(R.string.temporal_record_proposed, context.temporalValueLabel(proposed)))
+            appendLine(getString(R.string.temporal_record_proposed, context.temporalValueLabel(proposed, aspect)))
         }
         showChange(getString(R.string.temporal_record_at_boundary), boundary)
         work?.let {
@@ -273,7 +282,7 @@ class TemporalRecordEditDialog : DialogFragment() {
         if (conflicts.isNotEmpty()) {
             appendLine()
             appendLine(getString(R.string.temporal_record_conflict_claims))
-            conflicts.forEach { appendLine(context.temporalValueLabel(it)) }
+            conflicts.forEach { appendLine(context.temporalValueLabel(it, aspect)) }
         }
     }.trimEnd()
 
@@ -307,6 +316,7 @@ class TemporalRecordEditDialog : DialogFragment() {
         const val TAG = "temporalRecordEdit"
         const val RESULT = "temporalRecordEditResult"
         const val MESSAGE = "message"
+        private const val PICKER = "temporalRecordPicker"
         private const val CHARACTER = "character"
         private const val CODE = "code"
         private const val REVISION = "revision"

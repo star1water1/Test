@@ -3,10 +3,10 @@ package com.novelcharacter.app.data.repository
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.model.Character
-import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.SemanticRole
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
@@ -17,6 +17,8 @@ import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTimelineRow
 import com.novelcharacter.app.data.model.TemporalValueKind
+import com.novelcharacter.app.util.CharacterRepresentativeImage
+import com.novelcharacter.app.util.ImagePathMatch
 import com.novelcharacter.app.util.SqlInChunks
 import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Boundary
@@ -24,13 +26,15 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
-import com.novelcharacter.app.util.TemporalValueComparison
+import com.novelcharacter.app.util.valueKey
 import java.util.UUID
 import kotlinx.coroutines.flow.map
 
-/** Transaction boundary for new ordinary-field facts. Legacy rows and profile projections have separate lifecycles. */
+/** Transaction boundary for a character's dated field, name and image facts. Legacy rows and profile projections have separate lifecycles. */
 internal class TemporalRecordRepository(private val db: AppDatabase) {
-    data class Target(val characterId: Long, val fieldId: Long)
+    data class Target(val characterId: Long, val fieldId: Long, val aspect: TemporalAspect = TemporalAspect.FIELD) {
+        constructor(characterId: Long, subject: TemporalSubject) : this(characterId, subject.fieldId, subject.aspect)
+    }
 
     sealed interface Time {
         data class Occurrence(val code: String, val phase: Phase = Phase.AT) : Time
@@ -55,7 +59,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val characterName: String,
         val workCalendar: TemporalCalendar?,
         val calendars: List<TemporalCalendar>,
-        val fields: List<FieldDefinition>
+        val subjects: List<TemporalSubject>
     )
 
     data class ChangeDraft(
@@ -68,14 +72,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     )
 
     data class ChangeField(
-        val definition: FieldDefinition,
+        val subject: TemporalSubject,
         val after: Value,
         val before: Value? = null,
         val note: String = ""
-    )
+    ) {
+        constructor(definition: FieldDefinition, after: Value, before: Value? = null, note: String = "") :
+            this(TemporalSubject.of(definition), after, before, note)
+    }
 
     data class ChangeFieldPreview(
-        val fieldId: Long,
+        val subject: TemporalSubject,
         val previous: TemporalFieldResolver.Result,
         val before: TemporalFieldResolver.Result,
         val after: TemporalFieldResolver.Result,
@@ -111,7 +118,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class ConflictReview(
         val proposed: TemporalAttributeRecord,
         val records: Map<String, Long>,
-        val field: FieldDefinition,
+        val subject: TemporalSubject,
         val basisRevision: Long
     ) : IllegalStateException()
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
@@ -148,19 +155,22 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val value: Value get() = record.value()
     }
 
+    /** [subject] is missing when the recorded field's definition is no longer attached. */
     data class HistoryField(
-        val definition: FieldDefinition?,
+        val subject: TemporalSubject?,
         val keyAtCreation: String,
         val universeCodeAtCreation: String?,
         val entries: List<HistoryEntry>,
         val canResolve: Boolean
-    )
+    ) {
+        val definition: FieldDefinition? get() = subject?.definition
+    }
 
     data class CharacterHistory(
         val fields: List<HistoryField>,
         val workCalendar: TemporalCalendar?,
         val workYear: Int?,
-        val availableFields: List<FieldDefinition>,
+        val availableSubjects: List<TemporalSubject>,
         val availableCalendars: List<TemporalCalendar>
     )
 
@@ -181,11 +191,34 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class HistoryTimeEvidence(val bases: List<HistoryTimeBasis>, val links: List<TemporalOrderLink>)
 
-    data class TimelineEntry(val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String)
+    /** [fieldName] is null for a record about the character's name or image. */
+    data class TimelineEntry(val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String?)
 
     data class TimelineFilter(
         val novelId: Long?, val characterId: Long?, val kind: Kind?, val years: IntRange, val search: String = "",
         val calendarCode: String? = null, val includeUndated: Boolean = true
+    )
+
+    /** One side of a comparison. [calendar] is null for an occurrence whose calendar is undecided. */
+    data class ComparedPoint(val time: Time, val basis: TemporalBasis?, val calendar: TemporalCalendar?)
+
+    data class ComparedSubject(
+        val subject: TemporalSubject,
+        val left: TemporalFieldResolver.Result,
+        val right: TemporalFieldResolver.Result,
+        val differs: Boolean
+    )
+
+    /** Both sides are judged from the same revision of the records. [fields] lists the fields that have a record. */
+    data class Comparison(
+        val characterName: String,
+        val left: ComparedPoint,
+        val right: ComparedPoint,
+        val name: ComparedSubject,
+        val image: ComparedSubject,
+        val fields: List<ComparedSubject>,
+        val recordedPoints: List<ComparedPoint>,
+        val calendars: List<TemporalCalendar>
     )
 
     data class WorkYearRead(val time: Time.PeriodEnd, val profileValue: String?, val history: HistoryRead)
@@ -202,10 +235,10 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class ObservationSource(
         val owner: ChangeScope,
-        val field: FieldDefinition,
+        val subject: TemporalSubject,
         val point: ObservationPoint,
         val atWorkYear: Boolean,
-        val savedProfile: CharacterFieldValue?
+        val savedProfile: String?
     )
 
     data class ObservationPlan(
@@ -230,7 +263,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     data class RecordEditSource(
         val entry: HistoryEntry,
-        val field: FieldDefinition,
+        val subject: TemporalSubject,
         val owner: ChangeScope,
         val characterName: String,
         val workYear: Int?
@@ -322,19 +355,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         reviewedConflict: ConflictReview? = null
     ): TemporalAttributeRecord = db.withTransaction {
         require(code.isNotBlank())
-        val (character, field) = requireTarget(target)
-        val universeCode = field.universeId?.let { checkNotNull(db.universeDao().getUniverseById(it)).code }
+        val (character, subject) = requireTarget(target)
+        require(subject.accepts(content.value))
+        val universeCode = subject.definition?.universeId?.let { checkNotNull(db.universeDao().getUniverseById(it)).code }
         val (basis, phase) = storeTime(content.time)
-        val record = TemporalAttributeRecord(
-            code, target.characterId, character.code, target.fieldId, field.key, universeCode,
-            basis.code, phase, kind, content.value.kind(), (content.value as? Value.Text)?.raw, content.note
-        )
+        val record = newRecord(code, target.characterId, character.code, subject, universeCode, basis.code, phase, kind,
+            content.value, content.note)
         val current = dao.record(code)
         if (current != null) {
             if (current != record) throw ConcurrentEdit(code)
             return@withTransaction current
         }
-        requireReviewedConflict(record, target, field, reviewedConflict)
+        requireReviewedConflict(record, target, subject, reviewedConflict)
         dao.insertRecord(record)
         record
     }
@@ -343,13 +375,32 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val (character, scope) = readChangeScope(characterId) ?: return@withTransaction null
         val calendars = dao.allCalendars()
         ChangeContext(scope, character.name, calendars.firstOrNull { it.code == scope.workCalendarBinding?.calendarCode },
-            calendars, editableFields(scope.universeId))
+            calendars, editableSubjects(scope.universeId))
     }
 
-    private suspend fun editableFields(universeId: Long?): List<FieldDefinition> =
-        db.fieldDefinitionDao().let { definitions ->
-            universeId?.let { definitions.getFieldsByUniverseList(it) } ?: definitions.getGlobalFieldsList()
-        }.filter { it.isTemporalFieldIn(universeId) }
+    private suspend fun editableSubjects(universeId: Long?): List<TemporalSubject> {
+        val definitions = db.fieldDefinitionDao().let { dao ->
+            universeId?.let { dao.getFieldsByUniverseList(it) } ?: dao.getGlobalFieldsList()
+        }
+        return listOf(TemporalSubject.NAME, TemporalSubject.IMAGE) +
+            definitions.filter { it.isTemporalFieldIn(universeId) }.map(TemporalSubject::of)
+    }
+
+    private fun newRecord(
+        code: String, characterId: Long, characterCode: String, subject: TemporalSubject, universeCode: String?,
+        basisCode: String, phase: Phase, kind: Kind, value: Value, note: String
+    ) = TemporalAttributeRecord(
+        code, characterId, characterCode, subject.definition?.id, subject.key,
+        universeCode.takeIf { subject.aspect == TemporalAspect.FIELD }, basisCode, phase, kind,
+        value.kind(), (value as? Value.Text)?.raw, note, aspect = subject.aspect
+    )
+
+    /** Current images first, then images that only earlier records still show. */
+    suspend fun imageChoices(characterId: Long): List<String> = db.withTransaction {
+        val character = db.characterDao().getCharacterById(characterId) ?: return@withTransaction emptyList()
+        val recorded = dao.characterRecords(characterId).filter { it.aspect == TemporalAspect.IMAGE }.mapNotNull { it.rawText }
+        (CharacterRepresentativeImage.paths(character.imagePaths) + recorded).distinctBy(ImagePathMatch::canonical)
+    }
 
     private suspend fun readChangeScope(characterId: Long): Pair<Character, ChangeScope>? {
         val character = db.characterDao().getCharacterById(characterId) ?: return null
@@ -388,7 +439,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private suspend fun validateChange(draft: ChangeDraft): TemporalBasis {
-        require(draft.fields.isNotEmpty() && draft.fields.distinctBy { it.definition.id }.size == draft.fields.size)
+        require(draft.fields.isNotEmpty() && draft.fields.distinctBy { it.subject.id }.size == draft.fields.size)
+        require(draft.fields.all { it.subject.accepts(it.after) && (it.before == null || it.subject.accepts(it.before)) })
         val operation = draft.operationId.toString()
         val expected = draft.scope
         val current = readChangeScope(expected.characterId)?.second ?: throw ConcurrentEdit(operation)
@@ -401,12 +453,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         require(draft.date == null || draft.calendarCode != null)
         draft.calendarCode?.let { requireCalendar(it) }
 
-        val storedFields = SqlInChunks.flat(draft.fields.map { it.definition.id }, query = db.fieldDefinitionDao()::getFieldsByIds)
+        val definitions = draft.fields.mapNotNull { it.subject.definition }
+        val storedFields = SqlInChunks.flat(definitions.map { it.id }, query = db.fieldDefinitionDao()::getFieldsByIds)
             .associateBy { it.id }
-        for (field in draft.fields) {
-            if (storedFields[field.definition.id] != field.definition ||
-                !field.definition.isTemporalFieldIn(current.universeId)
-            ) throw ConcurrentEdit(operation)
+        for (definition in definitions) {
+            if (storedFields[definition.id] != definition || !definition.isTemporalFieldIn(current.universeId)) {
+                throw ConcurrentEdit(operation)
+            }
         }
         return TemporalBasis(operation, draft.calendarCode, TemporalBasisKind.OCCURRENCE, draft.date?.year,
             draft.date?.month, draft.date?.day, periodKey = null)
@@ -415,9 +468,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private fun changeRecords(draft: ChangeDraft, basis: TemporalBasis): List<TemporalAttributeRecord> = buildList {
         for (field in draft.fields) {
             fun record(value: Value, phase: Phase, kind: Kind, suffix: String, note: String = ""): TemporalAttributeRecord =
-                TemporalAttributeRecord("${basis.code}:${field.definition.id}:$suffix", draft.scope.characterId,
-                    draft.scope.characterCode, field.definition.id, field.definition.key, draft.scope.universeCode,
-                    basis.code, phase, kind, value.kind(), (value as? Value.Text)?.raw, note)
+                newRecord("${basis.code}:${field.subject.id}:$suffix", draft.scope.characterId, draft.scope.characterCode,
+                    field.subject, draft.scope.universeCode, basis.code, phase, kind, value, note)
             field.before?.let { add(record(it, Phase.BEFORE, Kind.OBSERVATION, "before")) }
             add(record(field.after, Phase.AFTER, Kind.CHANGE, "after", field.note))
         }
@@ -427,16 +479,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         draft: ChangeDraft, basis: TemporalBasis, proposedRecords: List<TemporalAttributeRecord>
     ): ChangePlan {
         val fields = draft.fields.map { field ->
-            val records = dao.activeRecords(draft.scope.characterId, field.definition.id)
+            val subject = field.subject
+            val records = activeRecords(draft.scope.characterId, subject)
                 .filterNot { it.basisCode == basis.code && it.code.startsWith("${basis.code}:") }
             val graph = loadGraph(records.mapTo(linkedSetOf()) { it.basisCode }).withBasis(basis)
-            val additions = proposedRecords.filter { it.fieldDefinitionId == field.definition.id }
+            val additions = proposedRecords.filter { it.aspect == subject.aspect && it.fieldDefinitionId == subject.definition?.id }
             val before = basis.boundary(Phase.BEFORE)
-            val compare = TemporalValueComparison(field.definition)::key
+            val compare = subject.valueKey()
             val previous = graph.resolve(before, records, compare)
             val revisedBefore = if (field.before == null) previous else graph.resolve(before, records + additions, compare)
             ChangeFieldPreview(
-                field.definition.id, previous, revisedBefore,
+                subject, previous, revisedBefore,
                 graph.resolve(basis.boundary(Phase.AFTER), records + additions, compare),
                 TimeEvidence(graph.bases, graph.links, records.toSet())
             )
@@ -473,7 +526,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private suspend fun validateObservation(source: ObservationSource) {
-        val target = Target(source.owner.characterId, source.field.id)
+        val target = Target(source.owner.characterId, source.subject)
         val code = source.point.occurrence?.code ?: source.owner.characterCode
         val live = readObservationSource(target, source.point.time(), source.atWorkYear) ?: throw ConcurrentEdit(code)
         val current = if (source.atWorkYear) live else live.copy(
@@ -483,9 +536,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private suspend fun readObservationSource(target: Target, time: Time, atWorkYear: Boolean): ObservationSource? {
-        val (_, owner) = readChangeScope(target.characterId) ?: return null
-        val field = db.fieldDefinitionDao().getFieldById(target.fieldId)?.takeIf { it.isTemporalFieldIn(owner.universeId) }
-            ?: return null
+        val (character, owner) = readChangeScope(target.characterId) ?: return null
+        val subject = readSubject(target.aspect, target.fieldId, owner.universeId) ?: return null
         val point = when (time) {
             is Time.Occurrence -> {
                 val basis = dao.basis(time.code)?.takeIf { it.kind == TemporalBasisKind.OCCURRENCE } ?: return null
@@ -495,9 +547,25 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             is Time.NewOccurrence -> return null
         }
         if (atWorkYear && currentWorkYearTime(owner) != time) return null
-        val profile = if (atWorkYear) db.characterFieldValueDao().getValue(target.characterId, target.fieldId) else null
-        return ObservationSource(owner, field, point, atWorkYear, profile)
+        return ObservationSource(owner, subject, point, atWorkYear, if (atWorkYear) profileValue(character, subject) else null)
     }
+
+    /** The value the author currently keeps on the profile, in the stored form of a record. */
+    private suspend fun profileValue(character: Character, subject: TemporalSubject): String? = when (subject.aspect) {
+        TemporalAspect.FIELD -> db.characterFieldValueDao().getValue(character.id, subject.fieldId)?.value
+        TemporalAspect.NAME -> TemporalName.of(character).encode().ifEmpty { null }
+        TemporalAspect.IMAGE -> character.representativeImagePath.ifBlank { null }
+    }
+
+    private suspend fun readSubject(aspect: TemporalAspect, fieldId: Long, universeId: Long?): TemporalSubject? = when (aspect) {
+        TemporalAspect.FIELD -> db.fieldDefinitionDao().getFieldById(fieldId)
+            ?.takeIf { it.isTemporalFieldIn(universeId) }?.let(TemporalSubject::of)
+        TemporalAspect.NAME -> TemporalSubject.NAME
+        TemporalAspect.IMAGE -> TemporalSubject.IMAGE
+    }
+
+    private suspend fun activeRecords(characterId: Long, subject: TemporalSubject) =
+        dao.activeRecords(characterId, subject.aspect, subject.fieldId)
 
     private suspend fun currentWorkYearTime(owner: ChangeScope): Time.PeriodEnd? {
         val calendar = owner.workCalendarBinding?.calendarCode ?: return null
@@ -509,18 +577,18 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun readObservationPlan(
         operationId: UUID, source: ObservationSource, value: Value, note: String
     ): ObservationPlan {
+        require(source.subject.accepts(value))
         val point = source.point
         val code = operationId.toString()
         val basis = point.occurrence ?: plannedPeriodEnd(checkNotNull(point.calendar).code, checkNotNull(point.date), "$code:period")
-        val record = TemporalAttributeRecord(code, source.owner.characterId, source.owner.characterCode, source.field.id,
-            source.field.key, source.owner.universeCode, basis.code, point.phase, Kind.OBSERVATION, value.kind(),
-            (value as? Value.Text)?.raw, note)
+        val record = newRecord(code, source.owner.characterId, source.owner.characterCode, source.subject,
+            source.owner.universeCode, basis.code, point.phase, Kind.OBSERVATION, value, note)
         val stored = dao.record(code)
         if (stored != null && stored != record) throw ConcurrentEdit(code)
-        val records = dao.activeRecords(source.owner.characterId, source.field.id).filterNot { it.code == code }
+        val records = activeRecords(source.owner.characterId, source.subject).filterNot { it.code == code }
         val graph = loadGraph(records.mapTo(linkedSetOf(basis.code)) { it.basisCode }).withBasis(basis)
         val query = basis.boundary(point.phase)
-        val compare = TemporalValueComparison(source.field)::key
+        val compare = source.subject.valueKey()
         val values = RecordValueChange(graph.resolve(query, records, compare), graph.resolve(query, records + record, compare))
         val conflicts = conflictingRecords(record, records, compare).toSet()
         return ObservationPlan(operationId, source, value, note, record, basis, values, conflicts,
@@ -568,14 +636,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun readAttachedRecordSource(record: TemporalAttributeRecord): RecordEditSource? {
         val characterId = record.characterId ?: return null
         val (character, owner) = readChangeScope(characterId) ?: return null
-        val field = record.fieldDefinitionId?.let { db.fieldDefinitionDao().getFieldById(it) }
-        if (owner.characterCode != record.characterCode || field == null || !field.isTemporalFieldIn(owner.universeId)) {
-            return null
-        }
+        if (owner.characterCode != record.characterCode) return null
+        val subject = readSubject(record.aspect, record.fieldDefinitionId ?: 0L, owner.universeId) ?: return null
         val basis = checkNotNull(dao.basis(record.basisCode))
         val calendar = basis.calendarCode?.let { dao.calendar(it) }
         val workYear = owner.novelId?.let { db.novelDao().getNovelById(it)?.standardYear }
-        return RecordEditSource(HistoryEntry(record, basis, calendar), field, owner, character.name, workYear)
+        return RecordEditSource(HistoryEntry(record, basis, calendar), subject, owner, character.name, workYear)
     }
 
     private suspend fun readRecordEditPlan(source: RecordEditSource, edit: RecordEdit): RecordEditPlan {
@@ -588,7 +654,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         } else null
         val revised = when (edit) {
             is RecordEdit.CorrectValue -> {
-                require(!original.withdrawn)
+                require(!original.withdrawn && source.subject.accepts(edit.value))
                 original.copy(valueKind = edit.value.kind(), rawText = (edit.value as? Value.Text)?.raw, note = edit.note)
             }
             is RecordEdit.CorrectPeriodDate -> destination?.let { original.copy(basisCode = it.code) } ?: original
@@ -601,8 +667,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 original.copy(withdrawn = false)
             }
         }
-        val target = original.target()
-        val records = dao.activeRecords(target.characterId, target.fieldId)
+        val records = activeRecords(source.owner.characterId, source.subject)
         val remaining = records.filterNot { it.code == original.code }
         val updated = if (revised.withdrawn) remaining else remaining + revised
         val boundary = originalBasis.boundary(original.phase)
@@ -612,7 +677,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         workBoundary?.let { dao.periodEnd(it.calendar, it.date.periodKey())?.let { basis -> roots.add(basis.code) } }
         val storedGraph = loadGraph(roots)
         val graph = destination?.let(storedGraph::withBasis) ?: storedGraph
-        val compare = TemporalValueComparison(source.field)::key
+        val compare = source.subject.valueKey()
         val conflicts = if (revised.withdrawn || revised == original) emptySet() else
             conflictingRecords(revised, remaining, compare).toSet()
         fun valuesAt(query: Boundary) = RecordValueChange(
@@ -633,14 +698,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = requireRevision(code, expectedRevision)
         require(!current.withdrawn)
         val target = current.target()
-        val (_, field) = requireTarget(target)
+        val (_, subject) = requireTarget(target)
+        require(subject.accepts(content.value))
         val (basis, phase) = storeTime(content.time)
         val revised = current.copy(
             basisCode = basis.code, phase = phase, valueKind = content.value.kind(),
             rawText = (content.value as? Value.Text)?.raw, note = content.note
         )
         if (revised == current) return@withTransaction current
-        requireReviewedConflict(revised, target, field, reviewedConflict)
+        requireReviewedConflict(revised, target, subject, reviewedConflict)
         revised.copy(revision = current.revision + 1).also { dao.updateRecord(it) }
     }
 
@@ -658,8 +724,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = requireRevision(code, expectedRevision)
         require(current.withdrawn)
         val target = current.target()
-        val (_, field) = requireTarget(target)
-        requireReviewedConflict(current, target, field, reviewedConflict)
+        val (_, subject) = requireTarget(target)
+        requireReviewedConflict(current, target, subject, reviewedConflict)
         current.copy(withdrawn = false, revision = current.revision + 1).also { dao.updateRecord(it) }
     }
 
@@ -772,8 +838,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private suspend fun workYearImpacts(
         records: Set<TemporalAttributeRecord>, editedRoots: Set<String>, revise: (Graph) -> Graph
-    ): List<WorkYearImpact> = records.asSequence().filter { !it.withdrawn && it.characterId != null && it.fieldDefinitionId != null }
-        .sortedBy { it.code }.distinctBy { it.characterId to it.fieldDefinitionId }.toList()
+    ): List<WorkYearImpact> = records.asSequence().filter { !it.withdrawn && it.characterId != null }
+        .sortedBy { it.code }.distinctBy { Triple(it.characterId, it.aspect, it.fieldDefinitionId) }.toList()
         .mapNotNull { record -> readWorkYearImpact(record, editedRoots, revise) }
 
     private suspend fun readWorkYearImpact(
@@ -781,12 +847,11 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     ): WorkYearImpact? {
         val source = readAttachedRecordSource(record) ?: return null
         val workBoundary = source.workYearBoundary() ?: return null
-        val target = record.target()
-        val facts = dao.activeRecords(target.characterId, target.fieldId)
+        val facts = activeRecords(source.owner.characterId, source.subject)
         val roots = facts.mapTo(editedRoots.toMutableSet()) { it.basisCode }
         dao.periodEnd(workBoundary.calendar, workBoundary.date.periodKey())?.let { roots.add(it.code) }
         val graph = loadGraph(roots)
-        val compare = TemporalValueComparison(source.field)::key
+        val compare = source.subject.valueKey()
         val values = RecordValueChange(graph.resolve(workBoundary, facts, compare),
             revise(graph).resolve(workBoundary, facts, compare))
         return WorkYearImpact(source, values, TimeEvidence(graph.bases, graph.links, facts.toSet()))
@@ -803,13 +868,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         "temporal_attribute_records", "temporal_bases", "temporal_order_links", "temporal_calendars"
     ).map { historyTimeEvidence(characterId) }
 
-    fun observeTimelineRecords(filter: TimelineFilter) = dao.observeTimelineRows(
+    /** @param aspectNames what the screen calls a record that has no field name, so that word can be searched. */
+    fun observeTimelineRecords(filter: TimelineFilter, aspectNames: Map<TemporalAspect, String> = emptyMap()) = dao.observeTimelineRows(
         filter.novelId, filter.characterId, filter.kind?.name, filter.years.first, filter.years.last,
         filter.calendarCode, filter.includeUndated
     ).map { rows ->
         val query = filter.search.trim()
         rows.asSequence().filter {
-            query.isEmpty() || listOfNotNull(it.characterName, it.novelTitle, it.fieldName, it.record.rawText, it.record.note)
+            query.isEmpty() || (listOfNotNull(it.characterName, it.novelTitle, aspectNames[it.record.aspect] ?: it.fieldName, it.record.note) +
+                it.record.searchableValue())
                 .any { value -> value.contains(query, ignoreCase = true) }
         }.map { it.toTimelineEntry() }.toList()
     }
@@ -818,7 +885,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     suspend fun recordsReferencing(eventId: Long): List<TimelineEntry> = dao.recordsReferencing(eventId).map { it.toTimelineEntry() }
 
     private fun TemporalTimelineRow.toTimelineEntry() =
-        TimelineEntry(HistoryEntry(record, basis, calendar), characterName, novelTitle, fieldName)
+        TimelineEntry(HistoryEntry(record, basis, calendar), characterName, novelTitle,
+            fieldName.takeIf { record.aspect == TemporalAspect.FIELD })
 
     suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
         val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }
@@ -863,12 +931,16 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val fields = records.groupBy { record ->
             val fieldId = record.fieldDefinitionId
             if (fieldId != null) Triple(fieldId, null, null)
-            else Triple(null, record.fieldKeyAtCreation, record.fieldUniverseCode)
+            else Triple(record.aspect, record.fieldKeyAtCreation, record.fieldUniverseCode)
         }.values.map { group ->
             val first = group.first()
-            val definition = first.fieldDefinitionId?.let(definitions::get)
+            val subject = when (first.aspect) {
+                TemporalAspect.FIELD -> first.fieldDefinitionId?.let(definitions::get)?.let(TemporalSubject::of)
+                TemporalAspect.NAME -> TemporalSubject.NAME
+                TemporalAspect.IMAGE -> TemporalSubject.IMAGE
+            }
             HistoryField(
-                definition,
+                subject,
                 first.fieldKeyAtCreation,
                 first.fieldUniverseCode,
                 group.map { record ->
@@ -877,10 +949,11 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 }.sortedWith(compareByDescending<HistoryEntry> { it.basis.year }
                     .thenByDescending { it.basis.month }.thenByDescending { it.basis.day }
                     .thenBy { it.record.code }),
-                definition != null && definition.isTemporalFieldIn(universeId)
+                subject != null && subject.definition?.isTemporalFieldIn(universeId) != false
             )
-        }.sortedBy { it.definition?.displayOrder ?: Int.MAX_VALUE }
-        CharacterHistory(fields, workCalendar, novel?.standardYear, editableFields(universeId), availableCalendars)
+        }.sortedWith(compareBy<HistoryField> { it.subject == null || it.subject.aspect == TemporalAspect.FIELD }
+            .thenBy { it.subject?.aspect }.thenBy { it.definition?.displayOrder ?: Int.MAX_VALUE })
+        CharacterHistory(fields, workCalendar, novel?.standardYear, editableSubjects(universeId), availableCalendars)
     }
 
     suspend fun resolve(target: Target, time: Time): TemporalFieldResolver.Result = resolveHistory(target, time).result
@@ -893,12 +966,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val (_, owner) = readChangeScope(target.characterId) ?: return@withTransaction null
         val time = currentWorkYearTime(owner) ?: return@withTransaction null
         val source = readObservationSource(target, time, atWorkYear = true) ?: return@withTransaction null
-        WorkYearRead(time, source.savedProfile?.value, readHistory(source))
+        WorkYearRead(time, source.savedProfile, readHistory(source))
     }
 
     private suspend fun readHistory(source: ObservationSource): HistoryRead {
         val time = source.point.time()
-        val records = dao.activeRecords(source.owner.characterId, source.field.id)
+        val records = activeRecords(source.owner.characterId, source.subject)
         val codes = records.mapTo(linkedSetOf()) { it.basisCode }
         val query = when (time) {
             is Time.Occurrence -> {
@@ -913,7 +986,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             is Time.NewOccurrence -> error("An occurrence must exist before it can be queried")
         }
         val graph = loadGraph(codes)
-        val result = graph.resolve(query, records, TemporalValueComparison(source.field)::key)
+        val result = graph.resolve(query, records, source.subject.valueKey())
         val claims = when (result) {
             is TemporalFieldResolver.Result.Determined -> result.records
             is TemporalFieldResolver.Result.OrderUnknown -> result.alternatives.flatMapTo(linkedSetOf()) { it.records }
@@ -933,6 +1006,62 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             SqlInChunks.flat(calendarCodes, query = dao::calendars).associateBy { it.code },
             source
         )
+    }
+
+    /** Emits null while either side no longer exists. */
+    fun observeComparison(characterId: Long, left: Time, right: Time) = db.invalidationTracker.createFlow(
+        "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
+        "temporal_calendars", "temporal_order_links"
+    ).map { compare(characterId, left, right) }
+
+    suspend fun compare(characterId: Long, left: Time, right: Time): Comparison? = db.withTransaction {
+        val (character, owner) = readChangeScope(characterId) ?: return@withTransaction null
+        val calendars = dao.allCalendars()
+        val calendarsByCode = calendars.associateBy { it.code }
+        val records = dao.characterRecords(characterId).filterNot { it.withdrawn }
+        val roots = records.mapTo(linkedSetOf()) { it.basisCode }
+        for (time in listOf(left, right)) when (time) {
+            is Time.Occurrence -> roots.add(time.code)
+            is Time.PeriodEnd -> {
+                if (time.calendar !in calendarsByCode) return@withTransaction null
+                dao.periodEnd(time.calendar, time.date.periodKey())?.let { roots.add(it.code) }
+            }
+            is Time.NewOccurrence -> return@withTransaction null
+        }
+        val graph = loadGraph(roots)
+        fun point(time: Time): ComparedPoint? {
+            val basis = (time as? Time.Occurrence)?.let { graph.bases[it.code] ?: return null }
+            if (basis != null && basis.kind != TemporalBasisKind.OCCURRENCE) return null
+            return ComparedPoint(time, basis, calendarsByCode[basis?.calendarCode ?: (time as? Time.PeriodEnd)?.calendar])
+        }
+        fun ComparedPoint.boundary(): Boundary = when (time) {
+            is Time.Occurrence -> checkNotNull(basis).boundary(time.phase)
+            is Time.PeriodEnd -> Boundary.PeriodEnd(time.calendar, time.date)
+            is Time.NewOccurrence -> error("A comparison reads existing boundaries only")
+        }
+        val from = point(left) ?: return@withTransaction null
+        val to = point(right) ?: return@withTransaction null
+        fun compare(subject: TemporalSubject): ComparedSubject {
+            val facts = records.filter { it.aspect == subject.aspect && it.fieldDefinitionId == subject.definition?.id }
+            val key = subject.valueKey()
+            val before = graph.resolve(from.boundary(), facts, key)
+            val after = graph.resolve(to.boundary(), facts, key)
+            return ComparedSubject(subject, before, after, before.outcome(key) != after.outcome(key))
+        }
+        val recordedFields = SqlInChunks.flat(records.mapNotNull { it.fieldDefinitionId }.distinct(),
+            query = db.fieldDefinitionDao()::getFieldsByIds)
+            .filter { it.isTemporalFieldIn(owner.universeId) }.sortedBy { it.displayOrder }
+        val points = records.mapTo(linkedSetOf()) { it.basisCode }.map(graph.bases::getValue)
+            .sortedWith(compareBy<TemporalBasis> { it.year == null }.thenBy { it.year }.thenBy { it.month ?: 0 }
+                .thenBy { it.day ?: 0 }.thenBy { it.code })
+            .flatMap { basis ->
+                val times = if (basis.kind == TemporalBasisKind.PERIOD_END) {
+                    listOf(Time.PeriodEnd(checkNotNull(basis.calendarCode), checkNotNull(basis.date())))
+                } else listOf(Time.Occurrence(basis.code, Phase.BEFORE), Time.Occurrence(basis.code, Phase.AFTER))
+                times.map { ComparedPoint(it, basis, calendarsByCode[basis.calendarCode]) }
+            }
+        Comparison(character.displayName, from, to, compare(TemporalSubject.NAME), compare(TemporalSubject.IMAGE),
+            recordedFields.map { compare(TemporalSubject.of(it)) }, points, calendars)
     }
 
     suspend fun backupSnapshot(): TemporalBackupSnapshot = db.withTransaction { readBackupSnapshot() }
@@ -979,7 +1108,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             eventReferences = snapshot.eventReferences?.takeIf { it.isNotEmpty() }?.sortedBy { it.recordCode }
         )
         val current = readBackupSnapshot()
-        if (incoming == current) return@withTransaction
+        if (incoming.withoutImageLocations() == current.withoutImageLocations()) return@withTransaction
         if (!current.isEmpty) throw BackupConflict()
 
         val characters = SqlInChunks.flat(
@@ -1068,15 +1197,14 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private fun FieldDefinition.reference(universes: Map<Long, String>) =
         TemporalBackupSnapshot.FieldReference(universeId?.let(universes::getValue), key)
 
-    private suspend fun requireTarget(target: Target): Pair<Character, FieldDefinition> {
+    private suspend fun requireTarget(target: Target): Pair<Character, TemporalSubject> {
         val character = requireNotNull(db.characterDao().getCharacterById(target.characterId))
-        val field = requireNotNull(db.fieldDefinitionDao().getFieldById(target.fieldId))
         val universeId = character.novelId?.let { db.novelDao().getNovelById(it)?.universeId }
-        require(field.isTemporalFieldIn(universeId))
-        return character to field
+        return character to requireNotNull(readSubject(target.aspect, target.fieldId, universeId))
     }
 
-    private fun TemporalAttributeRecord.target() = Target(requireNotNull(characterId), requireNotNull(fieldDefinitionId))
+    private fun TemporalAttributeRecord.target() = Target(requireNotNull(characterId),
+        if (aspect == TemporalAspect.FIELD) requireNotNull(fieldDefinitionId) else 0L, aspect)
 
     private suspend fun requireRevision(code: String, expectedRevision: Long): TemporalAttributeRecord {
         val current = dao.record(code)
@@ -1087,14 +1215,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     private suspend fun requireReviewedConflict(
         record: TemporalAttributeRecord,
         target: Target,
-        field: FieldDefinition,
+        subject: TemporalSubject,
         reviewed: ConflictReview?
     ) {
-        val conflicts = conflictingRecords(record, dao.activeRecords(target.characterId, target.fieldId),
-            TemporalValueComparison(field)::key).associate { it.code to it.revision }
+        val conflicts = conflictingRecords(record, activeRecords(target.characterId, subject), subject.valueKey()).associate { it.code to it.revision }
         if (conflicts.isEmpty() && reviewed == null) return
         val basisRevision = checkNotNull(dao.basis(record.basisCode)).revision
-        val expected = ConflictReview(record, conflicts, field, basisRevision)
+        val expected = ConflictReview(record, conflicts, subject, basisRevision)
         if (reviewed != expected) throw expected
     }
 
@@ -1221,6 +1348,22 @@ private fun TemporalAttributeRecord.value(): Value = when (valueKind) {
     TemporalValueKind.TEXT -> Value.Text(requireNotNull(rawText))
     TemporalValueKind.UNKNOWN -> Value.Unknown
     TemporalValueKind.CLEAR -> Value.Clear
+}
+
+/** What a reader can conclude at a boundary, without the evidence that led there. */
+private fun TemporalFieldResolver.Result.outcome(key: (Value) -> Any): Any = when (this) {
+    is TemporalFieldResolver.Result.Determined -> key(value)
+    is TemporalFieldResolver.Result.OrderUnknown -> "order" to alternatives.mapTo(hashSetOf()) { key(it.value) }
+    is TemporalFieldResolver.Result.Conflict ->
+        "conflict" to (claims.values.flatten() + possibleValues).mapTo(hashSetOf()) { key(it.value) }
+    is TemporalFieldResolver.Result.Unsupported -> reason
+}
+
+/** The readable words of a record. An image's file path is not something an author searches for. */
+private fun TemporalAttributeRecord.searchableValue(): List<String> = when (aspect) {
+    TemporalAspect.FIELD -> listOfNotNull(rawText)
+    TemporalAspect.NAME -> rawText?.let(TemporalName::parse)?.let { it.parts + it.displayName }.orEmpty()
+    TemporalAspect.IMAGE -> emptyList()
 }
 
 private fun Value.kind(): TemporalValueKind = when (this) {

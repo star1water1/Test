@@ -8,14 +8,19 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.databinding.ItemTimelineTemporalRecordBinding
 import com.novelcharacter.app.ui.character.temporalBoundaryLabel
+import com.novelcharacter.app.ui.character.temporalSubjectLabel
 import com.novelcharacter.app.ui.character.temporalValueLabel
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import com.novelcharacter.app.util.loadCharacterThumbnail
+import kotlinx.coroutines.CoroutineScope
 
-internal class TimelineRecordAdapter(private val open: (TimelineEntry) -> Unit) :
+internal class TimelineRecordAdapter(private val scope: CoroutineScope, private val open: (TimelineEntry) -> Unit) :
     ListAdapter<TimelineRecordAdapter.Row, TimelineRecordAdapter.Holder>(Diff()) {
     sealed interface Row {
         data class CalendarHeading(val calendar: TemporalCalendar?, val displayName: String?) : Row
@@ -38,19 +43,29 @@ internal class TimelineRecordAdapter(private val open: (TimelineEntry) -> Unit) 
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder = Holder(
-        ItemTimelineTemporalRecordBinding.inflate(LayoutInflater.from(parent.context), parent, false), open
+        ItemTimelineTemporalRecordBinding.inflate(LayoutInflater.from(parent.context), parent, false), scope, open
     )
 
     override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(getItem(position))
 
-    class Holder(private val view: ItemTimelineTemporalRecordBinding, private val open: (TimelineEntry) -> Unit) :
+    class Holder(
+        private val view: ItemTimelineTemporalRecordBinding, private val scope: CoroutineScope,
+        private val open: (TimelineEntry) -> Unit
+    ) :
         RecyclerView.ViewHolder(view.root) {
+        private var shownImage: String? = null
+
         fun bind(row: Row) {
             val context = view.root.context
             val record = row as? Row.Record
             ViewCompat.setAccessibilityHeading(view.recordDate, record == null)
             view.recordTitle.isVisible = record != null
             view.recordValue.isVisible = record != null
+            val source = record?.entry?.source
+            val image = (source?.value as? Value.Text)?.raw?.takeIf { source.record.aspect == TemporalAspect.IMAGE }
+            shownImage = image
+            view.recordImage.isVisible = image != null
+            if (image != null) view.recordImage.loadCharacterThumbnail(image, scope) { shownImage == image }
             when (row) {
                 is Row.CalendarHeading -> {
                     view.recordDate.text = row.displayName ?: context.getString(R.string.temporal_history_calendar_unknown)
@@ -65,8 +80,9 @@ internal class TimelineRecordAdapter(private val open: (TimelineEntry) -> Unit) 
                         else R.string.temporal_history_observation)
                     view.recordDate.text = context.temporalBoundaryLabel(source.basis, source.record.phase, row.calendarName)
                     val subject = listOfNotNull(entry.novelTitle, entry.characterName).joinToString(" · ")
-                    view.recordTitle.text = context.getString(R.string.timeline_temporal_title, subject, entry.fieldName, kind)
-                    val value = context.temporalValueLabel(source.value)
+                    view.recordTitle.text = context.getString(R.string.timeline_temporal_title, subject,
+                        context.temporalSubjectLabel(source.record.aspect, entry.fieldName), kind)
+                    val value = context.temporalValueLabel(source.value, source.record.aspect)
                     view.recordValue.text = if (source.record.note.isBlank()) value else
                         context.getString(R.string.temporal_history_entry_note, value, source.record.note)
                     view.root.setOnClickListener { open(entry) }

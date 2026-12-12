@@ -5058,13 +5058,16 @@ class TrashRepository(
      */
     private suspend fun purgeAll(snapshots: List<TrashSnapshotImages>, deleteEverything: Boolean = false) {
         if (snapshots.isEmpty() && !deleteEverything) return
-        val candidates = snapshots.flatMap { parseImagePathStrings(it.imagePaths) }
+        val purged = snapshots.mapTo(hashSetOf()) { it.id }
+        // 시점 기록만 쓰던 이미지는 캐릭터의 이미지 목록에 없을 수 있다 — 휴지통 참조로 찾는다.
+        val candidates = snapshots.flatMap { parseImagePathStrings(it.imagePaths) } +
+            runCatching { com.novelcharacter.app.util.TemporalImageRecords.trashedPaths(db, purged::contains) }.getOrDefault(emptySet())
         if (candidates.isNotEmpty()) {
             try {
                 com.novelcharacter.app.util.ImageOwnershipGuard.deleteIfUnprotectedBatch(
                     db, null, candidates,
                     com.novelcharacter.app.util.AppFilesRoot.dir,
-                    excludeTrashSnapshotIds = snapshots.map { it.id }.toSet()
+                    excludeTrashSnapshotIds = purged
                 )
             } catch (_: Exception) {
                 // 가드 실패 시 파일은 남긴다(삭제보다 보존이 안전) — 스냅샷 행 삭제는 계속 진행.

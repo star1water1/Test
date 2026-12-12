@@ -16,9 +16,10 @@ internal object WorldPackageTemporalTransfer {
         characters: Map<String, ImportedIdentity>,
         novels: Map<String, ImportedIdentity>,
         events: Map<String, ImportedIdentity>,
-        fieldIds: Map<String, Long>
+        fieldIds: Map<String, Long>,
+        imagePaths: Map<String, String>
     ): Int {
-        val source = packageTime.snapshot
+        val source = packageTime.snapshot.withImagePaths(imagePaths)
         val dao = db.temporalRecordDao()
         val calendarRegistry = WorldPackageCodes.Registry(
             SqlInChunks.flat(source.calendars.map { it.code }, query = dao::calendars).map { it.code }

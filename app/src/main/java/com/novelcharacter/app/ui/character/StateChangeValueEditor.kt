@@ -1,6 +1,7 @@
 package com.novelcharacter.app.ui.character
 
 import android.text.InputType
+import android.view.LayoutInflater
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -12,10 +13,16 @@ import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.StructuredInputConfig
+import com.novelcharacter.app.data.model.TemporalAspect
+import com.novelcharacter.app.data.repository.TemporalName
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.databinding.ViewStateChangeValueBinding
+import com.novelcharacter.app.databinding.ViewTemporalImageValueBinding
 import com.novelcharacter.app.util.BirthDateFormat
 import com.novelcharacter.app.util.FieldOptionParser
+import com.novelcharacter.app.util.loadCharacterThumbnail
 import com.novelcharacter.app.util.showInlineError
+import kotlinx.coroutines.CoroutineScope
 
 /** A value editor shared by dated state changes and authored temporal facts. The host owns drafts and picker results. */
 internal class StateChangeValueEditor(
@@ -25,12 +32,32 @@ internal class StateChangeValueEditor(
     private val context get() = binding.root.context
     private var reader: (() -> String)? = null
     private var color: ColorFieldInput? = null
+    private var showImage: ((String) -> Unit)? = null
     val raw: String get() = reader?.invoke().orEmpty()
     val colorSnapshot: String? get() = color?.editorSnapshot()
 
     init {
         binding.root.isSaveFromParentEnabled = false
         binding.editNewValue.doAfterTextChanged { onChanged() }
+    }
+
+    /** @param raw null hides the editor. */
+    fun bind(
+        subject: TemporalSubject,
+        raw: String?,
+        scope: CoroutineScope,
+        colorSnapshot: String?,
+        pickColor: (target: Int) -> Unit,
+        pickImage: () -> Unit
+    ) {
+        bind(subject.key.takeIf { raw != null && subject.aspect == TemporalAspect.FIELD }, subject.definition?.name.orEmpty(),
+            subject.definition, raw.orEmpty(), colorSnapshot, pickColor)
+        if (raw == null) return
+        when (subject.aspect) {
+            TemporalAspect.FIELD -> Unit
+            TemporalAspect.NAME -> bindName(raw)
+            TemporalAspect.IMAGE -> bindImage(raw, scope, pickImage)
+        }
     }
 
     fun bind(
@@ -43,6 +70,7 @@ internal class StateChangeValueEditor(
     ) {
         reader = null
         color = null
+        showImage = null
         binding.root.isVisible = key != null
         binding.typedValueContainer.removeAllViews()
         binding.typedValueContainer.isVisible = false
@@ -75,6 +103,58 @@ internal class StateChangeValueEditor(
     fun acceptColor(value: String, snapshot: String?) {
         color?.setValue(value, changedByUser = true)
         color?.restoreEditorSnapshot(snapshot)
+    }
+
+    fun acceptImage(path: String) {
+        showImage?.invoke(path)
+        binding.typedValueError.isVisible = false
+        onChanged()
+    }
+
+    private fun bindName(raw: String) {
+        binding.root.isVisible = true
+        binding.typedValueContainer.isVisible = true
+        val stored = TemporalName.parse(raw) ?: TemporalName()
+        val inputs = listOf(
+            stored.name to R.string.character_name,
+            stored.lastName to R.string.hint_last_name,
+            stored.firstName to R.string.hint_first_name
+        ).map { (part, label) -> addTextInput(context.getString(label), part) }
+        reader = {
+            val parts = inputs.map { it.text.toString() }
+            if (parts == stored.parts) raw else parts.map { it.trim() }.let { TemporalName(it[0], it[1], it[2]).encode() }
+        }
+    }
+
+    private fun addTextInput(label: String, text: String): TextInputEditText {
+        val layout = TextInputLayout(context).apply { hint = label }
+        return TextInputEditText(context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(text)
+            doAfterTextChanged {
+                binding.typedValueError.isVisible = false
+                onChanged()
+            }
+            layout.addView(this)
+            binding.typedValueContainer.addView(layout)
+        }
+    }
+
+    private fun bindImage(raw: String, scope: CoroutineScope, pick: () -> Unit) {
+        binding.root.isVisible = true
+        binding.typedValueContainer.isVisible = true
+        val views = ViewTemporalImageValueBinding.inflate(LayoutInflater.from(context), binding.typedValueContainer, true)
+        var chosen = raw
+        val show = { path: String ->
+            chosen = path
+            views.temporalImagePreview.isVisible = path.isNotBlank()
+            views.temporalImagePreview.contentDescription = context.temporalImageLabel(path)
+            if (path.isNotBlank()) views.temporalImagePreview.loadCharacterThumbnail(path, scope, PREVIEW_PX) { chosen == path }
+        }
+        show(raw)
+        showImage = show
+        views.chooseTemporalImage.setOnClickListener { pick() }
+        reader = { chosen }
     }
 
     fun showValueRequired() {
@@ -151,6 +231,7 @@ internal class StateChangeValueEditor(
     }
 
     companion object {
+        private const val PREVIEW_PX = 384
         private const val SIGNED_NUMBER = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or
             InputType.TYPE_NUMBER_FLAG_DECIMAL
         private val decimalInput = Regex("[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)")

@@ -4,8 +4,18 @@ import com.novelcharacter.app.data.model.ColorFieldConfig
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.StructuredInputConfig
+import com.novelcharacter.app.data.model.TemporalAspect
+import com.novelcharacter.app.data.repository.TemporalName
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import com.novelcharacter.app.util.color.ColorValue
+
+/** Equality for a subject's recorded values. */
+internal fun TemporalSubject.valueKey(): (Value) -> Any = when (aspect) {
+    TemporalAspect.FIELD -> TemporalValueComparison(field)::key
+    TemporalAspect.NAME -> { value -> (value as? Value.Text)?.let { TemporalName.parse(it.raw) } ?: value }
+    TemporalAspect.IMAGE -> { value -> (value as? Value.Text)?.let { ImagePathMatch.canonical(it.raw) } ?: value }
+}
 
 /** Uses the field's stored meaning for equality and keeps display text as evidence. */
 internal class TemporalValueComparison(private val field: FieldDefinition) {

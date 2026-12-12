@@ -277,6 +277,8 @@ class ImageManagerViewModel(
          * "쓰는 사람"과 "대표로 삼은 사람"을 구별할 수 없다.
          */
         val representativeOf: List<String> = emptyList(),
+        /** 이 이미지를 보여 주는 시점 기록 수(철회한 기록 포함). 현재 소유자가 없어도 있을 수 있다. */
+        val temporalRecords: Int = 0,
         /**
          * 대조용 정규 경로 — **여기서 들고 다니는 것이 요점이다** (B-104 소비처 ⓒ).
          *
@@ -541,6 +543,7 @@ class ImageManagerViewModel(
         for (u in db.universeDao().getAllUniversesList()) addOwners(u.imagePaths, OwnerType.UNIVERSE, u.name, u.id)
 
         val trashHeld = StorageAnalyzer.collectTrashHeldPaths(db, gson)
+        val recordUses = com.novelcharacter.app.util.TemporalImageRecords.liveUses(db)
 
         // 라이브러리 메타 + 태그 로드 → canonical 경로 → MetaInfo 역맵.
         // 스테일 정리: 파일이 사라졌고(24h 경과) 엔티티 참조도 없는 meta 행은 지워 집계를 진실하게 유지한다
@@ -587,11 +590,13 @@ class ImageManagerViewModel(
             val canon = ImagePathMatch.canonical(f.absolutePath)
             val owners = ownerMap[canon] ?: emptyList()
             val meta = metaMap[canon]
-            // 우선순위: 참조 > 휴지통 보류 > 라이브러리 미배정 > 고아
+            val recordCount = recordUses[canon] ?: 0
+            // 우선순위: 참조 > 휴지통 보류 > 라이브러리 미배정 > 고아. 시점 기록만 쓰는 이미지는 현재 소유자가
+            // 없으므로 미배정이고, 정리 대상인 고아는 아니다.
             val status = when {
                 owners.isNotEmpty() -> Status.REFERENCED
                 trashHeld.contains(canon) -> Status.TRASH_HELD
-                meta != null -> Status.UNASSIGNED
+                meta != null || recordCount > 0 -> Status.UNASSIGNED
                 else -> Status.ORPHAN
             }
             val size = f.length()
@@ -611,6 +616,7 @@ class ImageManagerViewModel(
             items.add(ManagedImage(
                 f.absolutePath, size, f.lastModified(), owners, status, meta,
                 representativeOf = representativeMap[canon] ?: emptyList(),
+                temporalRecords = recordCount,
                 // 이미 여기서 한 번 계산한 값이다 — 화면이 다시 계산하지 않게 함께 싣는다.
                 canonicalPath = canon
             ))
@@ -902,6 +908,9 @@ class ImageManagerViewModel(
                     db.imageMetaDao().updatePath(plan.item.path, finalPath)
                     if (oldCanon != plan.item.path) db.imageMetaDao().updatePath(oldCanon, finalPath)
                 }
+                com.novelcharacter.app.util.TemporalImageRecords.followRenames(
+                    db, committed.associate { (plan, finalPath, _) -> plan.item.path to finalPath }
+                )
             }
         } catch (e: Exception) {
             committed.forEach { runCatching { File(it.second).delete() } }  // 미참조 개명본 롤백 삭제
@@ -1001,6 +1010,7 @@ class ImageManagerViewModel(
                     // 라이브러리 meta 경로 역갱신(재압축본 → 원본).
                     db.imageMetaDao().updatePath(e.finalPath, e.originalPath)
                     if (finalCanon != e.finalPath) db.imageMetaDao().updatePath(finalCanon, e.originalPath)
+                    com.novelcharacter.app.util.TemporalImageRecords.followRenames(db, mapOf(e.finalPath to e.originalPath))
                 }
                 File(e.finalPath).delete()
                 // 되돌리기도 개명이다(재압축본 → 원본) — 별칭을 남기지 않으면 재압축 뒤에

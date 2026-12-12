@@ -7,6 +7,7 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineEvent
 import android.util.Log
@@ -16,6 +17,7 @@ import com.novelcharacter.app.data.repository.EventFieldValueMerge
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineFilter
+import com.novelcharacter.app.ui.character.temporalSubjectLabel
 import com.novelcharacter.app.ui.timeline.EventEditDialogFragment.ShiftDirection
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
@@ -298,6 +300,9 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     internal val recordWindow: LiveData<RecordWindow?> = _recordWindow
     internal fun setRecordWindow(window: RecordWindow?) { _recordWindow.value = window }
 
+    private val aspectNames = listOf(TemporalAspect.NAME, TemporalAspect.IMAGE).associateWith {
+        application.temporalSubjectLabel(it, fieldName = null)
+    }
     private val recordFilter = MediatorLiveData<TimelineFilter?>().apply {
         fun refresh() {
             val content = _content.value ?: Content.EVENTS
@@ -317,7 +322,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         liveData {
             val state = this
             emit(null)
-            if (filter != null) temporalRecords.observeTimelineRecords(filter)
+            if (filter != null) temporalRecords.observeTimelineRecords(filter, aspectNames)
                 .catch { error ->
                     Log.w("TimelineViewModel", "Reading timeline records", error)
                     state.emit(Result.failure(error))

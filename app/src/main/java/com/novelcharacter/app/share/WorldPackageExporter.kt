@@ -269,7 +269,11 @@ class WorldPackageExporter(private val context: Context,
             universe.code, events.mapTo(hashSetOf()) { it.id }
         )
         val temporal = scopedTime.snapshot.takeUnless { it.isEmpty }
-            ?.let { WorldPackageTemporal(it, scopedTime.detachedFieldLinks) }
+            ?.let { snapshot ->
+                val listed = characters.flatMapTo(hashSetOf()) { imagePathsOf(it.imagePaths) }
+                WorldPackageTemporal(snapshot, scopedTime.detachedFieldLinks,
+                    snapshot.imagePaths.filterNot { it in listed }.takeIf { it.isNotEmpty() })
+            }
 
         // Create ZIP
         val fileName = "${universe.name.replace(Regex("[^${RegexCharClasses.FILENAME_KEEP}]"), "_")}.ncworld"
@@ -281,11 +285,7 @@ class WorldPackageExporter(private val context: Context,
 
         try {
             val manifest = WorldPackageManifest(
-                schemaVersion = when {
-                    temporal == null -> WorldPackageEntries.BASE_SCHEMA_VERSION
-                    !temporal.snapshot.eventReferences.isNullOrEmpty() -> WorldPackageEntries.EVENT_REFERENCE_SCHEMA_VERSION
-                    else -> WorldPackageEntries.TEMPORAL_SCHEMA_VERSION
-                },
+                schemaVersion = temporal?.schemaVersion ?: WorldPackageEntries.BASE_SCHEMA_VERSION,
                 universeName = universe.name,
                 includesImages = config.includeImages
             )
@@ -331,6 +331,7 @@ class WorldPackageExporter(private val context: Context,
                 for (char in characters) add(char.imagePaths to "${char.id}_")
                 add(universe.imagePaths to "universe_")
                 for (novel in novels) add(novel.imagePaths to "novel_${novel.id}_")
+                temporal?.images?.let { add(gson.toJson(it) to WorldPackageImages.TEMPORAL_PREFIX) }
             }
             val imageTotal = if (config.includeImages) imageGroups.sumOf { countImagePaths(it.first) } else 0
 

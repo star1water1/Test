@@ -12,7 +12,7 @@ import java.io.File
  *
  * 경로 공유 배정(하나의 파일을 여러 엔티티가 참조)과 라이브러리(image_meta) 도입 이후,
  * 어떤 삭제 경로도 "다른 곳이 아직 쓰는 파일"이나 "라이브러리 관리 파일"을 지워서는 안 된다.
- * 보호 집합 = 엔티티(캐릭터/작품/세계관) 참조 ∪ 휴지통 보류 ∪ image_meta ∪ 드래프트(컨텍스트 있을 때).
+ * 보호 집합 = 엔티티(캐릭터/작품/세계관) 참조 ∪ 시점 기록이 쓰는 이미지 ∪ 휴지통 보류 ∪ image_meta ∪ 드래프트(컨텍스트 있을 때).
  * 비교는 canonical 경로로 한다(저장은 absolutePath — 코드베이스 관례).
  *
  * 적용처: 캐릭터 편집창 제거 정리, 휴지통 purge(pruneIfNeeded 자동 발화 포함),
@@ -55,7 +55,7 @@ object ImageOwnershipGuard {
         val metaPaths = runCatching { db.imageMetaDao().getAllPaths() }.getOrDefault(emptyList())
         val draftPaths = context?.let { CharacterDraftPrefs.collectAllDraftImagePaths(it) } ?: emptySet()
         val trashPaths = collectTrashPaths(db, gson, excludeTrashSnapshotIds)
-        return computeProtected(entityPaths, metaPaths, draftPaths, trashPaths)
+        return computeProtected(entityPaths, metaPaths, draftPaths, trashPaths, TemporalImageRecords.livePaths(db))
     }
 
     private suspend fun collectTrashPaths(db: AppDatabase, gson: Gson, excludeIds: Set<Long>): Set<String> {
@@ -72,7 +72,7 @@ object ImageOwnershipGuard {
             }.getOrNull() ?: continue
             paths.filterNotNull().forEach { result.add(it) }
         }
-        return computeProtected(result)
+        return computeProtected(result, TemporalImageRecords.trashedPaths(db) { it !in excludeIds })
     }
 
     /**

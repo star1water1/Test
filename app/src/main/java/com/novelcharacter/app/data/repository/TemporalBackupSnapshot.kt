@@ -1,5 +1,6 @@
 package com.novelcharacter.app.data.repository
 
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
@@ -10,6 +11,7 @@ import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
 
 /** Local row IDs are stripped before this snapshot leaves the database. */
 data class TemporalBackupSnapshot(
@@ -36,6 +38,32 @@ data class TemporalBackupSnapshot(
     val isEmpty: Boolean
         get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() &&
             novelCalendars.isNullOrEmpty() && eventReferences.isNullOrEmpty()
+
+    /** Records about a name or image need a reader that knows them: an older one would treat them as field records. */
+    val hasCharacterAspects: Boolean get() = records.any { it.fact.aspect != TemporalAspect.FIELD }
+
+    /** Files written before records had an aspect describe fields only; the missing property arrives as null. */
+    @Suppress("USELESS_CAST")
+    internal fun fromFieldOnlyFormat(): TemporalBackupSnapshot = copy(records = records.map { row ->
+        require((row.fact.aspect as TemporalAspect?).let { it == null || it == TemporalAspect.FIELD })
+        row.copy(fact = row.fact.copy(aspect = TemporalAspect.FIELD))
+    })
+
+    val imagePaths: List<String>
+        get() = records.mapNotNull { it.fact.takeIf { fact -> fact.aspect == TemporalAspect.IMAGE }?.rawText }.distinct()
+
+    /** Image files get new locations on the device that receives them. Unlisted paths are kept as missing evidence. */
+    internal fun withImagePaths(paths: Map<String, String>): TemporalBackupSnapshot = mapImages { paths[it] ?: it }
+
+    /** A copy restored elsewhere differs in file locations only, which are not part of the recorded history. */
+    internal fun withoutImageLocations(): TemporalBackupSnapshot = mapImages { "" }
+
+    private fun mapImages(location: (String) -> String): TemporalBackupSnapshot = if (!hasCharacterAspects) this else
+        copy(records = records.map { row ->
+            val path = row.fact.rawText
+            if (row.fact.aspect != TemporalAspect.IMAGE || path == null) row
+            else row.copy(fact = row.fact.copy(rawText = location(path)))
+        })
 
     internal fun requireValid() {
         val calendarCodes = calendars.mapTo(hashSetOf()) {
@@ -81,6 +109,15 @@ data class TemporalBackupSnapshot(
             require(fact.revision >= 0 && fact.kind in Kind.entries && fact.valueKind in TemporalValueKind.entries)
             require((fact.rawText != null) == (fact.valueKind == TemporalValueKind.TEXT))
             requirePresent(fact.note)
+            requirePresent(fact.aspect)
+            when (fact.aspect) {
+                TemporalAspect.FIELD -> Unit
+                TemporalAspect.NAME, TemporalAspect.IMAGE -> {
+                    require(field == null && fact.fieldKeyAtCreation == fact.aspect.reservedKey && fact.fieldUniverseCode == null)
+                    val subject = if (fact.aspect == TemporalAspect.NAME) TemporalSubject.NAME else TemporalSubject.IMAGE
+                    fact.rawText?.let { require(subject.accepts(Value.Text(it))) }
+                }
+            }
             requireBoundary(fact.basisCode, fact.phase)
             require(field == null || field.key.isNotBlank())
         }

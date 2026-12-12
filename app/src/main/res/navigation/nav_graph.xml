@@ -205,7 +205,7 @@
         android:label="@string/temporal_change_add"
         tools:layout="@layout/fragment_temporal_change">
         <argument android:name="characterId" app:argType="long" />
-        <argument android:name="fieldId" app:argType="long" android:defaultValue="0L" />
+        <argument android:name="subject" app:argType="string" android:defaultValue="" />
     </fragment>
 
     <fragment

@@ -62,8 +62,9 @@ interface CharacterDao {
     @Query("SELECT * FROM characters WHERE id = :id")
     fun getCharacterByIdLive(id: Long): LiveData<Character?>
 
-    @Query("SELECT * FROM characters WHERE name LIKE '%' || :query || '%' ESCAPE '\\' OR anotherName LIKE '%' || :query || '%' ESCAPE '\\' OR firstName LIKE '%' || :query || '%' ESCAPE '\\' OR lastName LIKE '%' || :query || '%' ESCAPE '\\'")
-    fun searchCharacters(query: String): LiveData<List<Character>>
+    /** @param recordedQuery the query in the stored form of recorded names, see [com.novelcharacter.app.data.repository.TemporalName.searchText]. */
+    @Query("SELECT * FROM characters WHERE name LIKE '%' || :query || '%' ESCAPE '\\' OR anotherName LIKE '%' || :query || '%' ESCAPE '\\' OR firstName LIKE '%' || :query || '%' ESCAPE '\\' OR lastName LIKE '%' || :query || '%' ESCAPE '\\' OR id IN (SELECT characterId FROM temporal_attribute_records WHERE aspect = 'NAME' AND withdrawn = 0 AND rawText LIKE '%' || :recordedQuery || '%' ESCAPE '\\')")
+    fun searchCharacters(query: String, recordedQuery: String?): LiveData<List<Character>>
 
     @Query("SELECT * FROM characters WHERE name = :name AND (novelId = :novelId OR (:novelId IS NULL AND novelId IS NULL)) LIMIT 1")
     suspend fun getCharacterByNameAndNovel(name: String, novelId: Long?): Character?

@@ -48,6 +48,14 @@
             android:text="@string/temporal_change_add" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/openTemporalComparison"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_compare_title"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/openTemporalEvidence"
             style="@style/Widget.App.Button.Text"
             android:layout_width="match_parent"
@@ -143,6 +151,14 @@
                 android:layout_height="wrap_content"
                 android:text="@string/temporal_history_resolve_date" />
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/historyImage"
+            android:layout_width="match_parent"
+            android:layout_height="200dp"
+            android:layout_marginTop="8dp"
+            android:scaleType="fitCenter"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/historyResult"

@@ -1775,7 +1775,7 @@ class ExcelImportService(
             reportLifeEventYearMismatches(result)
             if (temporalSnapshot != null) {
                 try {
-                    temporalRecords.restoreBackup(temporalSnapshot)
+                    temporalRecords.restoreBackup(temporalSnapshot.withImagePaths(imagePathRemap))
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     throw IllegalStateException("시점 기록과 시간 근거를 복원하지 못했습니다. 백업의 참조를 확인해 주세요.", failure)

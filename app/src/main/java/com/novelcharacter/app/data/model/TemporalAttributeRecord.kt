@@ -1,11 +1,15 @@
 package com.novelcharacter.app.data.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+
+/** What a record is about. A name or representative image belongs to the character itself, not to a field. */
+enum class TemporalAspect(val reservedKey: String?) { FIELD(null), NAME("__name"), IMAGE("__image") }
 
 enum class TemporalValueKind { TEXT, UNKNOWN, CLEAR }
 
@@ -38,5 +42,6 @@ data class TemporalAttributeRecord(
     val rawText: String?,
     val note: String,
     val revision: Long = 0,
-    val withdrawn: Boolean = false
+    val withdrawn: Boolean = false,
+    @ColumnInfo(defaultValue = "FIELD") val aspect: TemporalAspect = TemporalAspect.FIELD
 )

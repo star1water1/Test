@@ -184,17 +184,17 @@ class TemporalOrderEditDialog : DialogFragment() {
         val title = if (plan.revised.withdrawn) R.string.temporal_order_review_withdraw else R.string.temporal_order_review_apply
         add(getString(title, labels.order(plan.revised)))
         add(getString(R.string.temporal_order_review_scope, plan.evidence.records.size, plan.evidence.bases.size))
-        plan.problem?.let { add(context.temporalResultLabel(it)) }
+        plan.problem?.let { add(context.temporalProblemLabel(it)) }
         plan.remainingOrderProof?.let { path ->
             add(if (path.isEmpty()) getString(R.string.temporal_order_review_calendar_proof) else
                 (listOf(getString(R.string.temporal_order_review_remaining_path)) + path.map(labels::order)).joinToString("\n"))
         }
         val changed = plan.workYearImpacts.mapNotNull { impact ->
-            val before = context.temporalResultLabel(impact.values.before)
-            val after = context.temporalResultLabel(impact.values.after)
+            val before = context.temporalResultLabel(impact.values.before, impact.source.subject.aspect)
+            val after = context.temporalResultLabel(impact.values.after, impact.source.subject.aspect)
             if (before == after) return@mapNotNull null
             val source = impact.source
-            val heading = getString(R.string.temporal_record_date_impact_field, source.characterName, source.field.name, source.workYear)
+            val heading = getString(R.string.temporal_record_date_impact_field, source.characterName, context.temporalSubjectLabel(source.subject), source.workYear)
             listOf(heading, getString(R.string.temporal_record_before_apply, before),
                 getString(R.string.temporal_record_after_apply, after)).joinToString("\n")
         }

@@ -188,7 +188,8 @@ class TemporalRecordRepositoryTest {
         repo.applyNovelCalendar(repo.planNovelCalendar(novelId, local))
         val context = checkNotNull(repo.changeContext(target.characterId))
         assertEquals("local", context.workCalendar?.code)
-        val field = context.fields.single()
+        assertEquals(listOf("name", "image", target.fieldId.toString()), context.subjects.map { it.id })
+        val field = context.subjects.single { it.definition != null }
         val draft = ChangeDraft(UUID.randomUUID(), context.scope, "local", true, Date(3), listOf(
             ChangeField(field, after = Value.Text("Ignis"))
         ))
@@ -525,7 +526,7 @@ class TemporalRecordRepositoryTest {
             Content(workYear, Value.Text("Mage")))
         val endpoints = OrderEdit.ChangeBoundaries(BoundaryReference(basis.code, Phase.AFTER), BoundaryReference(anchor.basisCode, Phase.AT))
         val preview = repo.planNewOrder(target.characterId, "planned-edge", endpoints)
-        val change = preview.workYearImpacts.single { it.source.field.id == target.fieldId }.values
+        val change = preview.workYearImpacts.single { it.source.subject.fieldId == target.fieldId }.values
         assertTrue(change.before is Result.OrderUnknown)
         assertEquals(Value.Text("Ignis"), (change.after as Result.Determined).value)
         assertNull(db.temporalRecordDao().orderLink("planned-edge"))
@@ -541,7 +542,7 @@ class TemporalRecordRepositoryTest {
         val afterMiddle = repo.createOrder("after-middle", Time.Occurrence(middle.code), workYear)
         val withdrawal = repo.planOrder(link.code, OrderEdit.Withdraw, link.revision, target.characterId)
         assertEquals(listOf(beforeMiddle, afterMiddle), withdrawal.remainingOrderProof)
-        val after = withdrawal.workYearImpacts.single { it.source.field.id == target.fieldId }.values.after as Result.Determined
+        val after = withdrawal.workYearImpacts.single { it.source.subject.fieldId == target.fieldId }.values.after as Result.Determined
         assertEquals(Value.Text("Ignis"), after.value)
         assertEquals(setOf(beforeMiddle.code, afterMiddle.code), after.constraints)
         repo.applyOrder(withdrawal)

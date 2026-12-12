@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.os.bundleOf
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.isVisible
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.Lifecycle
@@ -21,6 +22,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
@@ -31,15 +33,20 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryRe
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ObservationSource
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.databinding.BottomSheetTemporalHistoryBinding
+import com.novelcharacter.app.util.CharacterImageLoader
 import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import com.novelcharacter.app.util.loadCharacterThumbnail
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Displays saved facts and explicitly selected boundaries without changing the profile. */
 internal class TemporalHistorySheet : BottomSheetDialogFragment() {
@@ -51,6 +58,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     private var _binding: BottomSheetTemporalHistoryBinding? = null
     private val binding get() = checkNotNull(_binding)
     private val characterId get() = requireArguments().getLong(CHARACTER)
+    private val canCompare get() = requireArguments().getBoolean(CAN_COMPARE, true)
     private val repository by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
 
     private var fields = emptyList<HistoryField>()
@@ -73,8 +81,13 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         selectedField = savedInstanceState?.getBundle(FIELD)
         selectedExplicitly = savedInstanceState?.getBoolean(FIELD_EXPLICIT) ?: false
         calendarCode = savedInstanceState?.getString(CALENDAR)
-        query = savedInstanceState?.getBundle(QUERY)?.let {
-            if (it.getBoolean(WORK_YEAR)) Query.WorkYear else it.readTime()?.let { time -> Query.Fixed(time) }
+        query = if (savedInstanceState == null) requireArguments().getBundle(QUERY)?.readTemporalTime()?.let { Query.Fixed(it) }
+            else savedInstanceState.getBundle(QUERY)?.let {
+                if (it.getBoolean(WORK_YEAR)) Query.WorkYear else it.readTemporalTime()?.let { time -> Query.Fixed(time) }
+            }
+        if (savedInstanceState == null) requireArguments().getString(SUBJECT)?.let {
+            selectedField = bundleOf(SUBJECT to it)
+            selectedExplicitly = true
         }
         pageSize = savedInstanceState?.getInt(PAGE_SIZE, ENTRY_PAGE_SIZE) ?: ENTRY_PAGE_SIZE
         focusRecord = if (savedInstanceState == null) requireArguments().getString(FOCUS_RECORD)
@@ -101,12 +114,13 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         }
         binding.openTemporalChange.isVisible = requireArguments().getBoolean(CAN_AUTHOR, true)
         binding.openTemporalChange.setOnClickListener {
-            val fieldId = currentField()?.takeIf { it.canResolve && (selectedExplicitly || it.entries.isNotEmpty()) }
-                ?.definition?.id ?: 0L
-            parentFragmentManager.setFragmentResult(AUTHOR, bundleOf("characterId" to characterId, TemporalChangeFragment.FIELD_ID to fieldId))
+            val subject = currentField()?.takeIf { it.canResolve && (selectedExplicitly || it.entries.isNotEmpty()) }
+                ?.subject?.id.orEmpty()
+            parentFragmentManager.setFragmentResult(AUTHOR, bundleOf("characterId" to characterId, TemporalChangeFragment.SUBJECT to subject))
             dismiss()
         }
         binding.chooseHistoryField.setOnClickListener { chooseField() }
+        binding.openTemporalComparison.setOnClickListener { defaultComparison()?.let { (left, right) -> openComparison(left, right) } }
         binding.openTemporalEvidence.setOnClickListener { openTimeEvidence() }
         binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
         binding.resolveHistoryDate.setOnClickListener { resolveDate() }
@@ -122,7 +136,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                 val label = point.occurrence?.let { boundaryLabel(it, point.phase, point.calendar?.name) }
                     ?: getString(R.string.temporal_history_end, getString(R.string.temporal_history_with_calendar,
                         point.calendar?.name, dateLabel(point.date?.year, point.date?.month, point.date?.day)))
-                TemporalRecordEditDialog.observation(source, getString(R.string.temporal_observation_at, source.field.name, label))
+                TemporalRecordEditDialog.observation(source, getString(R.string.temporal_observation_at,
+                    requireContext().temporalSubjectLabel(source.subject), label))
                     .showNow(manager, TemporalRecordEditDialog.TAG)
             }
         }
@@ -138,9 +153,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                     renderSelection()
                     showStatus(R.string.temporal_history_error)
                 }.collect {
-                    val present = it.fields.mapNotNullTo(hashSetOf()) { field -> field.definition?.id }
-                    fields = it.fields + it.availableFields.filterNot { definition -> definition.id in present }.map { definition ->
-                        HistoryField(definition, definition.key, null, emptyList(), canResolve = true)
+                    val present = it.fields.mapNotNullTo(hashSetOf()) { field -> field.subject?.id }
+                    fields = it.fields + it.availableSubjects.filterNot { subject -> subject.id in present }.map { subject ->
+                        HistoryField(subject, subject.key, null, emptyList(), canResolve = true)
                     }
                     workCalendar = it.workCalendar
                     workYear = it.workYear
@@ -196,6 +211,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             else getString(R.string.temporal_history_field, fieldLabel(field))
         binding.historyStatus.isVisible = false
         binding.openTemporalEvidence.isVisible = fields.any { it.entries.isNotEmpty() }
+        binding.openTemporalComparison.isVisible = canCompare && defaultComparison() != null
         if (field?.canResolve == false) showStatus(R.string.temporal_history_unavailable_field)
         else if (field == null || field.entries.isEmpty()) showStatus(R.string.temporal_history_empty)
 
@@ -241,6 +257,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                 text = label
                 isAllCaps = false
                 setOnClickListener { openRecord(entry) }
+                (entry.value as? Value.Text)?.takeIf { entry.record.aspect == TemporalAspect.IMAGE }?.let { showThumbnail(it.raw) }
             } else TextView(requireContext()).apply {
                 text = label
                 TextViewCompat.setTextAppearance(this, R.style.TextAppearance_App_Body)
@@ -252,6 +269,17 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             }
         }
         binding.moreHistory.isVisible = entries.size > pageSize
+    }
+
+    private fun MaterialButton.showThumbnail(path: String) {
+        val filesDir = context.filesDir
+        viewLifecycleOwner.lifecycleScope.launch {
+            val image = withContext(Dispatchers.IO) { CharacterImageLoader.decodeThumbnail(path, filesDir, ENTRY_IMAGE_PX) }
+                ?: return@launch
+            iconTint = null
+            iconSize = (56 * resources.displayMetrics.density).toInt()
+            icon = image.toDrawable(resources)
+        }
     }
 
     private fun openRecord(entry: HistoryEntry) {
@@ -266,6 +294,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             } else {
                 add(R.string.temporal_history_before_action to { openOccurrence(basis, Phase.BEFORE) })
                 add(R.string.temporal_history_after_action to { openOccurrence(basis, Phase.AFTER) })
+                if (canCompare) add(R.string.temporal_compare_around to {
+                    openComparison(Time.Occurrence(basis.code, Phase.BEFORE), Time.Occurrence(basis.code, Phase.AFTER))
+                })
             }
             val edits = if (entry.record.withdrawn) listOf(TemporalRecordEditDialog.Action.RESTORE)
                 else listOf(TemporalRecordEditDialog.Action.CORRECT, TemporalRecordEditDialog.Action.WITHDRAW)
@@ -315,6 +346,25 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         }
     }
 
+    private fun openComparison(left: Time, right: Time) {
+        val manager = childFragmentManager
+        if (!manager.isStateSaved && manager.findFragmentByTag(TemporalCompareDialog.TAG) == null) {
+            TemporalCompareDialog.newInstance(characterId, left, right).showNow(manager, TemporalCompareDialog.TAG)
+        }
+    }
+
+    /** Starts at the shown item's latest change. Without a change, the first and last recorded dates are the widest view. */
+    private fun defaultComparison(): Pair<Time, Time>? {
+        val own = currentField()?.entries.orEmpty().filterNot { it.record.withdrawn }
+        val all = fields.flatMap { it.entries }.filterNot { it.record.withdrawn }
+        val change = (own + all).firstOrNull { it.basis.kind == TemporalBasisKind.OCCURRENCE }?.basis
+        if (change != null) return Time.Occurrence(change.code, Phase.BEFORE) to Time.Occurrence(change.code, Phase.AFTER)
+        val dates = all.map { it.basis }.distinctBy { it.code }
+            .sortedWith(compareBy({ it.year }, { it.month ?: 0 }, { it.day ?: 0 }))
+            .map { Time.PeriodEnd(requireNotNull(it.calendarCode), Date(requireNotNull(it.year), it.month, it.day)) }
+        return if (dates.isEmpty()) null else dates.first() to dates.last()
+    }
+
     private fun openOccurrence(basis: TemporalBasis, phase: Phase) {
         query = Query.Fixed(Time.Occurrence(basis.code, phase))
         renderQuery()
@@ -325,18 +375,20 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         observationSource = null
         binding.confirmHistoryValue.isVisible = false
         binding.historyResult.isVisible = false
+        binding.historyImage.isVisible = false
         val selection = query ?: return
         val field = currentField()?.takeIf { it.canResolve } ?: return
-        val fieldId = field.definition?.id ?: return
+        val subject = field.subject ?: return
         binding.historyResult.isVisible = true
         binding.historyResult.setText(R.string.temporal_history_loading)
         queryJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val target = Target(characterId, fieldId)
+                val target = Target(characterId, subject)
                 binding.historyResult.text = when (selection) {
                     is Query.Fixed -> {
                         val read = repository.resolveHistory(target, selection.time)
                         observationSource = read.observation
+                        showImage(read)
                         describeRead(selection.time, read)
                     }
                     Query.WorkYear -> {
@@ -344,8 +396,9 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                         if (read == null) getString(R.string.temporal_history_work_year_unavailable)
                         else buildString {
                             observationSource = read.history.observation
+                            showImage(read.history)
                             val profileValue = read.profileValue?.let {
-                                getString(R.string.temporal_history_work_year_profile, requireContext().temporalValueLabel(Value.Text(it)))
+                                getString(R.string.temporal_history_work_year_profile, requireContext().temporalValueLabel(Value.Text(it), subject.aspect))
                             } ?: getString(R.string.temporal_history_work_year_profile_missing)
                             appendLine(profileValue)
                             appendLine()
@@ -366,6 +419,16 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         }
     }
 
+    /** Only a determined image is shown. An uncertain boundary keeps its candidates in the text below. */
+    private fun showImage(read: HistoryRead) {
+        val value = (read.result as? TemporalFieldResolver.Result.Determined)?.value as? Value.Text
+        val path = value?.raw?.takeIf { read.observation.subject.aspect == TemporalAspect.IMAGE }
+        binding.historyImage.isVisible = path != null
+        if (path == null) return
+        binding.historyImage.contentDescription = requireContext().temporalImageLabel(path)
+        binding.historyImage.loadCharacterThumbnail(path, viewLifecycleOwner.lifecycleScope, RESULT_IMAGE_PX) { _binding != null }
+    }
+
     private fun describeRead(time: Time, read: HistoryRead): String = buildString {
         val knownCalendars = read.calendars.values.toList()
         val names = knownCalendars.associate { it.code to calendarLabel(it, knownCalendars) }
@@ -378,7 +441,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             is Time.NewOccurrence -> error("Cannot display an unsaved boundary")
         }
         appendLine(title)
-        appendLine(requireContext().temporalResultLabel(read.result))
+        appendLine(requireContext().temporalResultLabel(read.result, read.observation.subject.aspect))
         if (read.evidence.records.isNotEmpty()) {
             appendLine()
             appendLine(getString(R.string.temporal_history_evidence))
@@ -407,16 +470,17 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
 
     private fun currentField() = fields.firstOrNull { field ->
         val selected = selectedField ?: return@firstOrNull false
-        val id = field.definition?.id
-        if (id != null) selected.containsKey(FIELD_ID) && selected.getLong(FIELD_ID) == id
-        else !selected.containsKey(FIELD_ID) && selected.getString(FIELD_KEY) == field.keyAtCreation &&
+        val id = field.subject?.id
+        if (id != null) selected.getString(SUBJECT) == id
+        else !selected.containsKey(SUBJECT) && selected.getString(FIELD_KEY) == field.keyAtCreation &&
             selected.getString(FIELD_UNIVERSE) == field.universeCodeAtCreation
     }
 
-    private fun HistoryField.selection() = definition?.let { bundleOf(FIELD_ID to it.id) }
+    private fun HistoryField.selection() = subject?.let { bundleOf(SUBJECT to it.id) }
         ?: bundleOf(FIELD_KEY to keyAtCreation, FIELD_UNIVERSE to universeCodeAtCreation)
 
-    private fun fieldLabel(field: HistoryField): String = field.definition?.name ?: field.keyAtCreation
+    private fun fieldLabel(field: HistoryField): String =
+        field.subject?.let { requireContext().temporalSubjectLabel(it) } ?: field.keyAtCreation
 
     private fun calendars(field: HistoryField) = (listOfNotNull(workCalendar) + field.entries.mapNotNull { it.calendar } + availableCalendars)
         .distinctBy { it.code }
@@ -432,7 +496,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
             else R.string.temporal_history_observation)
         val state = if (record.withdrawn) getString(R.string.temporal_history_withdrawn, kind) else kind
         val label = getString(R.string.temporal_history_entry, state, boundaryLabel(entry.basis, record.phase, entry.calendar?.name),
-            requireContext().temporalValueLabel(entry.value))
+            requireContext().temporalValueLabel(entry.value, record.aspect))
         return buildList {
             add(label)
             if (record.note.isNotBlank()) add(record.note)
@@ -456,21 +520,8 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         outState.putInt(PAGE_SIZE, pageSize)
         outState.putString(FOCUS_RECORD, focusRecord)
         outState.putString(OPENED_FROM_RECORD, openedFromRecord)
-        val saved = if (query == Query.WorkYear) bundleOf(WORK_YEAR to true) else when (val time = (query as? Query.Fixed)?.time) {
-            is Time.PeriodEnd -> bundleOf(CALENDAR to time.calendar, YEAR to time.date.year,
-                MONTH to time.date.month, DAY to time.date.day)
-            is Time.Occurrence -> bundleOf(BASIS to time.code, PHASE to time.phase.name)
-            else -> null
-        }
-        outState.putBundle(QUERY, saved)
-    }
-
-    private fun Bundle.readTime(): Time? {
-        getString(BASIS)?.let { return Time.Occurrence(it, Phase.valueOf(getString(PHASE) ?: Phase.AT.name)) }
-        val calendar = getString(CALENDAR) ?: return null
-        val month = getInt(MONTH).takeIf { it > 0 }
-        val day = getInt(DAY).takeIf { it > 0 }
-        return Time.PeriodEnd(calendar, Date(getInt(YEAR), month, day))
+        outState.putBundle(QUERY, if (query == Query.WorkYear) bundleOf(WORK_YEAR to true)
+            else (query as? Query.Fixed)?.time?.toBundle())
     }
 
     override fun onDestroyView() {
@@ -487,22 +538,26 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         private const val OPENED_FROM_RECORD = "openedFromRecord"
         private const val FIELD = "field"
         private const val FIELD_EXPLICIT = "fieldExplicit"
-        private const val FIELD_ID = "fieldId"
+        private const val SUBJECT = "subject"
+        private const val RESULT_IMAGE_PX = 512
+        private const val ENTRY_IMAGE_PX = 128
         private const val FIELD_KEY = "fieldKey"
         private const val FIELD_UNIVERSE = "fieldUniverse"
         private const val CALENDAR = "calendar"
         private const val QUERY = "query"
         private const val WORK_YEAR = "workYear"
-        private const val BASIS = "basis"
-        private const val PHASE = "phase"
-        private const val YEAR = "year"
-        private const val MONTH = "month"
-        private const val DAY = "day"
+        private const val CAN_COMPARE = "canCompare"
         private const val PAGE_SIZE = "pageSize"
         private const val ENTRY_PAGE_SIZE = 20
 
         fun newInstance(characterId: Long, recordCode: String? = null, canAuthor: Boolean = true) = TemporalHistorySheet().apply {
             arguments = bundleOf(CHARACTER to characterId, FOCUS_RECORD to recordCode, CAN_AUTHOR to canAuthor)
+        }
+
+        /** Opens one judgement and its evidence over the comparison that asked for it, so it does not offer another comparison. */
+        fun evidence(characterId: Long, subject: TemporalSubject, time: Time) = TemporalHistorySheet().apply {
+            arguments = bundleOf(CHARACTER to characterId, SUBJECT to subject.id, QUERY to time.toBundle(),
+                CAN_AUTHOR to false, CAN_COMPARE to false)
         }
     }
 }

@@ -29,6 +29,9 @@ object WorldPackageImages {
      */
     const val EXTENSION = ".jpg"
 
+    /** 캐릭터의 현재 목록에는 없고 시점 기록만 쓰는 이미지의 엔트리 접두사. */
+    const val TEMPORAL_PREFIX = "temporal_"
+
     /**
      * `images/{엔티티접두사}{i}.jpg` — 내보내기가 쓰고 가져오기가 찾는 그 이름.
      *

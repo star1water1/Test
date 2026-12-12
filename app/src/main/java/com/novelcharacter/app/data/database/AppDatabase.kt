@@ -147,7 +147,7 @@ import com.novelcharacter.app.util.stringOr
         TemporalNovelCalendar::class,
         TemporalEventReference::class
     ],
-    version = 68,
+    version = 69,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2456,6 +2456,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_68_69 = object : Migration(68, 69) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Every earlier record describes a field.
+                db.execSQL("ALTER TABLE temporal_attribute_records ADD COLUMN aspect TEXT NOT NULL DEFAULT 'FIELD'")
+            }
+        }
+
         private val MIGRATION_67_68 = object : Migration(67, 68) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -2652,7 +2659,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_64_65,
             MIGRATION_65_66,
             MIGRATION_66_67,
-            MIGRATION_67_68
+            MIGRATION_67_68,
+            MIGRATION_68_69
         )
 
         fun getDatabase(context: Context): AppDatabase {

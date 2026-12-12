@@ -2,6 +2,8 @@ package com.novelcharacter.app.ui.character
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
@@ -24,6 +26,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.slider.Slider
 import com.novelcharacter.app.MainActivity
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
@@ -49,9 +53,12 @@ import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.After
@@ -755,6 +762,9 @@ class CharacterTimeViewTest {
                 scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
                 await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
                 scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.chooseHistoryField)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.chooseHistoryField).performClick()) }
+                clickAccessibilityText("Form")
                 await(scenario) { historyView(it)?.findViewById<View>(R.id.resolveHistoryWorkYear)?.isShown == true }
                 scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.resolveHistoryWorkYear).performClick()) }
                 await(scenario) { historyView(it)?.findViewById<View>(R.id.confirmHistoryValue)?.isShown == true }
@@ -1066,6 +1076,155 @@ class CharacterTimeViewTest {
             }
         } finally {
             db.characterDao().deleteById(characterId)
+        }
+    }
+
+    @Test
+    fun nameAndImageAreAuthoredTogetherAndComparedAtTwoBoundaries() = runBlocking {
+        val context = instrumentation.targetContext
+        val suffix = UUID.randomUUID().toString()
+        val universe = Universe(name = "Compare $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Compare", universeId = universeId, standardYear = 4))
+        val images = listOf("flame" to Color.RED, "ignis" to Color.BLUE).map { (name, color) ->
+            File(context.filesDir, "char_compare_${name}_$suffix.png").also { file ->
+                val image = Bitmap.createBitmap(60, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+                file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId,
+            imagePaths = JSONArray(images.map { it.absolutePath }).toString()))
+        val profile = db.characterDao().getCharacterById(characterId)
+        val calendar = "compare-$suffix"
+        val repo = TemporalRecordRepository(db)
+        val nameLabel = context.getString(R.string.character_name)
+        val imageLabel = context.getString(R.string.temporal_subject_image)
+        fun compareDialog(activity: MainActivity) = historySheet(activity)?.childFragmentManager
+            ?.findFragmentByTag(TemporalCompareDialog.TAG) as? TemporalCompareDialog
+        fun compareView(activity: MainActivity) = compareDialog(activity)?.view
+        fun cell(activity: MainActivity, row: Int, side: Int): TextView? =
+            compareView(activity)?.findViewById<View>(row)?.findViewById(side)
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "Compare clock"))))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalChange)?.isShown == true }
+                scenario.onActivity {
+                    assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalComparison).visibility == View.GONE)
+                    assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalChange).performClick())
+                }
+                await(scenario) { it.findViewById<View>(R.id.addChangeField)?.isEnabled == true }
+                scenario.onActivity {
+                    it.findViewById<CheckBox>(R.id.changeUndated).isChecked = true
+                    assertTrue(it.findViewById<View>(R.id.addChangeField).performClick())
+                }
+                clickAccessibilityText(nameLabel)
+                fun after(activity: MainActivity, index: Int): View? = activity.findViewById<LinearLayout>(R.id.changeItems)
+                    ?.getChildAt(index)?.findViewById(R.id.changeAfterValue)
+                fun nameInputs(activity: MainActivity) = after(activity, 0)?.findViewById<View>(R.id.typedValueContainer)
+                    ?.let(::descendants)?.filterIsInstance<EditText>()?.toList().orEmpty()
+                await(scenario) { nameInputs(it).size == 3 }
+                scenario.onActivity {
+                    nameInputs(it)[0].setText("Ignis")
+                    assertTrue(it.findViewById<View>(R.id.addChangeField).performClick())
+                }
+                clickAccessibilityText(imageLabel)
+                await(scenario) { after(it, 1)?.findViewById<View>(R.id.chooseTemporalImage) != null }
+                scenario.onActivity { assertTrue(after(it, 1)!!.findViewById<View>(R.id.chooseTemporalImage).performClick()) }
+                fun choices(activity: MainActivity): ViewGroup? = (navHost(activity).childFragmentManager.primaryNavigationFragment
+                    ?.childFragmentManager?.findFragmentByTag(TemporalImagePicker.TAG) as? DialogFragment)
+                    ?.dialog?.findViewById(R.id.imageChoices)
+                await(scenario) { choices(it)?.childCount == 2 }
+                scenario.onActivity { assertTrue(choices(it)!!.getChildAt(1).performClick()) }
+                await(scenario) { after(it, 1)?.findViewById<View>(R.id.temporalImagePreview)?.isShown == true }
+                scenario.recreate()
+                await(scenario) { it.findViewById<View>(R.id.reviewChange)?.isEnabled == true }
+                scenario.onActivity {
+                    assertEquals("Ignis", nameInputs(it)[0].text.toString())
+                    assertTrue(after(it, 1)!!.findViewById<View>(R.id.temporalImagePreview).isShown)
+                    assertTrue(it.findViewById<View>(R.id.reviewChange).performClick())
+                }
+                awaitAccessibilityText(context.getString(R.string.temporal_change_after_mode, "Ignis"), matchWhole = false)
+                clickAccessibilityText(context.getString(R.string.save))
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                assertEquals(profile, db.characterDao().getCharacterById(characterId))
+
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalComparison)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalComparison).performClick()) }
+                val noRecord = context.getString(R.string.temporal_history_value_no_record)
+                await(scenario) { cell(it, R.id.compareName, R.id.comparedRight)?.text?.contains("Ignis") == true }
+                fun statuses(activity: MainActivity) = compareView(activity)!!.findViewById<ViewGroup>(R.id.compareImages)
+                    .let(::descendants).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList()
+                await(scenario) { statuses(it) == listOf(context.getString(R.string.temporal_compare_image_none)) }
+                scenario.onActivity { activity ->
+                    assertTrue(cell(activity, R.id.compareName, R.id.comparedLeft)!!.text.contains(noRecord))
+                    val view = compareView(activity)!!
+                    // The only change lies in the name and the image, so the field list has nothing to add.
+                    assertEquals(View.GONE, view.findViewById<View>(R.id.compareEmpty).visibility)
+                    view.findViewById<View>(R.id.compareAll).performClick()
+                    assertEquals(View.VISIBLE, view.findViewById<View>(R.id.compareEmpty).visibility)
+                    assertTrue(view.findViewById<View>(R.id.compareShowLeft).performClick())
+                    assertEquals(100f, view.findViewById<Slider>(R.id.compareDivider).value)
+                }
+                // At either end the handle must remain reachable, and dragging it moves the same position as the slider.
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val view = compareView(activity)!!
+                    val frame = view.findViewById<TemporalImageComparisonView>(R.id.compareImages)
+                    val time = SystemClock.uptimeMillis()
+                    fun touch(action: Int, x: Float) = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x, frame.height / 2f, 0)
+                        .let { event -> frame.dispatchTouchEvent(event).also { event.recycle() } }
+                    assertFalse(touch(MotionEvent.ACTION_DOWN, frame.width * 0.25f))
+                    val grip = frame.width - 2f
+                    assertTrue(touch(MotionEvent.ACTION_DOWN, grip))
+                    touch(MotionEvent.ACTION_MOVE, grip - frame.width * 0.75f)
+                    touch(MotionEvent.ACTION_UP, grip - frame.width * 0.75f)
+                    assertEquals(25f, view.findViewById<Slider>(R.id.compareDivider).value, 1f)
+                }
+                scenario.recreate()
+                await(scenario) { cell(it, R.id.compareName, R.id.comparedRight)?.text?.contains("Ignis") == true }
+                scenario.onActivity { activity ->
+                    val view = compareView(activity)!!
+                    assertEquals(25f, view.findViewById<Slider>(R.id.compareDivider).value, 1f)
+                    assertTrue(view.findViewById<MaterialButton>(R.id.compareAll).isChecked)
+                    assertTrue(view.findViewById<View>(R.id.compareLeftPoint).performClick())
+                }
+                clickAccessibilityText(context.getString(R.string.temporal_compare_enter_date))
+                fun pointDialog(activity: MainActivity) = (compareDialog(activity)?.childFragmentManager
+                    ?.findFragmentByTag(TemporalPointDialog.TAG) as? DialogFragment)?.dialog as? AlertDialog
+                await(scenario) { pointDialog(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
+                scenario.onActivity {
+                    val dialog = pointDialog(it)!!
+                    dialog.findViewById<EditText>(R.id.changeYear)!!.setText("9")
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) {
+                    compareView(it)?.findViewById<TextView>(R.id.compareLeftPoint)?.text?.contains("9") == true &&
+                        cell(it, R.id.compareName, R.id.comparedLeft)?.text?.contains("Ignis") == true
+                }
+                // An undated change may lie before or after year 9, so neither image is chosen for that side.
+                await(scenario) { context.getString(R.string.temporal_compare_image_none) !in statuses(it) }
+                scenario.onActivity { assertTrue(cell(it, R.id.compareName, R.id.comparedRight)!!.performClick()) }
+                await(scenario) { activity ->
+                    val evidence = compareDialog(activity)?.childFragmentManager?.findFragmentByTag(TemporalHistorySheet.TAG)?.view
+                    evidence?.findViewById<TextView>(R.id.historyResult)?.text?.contains("Ignis") == true &&
+                        !evidence.findViewById<View>(R.id.openTemporalComparison).isShown
+                }
+            }
+        } finally {
+            images.forEach { it.delete() }
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
         }
     }
 

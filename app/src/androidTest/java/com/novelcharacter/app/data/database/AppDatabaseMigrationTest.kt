@@ -139,6 +139,25 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test fun nameAndImageMigrationKeepsExistingRecordsAsFieldRecords() {
+        helper.createDatabase(TEST_DB, 68).use { old ->
+            old.execSQL("INSERT INTO temporal_bases (code, kind, year, revision) VALUES ('basis', 'OCCURRENCE', 0, 2)")
+            old.execSQL("""INSERT INTO temporal_attribute_records
+                (code, characterCode, fieldKeyAtCreation, basisCode, phase, kind, valueKind, rawText, note, revision, withdrawn)
+                VALUES ('fact', 'flame', 'name', 'basis', 'AT', 'OBSERVATION', 'TEXT', '  Ignis  ', 'retained', 3, 1)""")
+        }
+        helper.runMigrationsAndValidate(TEST_DB, 69, true, *AppDatabase.ALL_MIGRATIONS).use { migrated ->
+            migrated.query("SELECT aspect, rawText, note, revision, withdrawn FROM temporal_attribute_records").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("FIELD", it.getString(0))
+                assertEquals("  Ignis  ", it.getString(1))
+                assertEquals("retained", it.getString(2))
+                assertEquals(3, it.getInt(3))
+                assertEquals(1, it.getInt(4))
+            }
+        }
+    }
+
     @Test fun relationshipJournalMigrationPreservesFieldUndoRecords() {
         helper.createDatabase(TEST_DB, 59).apply {
             execSQL("""INSERT INTO natural_batch_operations

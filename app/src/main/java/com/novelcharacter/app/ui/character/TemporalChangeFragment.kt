@@ -13,7 +13,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
-import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeContext
@@ -21,6 +20,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDra
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeField
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangePlan
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeScope
+import com.novelcharacter.app.data.repository.TemporalSubject
 import com.novelcharacter.app.databinding.FragmentTemporalChangeBinding
 import com.novelcharacter.app.databinding.ItemTemporalChangeFieldBinding
 import com.novelcharacter.app.ui.character.TemporalValueMode as Mode
@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
     private data class Input(val mode: Mode, val raw: String = "", val color: String? = null)
-    private data class FieldDraft(val field: FieldDefinition, val before: Input, val after: Input)
+    private data class FieldDraft(val subject: TemporalSubject, val before: Input, val after: Input)
     private data class CalendarDraft(val code: String?, val usesWorkCalendar: Boolean)
 
     private val repository by lazy {
@@ -42,7 +42,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
     }
     private val characterId get() = requireArguments().getLong("characterId")
     private val gson = Gson()
-    private val fields = linkedMapOf<Long, FieldRow>()
+    private val fields = linkedMapOf<String, FieldRow>()
     private var restoredFields = emptyList<FieldDraft>()
     private var available: ChangeContext? = null
     private var scope: ChangeScope? = null
@@ -87,8 +87,8 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         if (scope == null) {
             scope = current.scope
             calendar = current.workCalendar?.let { CalendarDraft(it.code, usesWorkCalendar = true) }
-            val preferred = arguments?.getLong(FIELD_ID) ?: 0L
-            current.fields.firstOrNull { it.id == preferred }?.let {
+            val preferred = arguments?.getString(SUBJECT)
+            current.subjects.firstOrNull { it.id == preferred }?.let {
                 addField(FieldDraft(it, Input(Mode.SKIP), Input(Mode.TEXT)))
             }
         } else if (reload) {
@@ -103,13 +103,14 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             }
             scope = current.scope
             for (row in fields.values) {
-                val replacement = current.fields.firstOrNull {
-                    it.id == row.field.id && it.key == row.field.key && original.universeCode == current.scope.universeCode
+                val replacement = current.subjects.firstOrNull {
+                    it.id == row.subject.id && it.key == row.subject.key &&
+                        (it.definition == null || original.universeCode == current.scope.universeCode)
                 }
                 if (replacement != null) row.reload(replacement)
             }
         }
-        showStatus(if (fields.isEmpty() && current.fields.isEmpty()) R.string.temporal_change_no_fields else null)
+        showStatus()
     }
 
     private fun chooseCalendar() {
@@ -135,9 +136,9 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         else calendar.name
 
     private fun chooseField() {
-        val choices = available?.fields.orEmpty().filterNot { it.id in fields }
+        val choices = available?.subjects.orEmpty().filterNot { it.id in fields }
         if (choices.isEmpty()) return
-        offer(R.string.temporal_history_choose_field, choices.map { it.name }) { index ->
+        offer(R.string.temporal_history_choose_field, choices.map { requireContext().temporalSubjectLabel(it) }) { index ->
             addField(FieldDraft(choices[index], Input(Mode.SKIP), Input(Mode.TEXT)))
             showStatus()
             renderControls()
@@ -148,19 +149,19 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         val parent = binding?.changeItems ?: return
         val views = ItemTemporalChangeFieldBinding.inflate(layoutInflater, parent, false)
         parent.addView(views.root)
-        fields[draft.field.id] = FieldRow(views, draft)
+        fields[draft.subject.id] = FieldRow(views, draft)
     }
 
     private inner class FieldRow(private val views: ItemTemporalChangeFieldBinding, draft: FieldDraft) {
-        var field = draft.field
+        var subject = draft.subject
             private set
         private val before = RowInput(draft.before, views.changeBeforeMode, StateChangeValueEditor(views.changeBeforeValue), "before")
         private val after = RowInput(draft.after, views.changeAfterMode, StateChangeValueEditor(views.changeAfterValue), "after")
 
         init {
-            views.changeFieldTitle.text = field.name
+            views.changeFieldTitle.text = requireContext().temporalSubjectLabel(subject)
             views.removeChangeField.setOnClickListener {
-                fields.remove(field.id)
+                fields.remove(subject.id)
                 (views.root.parent as? android.view.ViewGroup)?.removeView(views.root)
                 renderControls()
             }
@@ -168,22 +169,22 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             after.render()
         }
 
-        fun reload(definition: FieldDefinition) {
-            if (field == definition) return
+        fun reload(current: TemporalSubject) {
+            if (subject == current) return
             before.capture()
             after.capture()
-            field = definition
-            views.changeFieldTitle.text = field.name
+            subject = current
+            views.changeFieldTitle.text = requireContext().temporalSubjectLabel(subject)
             before.render()
             after.render()
         }
 
-        fun snapshot() = FieldDraft(field, before.capture(), after.capture())
+        fun snapshot() = FieldDraft(subject, before.capture(), after.capture())
 
         fun submission(): ChangeField? {
             val next = after.value() ?: return null
             val prior = before.value()
-            return if (prior == null && before.mode != Mode.SKIP) null else ChangeField(field, next, prior)
+            return if (prior == null && before.mode != Mode.SKIP) null else ChangeField(subject, next, prior)
         }
 
         private inner class RowInput(
@@ -193,11 +194,16 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             private val phase: String
         ) {
             private val isBefore = phase == "before"
-            private val channel = "temporal_change_${field.id}_$phase"
+            private val channel = "temporal_change_${subject.id}_$phase"
             val mode get() = state.mode
 
             init {
                 childFragmentManager.setFragmentResultListener(channel, viewLifecycleOwner) { _, result ->
+                    result.getString(TemporalImagePicker.RESULT_PATH)?.let { path ->
+                        state = state.copy(raw = path)
+                        if (mode == Mode.TEXT) editor.acceptImage(path)
+                        return@setFragmentResultListener
+                    }
                     val value = result.getString(ColorPickerSheet.RESULT_VALUE) ?: return@setFragmentResultListener
                     val snapshot = result.getString(ColorPickerSheet.RESULT_EDITOR)
                     state = state.copy(raw = value, color = snapshot)
@@ -221,10 +227,12 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             fun render() {
                 val label = if (isBefore) R.string.temporal_change_before_mode else R.string.temporal_change_after_mode
                 control.text = getString(label, getString(mode.label))
-                editor.bind(field.key.takeIf { mode == Mode.TEXT }, field.name, field, state.raw, state.color) { target ->
-                    ColorPickerSheet.open(childFragmentManager, field, editor.raw, allowName = false,
-                        initialTarget = target, editorSnapshot = editor.colorSnapshot, resultChannel = channel)
-                }
+                editor.bind(subject, state.raw.takeIf { mode == Mode.TEXT }, viewLifecycleOwner.lifecycleScope, state.color,
+                    pickColor = { target ->
+                        ColorPickerSheet.open(childFragmentManager, subject.field, editor.raw, allowName = false,
+                            initialTarget = target, editorSnapshot = editor.colorSnapshot, resultChannel = channel)
+                    },
+                    pickImage = { TemporalImagePicker.open(childFragmentManager, characterId, editor.raw, channel) })
             }
 
             fun value(): Value? {
@@ -278,20 +286,21 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             })
             appendLine()
             for ((change, result) in plan.draft.fields.zip(plan.fields)) {
-                appendLine(change.definition.name)
+                val aspect = change.subject.aspect
+                appendLine(context.temporalSubjectLabel(change.subject))
                 if (change.before != null) {
                     if (result.previous != result.before) {
-                        appendLine(getString(R.string.temporal_change_existing_before, context.temporalResultLabel(result.previous)))
+                        appendLine(getString(R.string.temporal_change_existing_before, context.temporalResultLabel(result.previous, aspect)))
                     }
                     if ((result.before as? Result.Determined)?.value != change.before) {
-                        appendLine(getString(R.string.temporal_change_saved_before, context.temporalValueLabel(change.before)))
+                        appendLine(getString(R.string.temporal_change_saved_before, context.temporalValueLabel(change.before, aspect)))
                     }
                 }
-                appendLine(getString(R.string.temporal_change_before_mode, context.temporalResultLabel(result.before)))
+                appendLine(getString(R.string.temporal_change_before_mode, context.temporalResultLabel(result.before, aspect)))
                 if ((result.after as? Result.Determined)?.value != change.after) {
-                    appendLine(getString(R.string.temporal_change_saved_value, context.temporalValueLabel(change.after)))
+                    appendLine(getString(R.string.temporal_change_saved_value, context.temporalValueLabel(change.after, aspect)))
                 }
-                appendLine(getString(R.string.temporal_change_after_mode, context.temporalResultLabel(result.after)))
+                appendLine(getString(R.string.temporal_change_after_mode, context.temporalResultLabel(result.after, aspect)))
                 appendLine()
             }
             append(getString(R.string.temporal_change_after_review))
@@ -347,7 +356,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         val context = available
         val enabled = !busy && context != null
         form.changeCalendar.isEnabled = enabled
-        form.addChangeField.isEnabled = enabled && context?.fields.orEmpty().any { it.id !in fields }
+        form.addChangeField.isEnabled = enabled && context?.subjects.orEmpty().any { it.id !in fields }
         form.reviewChange.isEnabled = enabled && fields.isNotEmpty()
         form.refreshChangeContext.isEnabled = !busy
         val current = calendar
@@ -394,7 +403,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
     }
 
     companion object {
-        const val FIELD_ID = "fieldId"
+        const val SUBJECT = "subject"
         private const val TAG = "TemporalChange"
         private const val OPERATION = "operation"
         private const val SCOPE = "scope"

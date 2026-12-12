@@ -13,6 +13,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BasisDatePlan
@@ -172,11 +173,11 @@ class TemporalBasisEditDialog : DialogFragment() {
         val affected = plan.evidence.records.filter { it.basisCode == plan.original.code }
         val summary = getString(R.string.temporal_record_date_impact, affected.size,
             affected.count { it.withdrawn }, plan.evidence.links.size)
-        val detail = plan.problem?.let { requireContext().temporalResultLabel(it) }
+        val detail = plan.problem?.let { requireContext().temporalProblemLabel(it) }
         val impacts = plan.workYearImpacts.filter { it.values.before != it.values.after }.map {
             val title = getString(R.string.temporal_record_date_impact_field, it.source.characterName,
-                it.source.field.name, it.source.workYear)
-            describeValues(title, it.values)
+                requireContext().temporalSubjectLabel(it.source.subject), it.source.workYear)
+            describeValues(title, it.values, it.source.subject.aspect)
         }
         return Review(plan.date, (listOfNotNull(summary, detail) + impacts).joinToString("\n\n"),
             blocked = plan.problem != null, hasConflict = false) { repo.correctBasisDate(plan) }
@@ -184,16 +185,17 @@ class TemporalBasisEditDialog : DialogFragment() {
 
     private fun periodReview(plan: RecordEditPlan, date: Date): Review {
         val conflict = plan.conflictingRecords.isNotEmpty()
+        val aspect = plan.source.subject.aspect
         val summary = buildList {
-            add(getString(R.string.temporal_record_move_period_scope, plan.source.field.name))
-            add(describeValues(getString(R.string.temporal_record_move_start), plan.boundaryValues))
-            plan.destination?.let { add(describeValues(getString(R.string.temporal_record_move_destination), it.values)) }
-            plan.workYearValues?.let { add(describeValues(getString(R.string.temporal_record_at_work_year, plan.source.workYear), it)) }
+            add(getString(R.string.temporal_record_move_period_scope, requireContext().temporalSubjectLabel(plan.source.subject)))
+            add(describeValues(getString(R.string.temporal_record_move_start), plan.boundaryValues, aspect))
+            plan.destination?.let { add(describeValues(getString(R.string.temporal_record_move_destination), it.values, aspect)) }
+            plan.workYearValues?.let { add(describeValues(getString(R.string.temporal_record_at_work_year, plan.source.workYear), it, aspect)) }
             if (conflict) {
                 val basis = checkNotNull(plan.destination).basis
                 val context = requireContext()
                 val values = plan.conflictingRecords.sortedBy { it.code }.map {
-                    context.temporalValueLabel(HistoryEntry(it, basis, plan.source.entry.calendar).value)
+                    context.temporalValueLabel(HistoryEntry(it, basis, plan.source.entry.calendar).value, it.aspect)
                 }
                 add((listOf(getString(R.string.temporal_record_conflict_claims)) + values).joinToString("\n"))
             }
@@ -203,10 +205,10 @@ class TemporalBasisEditDialog : DialogFragment() {
         }
     }
 
-    private fun describeValues(title: String, change: RecordValueChange): String {
+    private fun describeValues(title: String, change: RecordValueChange, aspect: TemporalAspect): String {
         val context = requireContext()
-        val before = getString(R.string.temporal_record_before_apply, context.temporalResultLabel(change.before))
-        val after = getString(R.string.temporal_record_after_apply, context.temporalResultLabel(change.after))
+        val before = getString(R.string.temporal_record_before_apply, context.temporalResultLabel(change.before, aspect))
+        val after = getString(R.string.temporal_record_after_apply, context.temporalResultLabel(change.after, aspect))
         return listOf(title, before, after).joinToString("\n")
     }
 
