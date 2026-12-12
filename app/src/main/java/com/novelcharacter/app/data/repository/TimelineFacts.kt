@@ -23,7 +23,9 @@ internal data class TimelineFact(
     /** 관계 유형이나 세력 이름. 생애는 날짜가 곧 내용이라 비어 있다. */
     val name: String = "",
     val intensity: Int? = null, val membership: FactionMembership? = null,
-    val note: String = "", val ownerEventId: Long? = null
+    val note: String = "", val ownerEventId: Long? = null,
+    /** 이 원본에 연결한 사건. 날짜가 서로 달라 거기서 일어났다고 할 수 없어도 남는다. */
+    val citedEventId: Long? = null
 ) {
     enum class Kind { LIFE, RELATIONSHIP, FACTION }
     /** [MEMBER]는 가입도 탈퇴도 시점을 모르는 소속이다. */
@@ -67,7 +69,8 @@ internal data class TimelineFact(
                 (filter.characterId == null || filter.characterId == row.characterId1)
             TimelineFact(Kind.RELATIONSHIP, Point.RELATIONSHIP, row.change.id, if (first) row.characterId1 else row.characterId2,
                 subject(novels, "${row.name1} $arrow ${row.name2}"), row.change.year, row.change.month, row.change.day,
-                row.change.relationshipType, row.change.intensity, note = row.change.description, ownerEventId = row.ownerEventId)
+                row.change.relationshipType, row.change.intensity, note = row.change.description, ownerEventId = row.ownerEventId,
+                citedEventId = row.change.eventId)
         }
 
         fun memberships(rows: List<TimelineFactDao.MembershipRow>): List<TimelineFact> = rows.flatMap { row ->

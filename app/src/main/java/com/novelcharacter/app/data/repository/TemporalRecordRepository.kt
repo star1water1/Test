@@ -209,7 +209,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     /** [fieldName] is null for a record about the character's name or image. */
     data class TimelineEntry(
-        val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String?, val ownerEventId: Long? = null
+        val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String?, val ownerEventId: Long? = null,
+        val novelId: Long? = null
     )
 
     /** Someone a change at an event can be recorded for. [related] when the event already names them. */
@@ -1025,7 +1026,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private fun TemporalTimelineRow.toTimelineEntry() =
         TimelineEntry(HistoryEntry(record, basis, calendar), characterName, novelTitle,
-            fieldName.takeIf { record.aspect == TemporalAspect.FIELD }, ownerEventId)
+            fieldName.takeIf { record.aspect == TemporalAspect.FIELD }, ownerEventId, novelId)
 
     suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
         val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }

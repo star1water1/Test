@@ -8,6 +8,7 @@ import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.EventDetails
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.data.repository.TimelineFact
@@ -114,6 +115,21 @@ class TimelineBoardTest {
             assertEquals(List(3) { undecided }, listOf(within(null, null, undecided = undecided), within(null, 1400, undecided = undecided),
                 within(1250, null, departed = true, undecided = undecided)))
         }
+    }
+
+    @Test fun `사건 상세는 일어난 기록과 참고를 가르고 범위 밖의 것은 따로 둔다`() {
+        fun record(code: String, person: Long, owner: Long?, phase: Phase = Phase.AFTER) = (entry(code, 1300, owner = owner, phase = phase)
+            as TimelineMark.Record).entry.let { it.copy(source = it.source.copy(record = it.source.record.copy(characterId = person)), novelId = 7) }
+        fun relation(id: Long, owner: Long?) = TimelineFact(TimelineFact.Kind.RELATIONSHIP, TimelineFact.Point.RELATIONSHIP, id, 1, "둘", 1300,
+            ownerEventId = owner, citedEventId = 1)
+        val details = EventDetails(fire, emptyList(), emptyList(), emptyList(), "basis",
+            listOf(record("after", 1, 1), record("before", 1, 1, Phase.BEFORE), record("other", 2, 1), record("cited", 1, null), record("elsewhere", 2, 2)),
+            listOf(relation(1, 1), relation(2, null)), setOf("RELATIONSHIP:1"))
+        fun split(scope: EventDetails.Scope) = EventDetailSections.of(details, scope).let { listOf(it.occurring, it.citing) }
+            .flatMap { listOf(it.shown.codes(), it.others.codes()) }
+        assertEquals(listOf(listOf("before", "RELATIONSHIP:1:RELATIONSHIP", "after"), listOf("other"),
+            listOf("cited"), listOf("elsewhere", "RELATIONSHIP:2:RELATIONSHIP")), split(EventDetails.Scope(characterId = 1)))
+        assertEquals(emptyList<String>(), split(EventDetails.Scope(novelId = 8, characterId = 1)).filterIndexed { index, _ -> index == 2 }.flatten())
     }
 
     @Test fun `이동에서는 사건 아래에 묶인 기록을 두 번 세지 않는다`() {

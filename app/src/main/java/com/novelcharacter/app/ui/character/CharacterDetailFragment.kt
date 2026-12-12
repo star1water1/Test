@@ -24,6 +24,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.catch
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TimelineFact
+import com.novelcharacter.app.ui.timeline.EventDetailSheet
 import androidx.lifecycle.lifecycleScope
 import androidx.core.os.bundleOf
 import androidx.navigation.fragment.findNavController
@@ -205,6 +206,12 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
         button.isVisible = true
         childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
             findNavController().navigateSafe(R.id.characterDetailFragment, R.id.temporalChangeFragment, result)
+        }
+        childFragmentManager.setFragmentResultListener(EventDetailSheet.OPEN_ORIGINAL, viewLifecycleOwner) { _, original ->
+            if (original.getLong("characterId") == characterId) {
+                arguments?.putAll(original)
+                openRequestedOriginal()
+            } else findNavController().navigateSafe(R.id.characterDetailFragment, R.id.characterDetailFragment, original)
         }
         button.setOnClickListener {
             if (!childFragmentManager.isStateSaved &&

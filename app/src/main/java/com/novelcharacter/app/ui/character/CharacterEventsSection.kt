@@ -8,10 +8,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.EventDetails
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.ui.timeline.EventDeleteDialog
 import com.novelcharacter.app.databinding.SectionCharacterEventsBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
+import com.novelcharacter.app.ui.timeline.EventDetailSheet
 import com.novelcharacter.app.ui.timeline.EventEditDialogFragment
 import com.novelcharacter.app.util.DetailListSort
 import kotlinx.coroutines.launch
@@ -27,7 +29,7 @@ import kotlinx.coroutines.launch
  * 사건 편집 창([EventEditDialogFragment])은 부모 조각을 Host로 찾으므로 [fragment]는 그
  * 인터페이스를 구현해야 하고, 구현은 [dataProvider] 하나를 돌려주면 된다.
  *
- * @param canAuthorRecords 참고 기록에서 변화 작성 화면으로 떠날 수 있는가 — 저장 안 한 폼을 든 편집 화면은 아니다
+ * @param canAuthorRecords 사건에서 변화 작성 같은 다른 화면으로 떠날 수 있는가 — 저장 안 한 폼을 든 편집 화면은 아니다
  * @param novelIdForNewEvent 새 사건 창에 미리 골라 둘 작품 — 상세는 저장된 작품, 편집은 폼에서 고른 작품
  */
 class CharacterEventsSection(
@@ -46,7 +48,7 @@ class CharacterEventsSection(
 
     fun setupAndObserve() {
         adapter = TimelineAdapter(
-            onClick = { event -> showEventEditDialog(event) },
+            onClick = ::showEventDetail,
             onLongClick = { event -> showEventActions(event) },
             coroutineScope = fragment.viewLifecycleOwner.lifecycleScope,
             loadCharactersForEvent = { eventId -> viewModel.getCharactersForEvent(eventId) }
@@ -107,6 +109,9 @@ class CharacterEventsSection(
         DetailListSort.EventMode.RECENT_ADDED -> R.string.sort_recent_added
     }
 
+    private fun showEventDetail(event: TimelineEvent) =
+        EventDetailSheet.show(fragment.childFragmentManager, event.id, EventDetails.Scope(characterId = characterId), canAuthorRecords)
+
     private fun showEventEditDialog(event: TimelineEvent) {
         EventEditDialogFragment.show(fragment.childFragmentManager, event)
     }
@@ -118,12 +123,8 @@ class CharacterEventsSection(
      * 여기서 지우면 다른 캐릭터의 연표에서도 사라지므로, 그 사실을 확인 창으로 먼저 말한다.
      */
     private fun showEventActions(event: TimelineEvent) {
-        val references = adapter.recordReferenceCounts[event.id] ?: 0
         val actions = buildList<Pair<String, () -> Unit>> {
             add(fragment.getString(R.string.edit) to { showEventEditDialog(event) })
-            if (references > 0) add(fragment.getString(R.string.temporal_reference_records_open, references) to {
-                fragment.openEventReferenceRecords(event, canAuthorRecords)
-            })
             if (canAuthorRecords) add(fragment.getString(R.string.timeline_record_change) to {
                 fragment.childFragmentManager.setFragmentResult(TemporalHistorySheet.AUTHOR, TemporalChangeFragment.atEvent(characterId, event.id))
             })

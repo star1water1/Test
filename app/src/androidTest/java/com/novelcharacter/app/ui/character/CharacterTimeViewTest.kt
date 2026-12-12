@@ -719,16 +719,11 @@ class CharacterTimeViewTest {
                 scenario.onActivity { activity ->
                     val label = descendants(timeline(activity)!!.findViewById(R.id.timelineRecyclerView))
                         .first { it.id == R.id.descriptionText && (it as TextView).text.toString() == eventLabel }
-                    assertTrue(generateSequence(label) { it.parent as? View }.first { it.isLongClickable }.performLongClick())
+                    assertTrue(generateSequence(label) { it.parent as? View }.first { it.isLongClickable }.performClick())
                 }
-                clickAccessibilityText(context.getString(R.string.temporal_reference_records_open, 1))
-                val citation = listOf(
-                    context.getString(R.string.timeline_temporal_title, "Flame timeline $suffix · $name", "Confirmed title",
-                        context.getString(R.string.temporal_history_observation)),
-                    context.temporalBoundaryLabel(checkNotNull(db.temporalRecordDao().basis("unknown-$suffix")),
-                        confirmation.phase, "Timeline clock"),
-                    "Ignis"
-                ).joinToString("\n")
+                // 사건과 날짜가 다른 확인이라 자기 날짜를 그대로 보인다.
+                val citation = context.temporalBoundaryLabel(checkNotNull(db.temporalRecordDao().basis("unknown-$suffix")),
+                    confirmation.phase, "Timeline clock")
                 clickAccessibilityText(citation)
                 await(scenario) { historyRow(it, memo)?.isShown == true }
                 assertEquals(confirmation, db.temporalRecordDao().record(confirmation.code))

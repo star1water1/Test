@@ -169,7 +169,8 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     val filteredCharacters: LiveData<List<Character>> = _filteredCharacters
 
     private fun updateFilteredCharacters() {
-        val all = allCharacters.value ?: emptyList()
+        // 아직 읽지 못한 목록을 '아무도 없음'으로 내면 화면이 기억한 캐릭터 필터를 풀어 버린다.
+        val all = allCharacters.value ?: return
         val novelId = _filterNovelId.value
         _filteredCharacters.value = if (novelId != null) {
             all.filter { it.novelId == novelId }
@@ -190,6 +191,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     private var novelIdsJob: kotlinx.coroutines.Job? = null
 
     fun setFilterNovel(novelId: Long?) {
+        val changed = novelId != _filterNovelId.value
         _filterNovelId.value = novelId
         prefs.edit().apply {
             if (novelId != null) putLong("filter_novel_id", novelId) else remove("filter_novel_id")
@@ -201,8 +203,8 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
                 timelineRepository.getEventIdsByNovel(novelId).toSet()
             } else null
         }
-        // 소설 필터 변경 시 캐릭터 필터 초기화
-        if (novelId != null && _filterCharacterId.value != null) {
+        // 소설 필터 변경 시 캐릭터 필터 초기화. 화면이 기억한 작품을 다시 고르는 것은 변경이 아니다.
+        if (changed && novelId != null && _filterCharacterId.value != null) {
             val chars = allCharacters.value ?: emptyList()
             val selectedChar = chars.find { it.id == _filterCharacterId.value }
             if (selectedChar?.novelId != novelId) {
@@ -655,8 +657,6 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         addSource(allEvents) { update() }
         addSource(boardRecords) { update() }
     }
-
-    internal suspend fun charactersFor(event: TimelineEvent) = temporalRecords.charactersFor(event)
 
     // ===== Data access =====
     suspend fun getAllNovelsList(): List<Novel> = novelRepository.getAllNovelsList()

@@ -26,7 +26,7 @@ private const val TIMELINE_ROWS = """
            b.periodKey AS basis_periodKey, b.revision AS basis_revision,
            calendar.code AS calendar_code, calendar.name AS calendar_name,
            c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName,
-           owner.eventId AS ownerEventId
+           owner.eventId AS ownerEventId, c.novelId AS novelId
     FROM temporal_attribute_records r
     JOIN characters c ON c.id = r.characterId
     JOIN temporal_bases b ON b.code = r.basisCode

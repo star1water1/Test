@@ -11,5 +11,6 @@ data class TemporalTimelineRow(
     val novelTitle: String?,
     val fieldName: String,
     /** The event this record happened at, when the event still exists. */
-    val ownerEventId: Long?
+    val ownerEventId: Long?,
+    val novelId: Long?
 )

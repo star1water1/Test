@@ -29,16 +29,14 @@ import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.repository.EventDetails
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.TimelineFact
 import com.novelcharacter.app.ui.character.CharacterDetailFragment
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
-import com.novelcharacter.app.ui.character.TemporalChangeFragment
 import com.novelcharacter.app.ui.character.TemporalHistorySheet
-import com.novelcharacter.app.ui.common.showSearchableChoice
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
-import com.novelcharacter.app.ui.character.openEventReferenceRecords
 import com.novelcharacter.app.ui.timeline.TimelineViewModel.Content
 import com.novelcharacter.app.util.FieldValueFixRoute
 import com.novelcharacter.app.util.notifyResult
@@ -150,6 +148,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         childFragmentManager.setFragmentResultListener(TemporalHistorySheet.AUTHOR, viewLifecycleOwner) { _, result ->
             findNavController().navigateSafe(R.id.timelineFragment, R.id.temporalChangeFragment, result)
         }
+        childFragmentManager.setFragmentResultListener(EventDetailSheet.OPEN_ORIGINAL, viewLifecycleOwner) { _, original ->
+            findNavController().navigateSafe(R.id.timelineFragment, R.id.characterDetailFragment, original)
+        }
         childFragmentManager.setFragmentResultListener(TimelineRecordDateDialog.RESULT, viewLifecycleOwner) { _, result ->
             viewModel.setRecordWindow(TimelineRecordDateDialog.readWindow(result))
         }
@@ -240,17 +241,13 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
 
     private fun setupRecyclerView() {
         adapter = TimelineAdapter(
-            onClick = { event ->
-                showEditEventDialog(event)
-            },
+            onClick = ::showEventDetail,
             onLongClick = { event ->
-                val references = adapter.recordReferenceCounts[event.id] ?: 0
                 val actions = buildList<Pair<String, () -> Unit>> {
                     add(getString(R.string.edit) to { showEditEventDialog(event) })
-                    if (references > 0) add(getString(R.string.temporal_reference_records_open, references) to {
-                        openEventReferenceRecords(event, canAuthor = true)
+                    add(getString(R.string.timeline_record_change) to {
+                        recordChangeAt(event, viewModel.filterCharacterId.value, childFragmentManager)
                     })
-                    add(getString(R.string.timeline_record_change) to { recordChangeAt(event) })
                     add(getString(R.string.delete) to { confirmDeleteEvent(event) })
                     add(getString(R.string.set_as_standard_year) to { showSetStandardYearDialog(event) })
                 }
@@ -273,24 +270,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.timelineRecyclerView.adapter = adapter
     }
 
-    /** 사건에서 바로 변화를 적으러 간다. 날짜는 사건이 정하므로 누구의 변화인지만 묻는다. */
-    private fun recordChangeAt(event: TimelineEvent) {
-        viewLifecycleOwner.lifecycleScope.launch {
-            val people = viewModel.charactersFor(event)
-            if (!isAdded || _binding == null) return@launch
-            fun open(characterId: Long) = findNavController().navigateSafe(
-                R.id.timelineFragment, R.id.temporalChangeFragment, TemporalChangeFragment.atEvent(characterId, event.id))
-            val filtered = viewModel.filterCharacterId.value
-            when {
-                people.isEmpty() -> Toast.makeText(requireContext(), R.string.timeline_record_change_nobody, Toast.LENGTH_LONG).show()
-                people.any { it.character.id == filtered } -> open(checkNotNull(filtered))
-                else -> requireContext().showSearchableChoice(getString(R.string.timeline_record_change_who), people.map {
-                    val name = listOfNotNull(it.character.name, it.novelTitle).joinToString(" · ")
-                    if (it.related) getString(R.string.timeline_record_change_related, name) else name
-                }) { index -> open(people[index].character.id) }
-            }
-        }
-    }
+    private fun showEventDetail(event: TimelineEvent) = EventDetailSheet.show(childFragmentManager, event.id,
+        EventDetails.Scope(viewModel.filterNovelId.value, viewModel.filterCharacterId.value), canLeave = true)
 
     private fun openTimelineRecord(mark: TimelineMark) {
         val record = when (mark) {
