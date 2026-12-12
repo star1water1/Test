@@ -479,6 +479,7 @@ $STUBS/AndroidLogStub.kt
 $STUBS/AiServiceStub.kt
 "
 # NaturalBatchAnalysisTest needs AppDatabase/Room and AiService; Gradle testDebugUnitTest runs it.
+# TimelineBoardTest places TemporalRecordRepository entries, which need AppDatabase/Room; Gradle testDebugUnitTest runs it.
 TESTS="
 $TEST/util/RetainedWriteTest.kt
 $TEST/util/LatestRequestTest.kt

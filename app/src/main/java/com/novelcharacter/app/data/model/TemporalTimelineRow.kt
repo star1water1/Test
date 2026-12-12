@@ -9,5 +9,7 @@ data class TemporalTimelineRow(
     @Embedded(prefix = "calendar_") val calendar: TemporalCalendar?,
     val characterName: String,
     val novelTitle: String?,
-    val fieldName: String
+    val fieldName: String,
+    /** The event this record happened at, when the event still exists. */
+    val ownerEventId: Long?
 )

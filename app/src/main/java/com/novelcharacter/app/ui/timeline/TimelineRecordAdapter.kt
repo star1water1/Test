@@ -55,8 +55,9 @@ internal class TimelineRecordAdapter(private val scope: CoroutineScope, private 
         RecyclerView.ViewHolder(view.root) {
         private var shownImage: String? = null
 
-        fun bind(row: Row) {
+        fun bind(row: Row, nested: Boolean = false) {
             val context = view.root.context
+            indent(nested)
             val record = row as? Row.Record
             ViewCompat.setAccessibilityHeading(view.recordDate, record == null)
             view.recordTitle.isVisible = record != null
@@ -67,12 +68,7 @@ internal class TimelineRecordAdapter(private val scope: CoroutineScope, private 
             view.recordImage.isVisible = image != null
             if (image != null) view.recordImage.loadCharacterThumbnail(image, scope) { shownImage == image }
             when (row) {
-                is Row.CalendarHeading -> {
-                    view.recordDate.text = row.displayName ?: context.getString(R.string.temporal_history_calendar_unknown)
-                    view.root.setOnClickListener(null)
-                    view.root.isClickable = false
-                    view.root.isFocusable = false
-                }
+                is Row.CalendarHeading -> bindHeading(row.displayName ?: context.getString(R.string.temporal_history_calendar_unknown))
                 is Row.Record -> {
                     val entry = row.entry
                     val source = entry.source
@@ -89,6 +85,36 @@ internal class TimelineRecordAdapter(private val scope: CoroutineScope, private 
                     view.root.isFocusable = true
                 }
             }
+        }
+
+        fun bindHeading(text: String) {
+            showOnly(text, nested = false)
+            ViewCompat.setAccessibilityHeading(view.recordDate, true)
+            view.root.setOnClickListener(null)
+            view.root.isClickable = false
+            view.root.isFocusable = false
+        }
+
+        fun bindMore(text: String, nested: Boolean, onClick: () -> Unit) {
+            showOnly(text, nested)
+            ViewCompat.setAccessibilityHeading(view.recordDate, false)
+            view.root.setOnClickListener { onClick() }
+            view.root.isFocusable = true
+        }
+
+        private fun showOnly(text: String, nested: Boolean) {
+            shownImage = null
+            indent(nested)
+            view.recordDate.text = text
+            view.recordTitle.isVisible = false
+            view.recordValue.isVisible = false
+            view.recordImage.isVisible = false
+        }
+
+        private fun indent(nested: Boolean) {
+            val start = view.root.resources.getDimensionPixelSize(
+                if (nested) R.dimen.timeline_nested_record_start else R.dimen.timeline_record_start)
+            view.root.setPaddingRelative(start, view.root.paddingTop, view.root.paddingEnd, view.root.paddingBottom)
         }
     }
 

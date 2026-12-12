@@ -33,7 +33,10 @@ import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.TimelineEntry
 import com.novelcharacter.app.databinding.FragmentTimelineBinding
 import com.novelcharacter.app.ui.adapter.TimelineAdapter
+import com.novelcharacter.app.ui.character.TemporalChangeFragment
 import com.novelcharacter.app.ui.character.TemporalHistorySheet
+import com.novelcharacter.app.ui.common.showSearchableChoice
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.ui.character.openEventReferenceRecords
 import com.novelcharacter.app.ui.timeline.TimelineViewModel.Content
 import com.novelcharacter.app.util.FieldValueFixRoute
@@ -51,7 +54,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
 
     private lateinit var adapter: TimelineAdapter
     private lateinit var recordAdapter: TimelineRecordAdapter
-    private val showingRecords get() = (viewModel.content.value ?: Content.EVENTS) != Content.EVENTS
+    /** 시점 기록만의 목록인가. `전체`는 사건 목록 위에 기록을 얹으므로 여기에 들지 않는다. */
+    private val showingRecords get() = (viewModel.content.value ?: Content.EVENTS) !in setOf(Content.EVENTS, Content.ALL)
+    private val showingBoard get() = viewModel.content.value == Content.ALL
     private var eventListPosition: Parcelable? = null
     private lateinit var scaleGestureDetector: ScaleGestureDetector
     private var itemTouchHelper: ItemTouchHelper? = null
@@ -68,6 +73,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         const val SAVED_RECORD_WINDOW = "timelineRecordWindow"
     }
     private var pendingScrollToYear = false
+    private var boardRecords: TimelineBoard.Placed? = null
 
     /**
      * 고치러 온 요청을 처리하는 중인가 (B-198).
@@ -242,6 +248,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                     if (references > 0) add(getString(R.string.temporal_reference_records_open, references) to {
                         openEventReferenceRecords(event, canAuthor = true)
                     })
+                    add(getString(R.string.timeline_record_change) to { recordChangeAt(event) })
                     add(getString(R.string.delete) to { confirmDeleteEvent(event) })
                     add(getString(R.string.set_as_standard_year) to { showSetStandardYearDialog(event) })
                 }
@@ -254,9 +261,33 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             coroutineScope = viewLifecycleOwner.lifecycleScope,
             loadCharactersForEvent = { eventId -> viewModel.getCharactersForEvent(eventId) }
         )
+        adapter.onRecordClick = ::openTimelineRecord
+        adapter.onYearClick = { year ->
+            viewModel.setSelectedYear(year)
+            viewModel.zoomIn()
+        }
         recordAdapter = TimelineRecordAdapter(viewLifecycleOwner.lifecycleScope, ::openTimelineRecord)
         binding.timelineRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.timelineRecyclerView.adapter = adapter
+    }
+
+    /** 사건에서 바로 변화를 적으러 간다. 날짜는 사건이 정하므로 누구의 변화인지만 묻는다. */
+    private fun recordChangeAt(event: TimelineEvent) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val people = viewModel.charactersFor(event)
+            if (!isAdded || _binding == null) return@launch
+            fun open(characterId: Long) = findNavController().navigateSafe(
+                R.id.timelineFragment, R.id.temporalChangeFragment, TemporalChangeFragment.atEvent(characterId, event.id))
+            val filtered = viewModel.filterCharacterId.value
+            when {
+                people.isEmpty() -> Toast.makeText(requireContext(), R.string.timeline_record_change_nobody, Toast.LENGTH_LONG).show()
+                people.any { it.character.id == filtered } -> open(checkNotNull(filtered))
+                else -> requireContext().showSearchableChoice(getString(R.string.timeline_record_change_who), people.map {
+                    val name = listOfNotNull(it.character.name, it.novelTitle).joinToString(" · ")
+                    if (it.related) getString(R.string.timeline_record_change_related, name) else name
+                }) { index -> open(people[index].character.id) }
+            }
+        }
     }
 
     private fun openTimelineRecord(entry: TimelineEntry) {
@@ -279,7 +310,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     }
 
     private fun renderTimelineContent(content: Content) {
-        val records = content != Content.EVENTS
+        val records = showingRecords
         val list = binding.timelineRecyclerView
         if (records && list.adapter !== recordAdapter) {
             eventListPosition = list.layoutManager?.onSaveInstanceState()
@@ -289,9 +320,9 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             eventListPosition?.let { list.layoutManager?.onRestoreInstanceState(it) }
             eventListPosition = null
         }
-        binding.toolbar.title = if (records) getString(R.string.timeline_content_heading, getString(content.title))
+        binding.toolbar.title = if (content != Content.EVENTS) getString(R.string.timeline_content_heading, getString(content.title))
             else getString(R.string.tab_timeline)
-        binding.toolbar.menu.findItem(R.id.action_reorder)?.isVisible = !records
+        binding.toolbar.menu.findItem(R.id.action_reorder)?.isVisible = content == Content.EVENTS
         binding.toolbar.menu.findItem(R.id.action_timeline_record_dates)?.isVisible = records
         renderRecordWindow()
         binding.zoomControlLayout.isVisible = !records
@@ -299,8 +330,12 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.yearSlider.isVisible = !records
         binding.yearRangeLayout.isVisible = !records
         binding.fabAddEvent.isVisible = !records
-        binding.searchLayout.hint = getString(if (records) R.string.timeline_temporal_search else R.string.hint_search_event)
-        if (records) renderTimelineRecords() else viewModel.displayEvents.value?.let(::renderEvents)
+        binding.searchLayout.hint = getString(when {
+            records -> R.string.timeline_temporal_search
+            content == Content.ALL -> R.string.timeline_board_search
+            else -> R.string.hint_search_event
+        })
+        if (records) renderTimelineRecords() else renderBoard()
     }
 
     private fun renderTimelineRecords() {
@@ -320,14 +355,42 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         ) else ""
     }
 
+    /** 사건 목록과, `전체`라면 그 사이와 아래에 놓일 기록을 함께 그린다. */
+    private fun renderBoard() {
+        if (showingRecords) return
+        val events = viewModel.displayEvents.value ?: return
+        if (placeRecords(events)) renderEvents(events)
+    }
+
+    /** @return 사건도 이어서 그려도 되는가. */
+    private fun placeRecords(events: List<TimelineEvent>): Boolean {
+        val records = viewModel.boardRecords.value.takeIf { showingBoard }
+        val failed = viewModel.recordRows.value?.isFailure == true
+        // 조건이 바뀌어 다시 읽는 동안에는 앞의 기록을 그대로 둔다. 비웠다 채우면 목록이 깜박이고 펼친 자리가 접힌다.
+        if (showingBoard && records == null && !failed && boardRecords != null) return false
+        val (start, end) = viewModel.visibleRange.value ?: return false
+        val placed = records?.let { TimelineBoard.place(it, events.mapTo(hashSetOf()) { event -> event.id }, viewModel.matchingEventIds(), start..end) }
+        boardRecords = placed
+        adapter.showRecords(placed, viewModel.sortDescending.value == true)
+        renderRecordWindow()
+        return true
+    }
+
     private fun renderRecordWindow() {
-        binding.toolbar.subtitle = viewModel.recordWindow.value?.takeIf { showingRecords }?.let {
+        val placed = boardRecords
+        if (showingBoard) {
+            val kinds = placed?.entries.orEmpty().groupingBy { it.source.record.kind }.eachCount()
+            binding.toolbar.subtitle = if (placed == null) getString(
+                if (viewModel.recordRows.value?.isFailure == true) R.string.temporal_history_error else R.string.temporal_history_loading
+            ) else getString(
+                R.string.timeline_board_counts, viewModel.displayEvents.value.orEmpty().size, kinds[Kind.CHANGE] ?: 0, kinds[Kind.OBSERVATION] ?: 0)
+        } else binding.toolbar.subtitle = viewModel.recordWindow.value?.takeIf { showingRecords }?.let {
             getString(R.string.timeline_records_date_window, it.calendar.name, it.years.first, it.years.last)
         }
     }
 
     private fun renderEvents(events: List<TimelineEvent>) {
-        val isEmpty = events.isEmpty()
+        val isEmpty = events.isEmpty() && boardRecords?.entries.isNullOrEmpty()
         binding.emptyText.isVisible = isEmpty
         binding.timelineRecyclerView.isVisible = !isEmpty
         renderEmptyState()
@@ -673,6 +736,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                     item.event.year == targetYear
                 is com.novelcharacter.app.ui.adapter.TimelineDisplayItem.GroupHeader ->
                     item.events.any { it.year == targetYear }
+                is com.novelcharacter.app.ui.adapter.TimelineDisplayItem.RecordItem -> !item.nested && item.entry.source.basis.year == targetYear
+                else -> false
             }
         }
         if (position >= 0) {
@@ -693,11 +758,16 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                 if (descending == true) R.string.timeline_sort_ascending else R.string.timeline_sort_descending
             )
             renderTimelineRecords()
+            renderBoard()
         }
 
         viewModel.content.observe(viewLifecycleOwner, ::renderTimelineContent)
         viewModel.recordWindow.observe(viewLifecycleOwner) { renderRecordWindow() }
-        viewModel.recordRows.observe(viewLifecycleOwner) { renderTimelineRecords() }
+        viewModel.recordRows.observe(viewLifecycleOwner) { rows ->
+            renderTimelineRecords()
+            if (rows?.isFailure == true) renderBoard()
+        }
+        viewModel.boardRecords.observe(viewLifecycleOwner) { renderBoard() }
         viewModel.eventReferenceCounts.observe(viewLifecycleOwner) { adapter.recordReferenceCounts = it }
         viewModel.characterEventRoles.observe(viewLifecycleOwner) { roles ->
             adapter.recordReferenceEventIds = roles.filter { it.fromRecord }.mapTo(hashSetOf()) { it.eventId }
@@ -706,7 +776,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         // Observe display list (검색 결과에 표시 순서를 입힌 것 — B-47)
         viewModel.displayEvents.observe(viewLifecycleOwner) { events ->
             adapter.submitEventList(events)
-            if (!showingRecords) renderEvents(events)
+            renderBoard()
         }
 
         // 사건 목록 변경 시 작품명 캐시 갱신 (삽입/수정/삭제 시에만 갱신)
@@ -750,6 +820,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
 
         viewModel.navState.observe(viewLifecycleOwner) { state ->
+            // 조건에 맞는 사건이 무엇인지가 이때 정해진다 — 기록이 사건 아래인지 제 날짜인지가 그것을 따른다.
+            if (showingBoard) viewModel.displayEvents.value?.let(::placeRecords)
             renderEmptyState()
             binding.btnPrevEvent.isEnabled = state.hasPrevious
             binding.btnNextEvent.isEnabled = state.hasNext
@@ -757,15 +829,13 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
                 state.totalCount > 0 && state.currentIndex >= 0 ->
                     "${state.currentIndex + 1} / ${state.totalCount}"
                 state.totalCount > 0 ->
-                    getString(R.string.event_nav_count, state.totalCount)
+                    getString(if (showingBoard) R.string.timeline_board_nav_count else R.string.event_nav_count, state.totalCount)
                 else -> ""
             }
         }
 
         // Update slider range and density bar based on all events data
-        viewModel.allEvents.observe(viewLifecycleOwner) { events ->
-            updateSliderRange(events)
-        }
+        viewModel.axisYears.observe(viewLifecycleOwner, ::updateSliderRange)
 
         // Observe event density for density bar
         viewModel.eventDensity.observe(viewLifecycleOwner) { density ->
@@ -809,7 +879,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     private fun renderEmptyState() {
         if (_binding == null || showingRecords || binding.emptyText.visibility != View.VISIBLE) return
         val reason = TimelineViewport.emptyReason(
-            totalEvents = viewModel.allEvents.value?.size ?: 0,
+            totalEvents = viewModel.axisYears.value?.size ?: 0,
             matchingEvents = viewModel.navState.value?.totalCount ?: 0
         )
         when (reason) {
@@ -843,8 +913,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         binding.zoomLevelLabel.text = getString(labelRes)
     }
 
-    private fun updateSliderRange(events: List<TimelineEvent>) {
-        if (events.isEmpty()) {
+    private fun updateSliderRange(years: List<Int>) {
+        if (years.isEmpty()) {
             // stepSize를 먼저 0으로 리셋해야 기존 범위/값 제약과 충돌하지 않음
             binding.yearSlider.stepSize = 0f
             binding.yearSlider.valueFrom = -100f
@@ -858,8 +928,8 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             return
         }
 
-        val minYear = events.minOf { it.year }
-        val maxYear = events.maxOf { it.year }
+        val minYear = years.min()
+        val maxYear = years.max()
 
         // **범위·눈금·값은 한 벌로 나온다**(`SliderRange` — 캐릭터 상세의 시점 슬라이더와
         // 같은 함수다. 종전에는 같은 판단이 두 벌로 적혀 있었고 **한쪽만 옳았다**).
@@ -995,6 +1065,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
     }
 
     override fun onDestroyView() {
+        boardRecords = null
         searchJob?.cancel()
         itemTouchHelper?.attachToRecyclerView(null)
         itemTouchHelper = null

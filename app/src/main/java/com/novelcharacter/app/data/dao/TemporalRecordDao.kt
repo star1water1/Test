@@ -25,13 +25,15 @@ private const val TIMELINE_ROWS = """
            b.kind AS basis_kind, b.year AS basis_year, b.month AS basis_month, b.day AS basis_day,
            b.periodKey AS basis_periodKey, b.revision AS basis_revision,
            calendar.code AS calendar_code, calendar.name AS calendar_name,
-           c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName
+           c.name AS characterName, n.title AS novelTitle, COALESCE(f.name, r.fieldKeyAtCreation) AS fieldName,
+           owner.eventId AS ownerEventId
     FROM temporal_attribute_records r
     JOIN characters c ON c.id = r.characterId
     JOIN temporal_bases b ON b.code = r.basisCode
     LEFT JOIN temporal_calendars calendar ON calendar.code = b.calendarCode
     LEFT JOIN novels n ON n.id = c.novelId
     LEFT JOIN field_definitions f ON f.id = r.fieldDefinitionId
+    LEFT JOIN temporal_event_bases owner ON owner.basisCode = r.basisCode
     WHERE r.withdrawn = 0
 """
 private const val TIMELINE_ROW_ORDER = """

@@ -5,6 +5,7 @@ import android.util.Log
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.os.bundleOf
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -93,12 +94,16 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         available = current
         events = repository.eventPoints(characterId)
         // An event that is gone leaves the date to the author again, with a word about why.
-        val eventGone = eventKey != null && chosenEvent() == null
+        var eventGone = eventKey != null && chosenEvent() == null
         if (eventGone) eventKey = null
         binding?.changeTarget?.text = current.characterName
         if (scope == null) {
             scope = current.scope
             calendar = current.workCalendar?.let { CalendarDraft(it.code, usesWorkCalendar = true) }
+            // Coming from an event, its date is already decided. One that went missing on the way is reported, not ignored.
+            val openedAt = arguments?.getLong(EVENT_ID)?.takeIf { it > 0 }
+            eventKey = events.firstOrNull { it.event.id == openedAt }?.event?.let { EventKey(it.id, it.code) }
+            if (openedAt != null && eventKey == null) eventGone = true
             val preferred = arguments?.getString(SUBJECT)
             current.subjects.firstOrNull { it.id == preferred }?.let {
                 addField(FieldDraft(it, Input(Mode.SKIP), Input(Mode.TEXT)))
@@ -450,6 +455,11 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
 
     companion object {
         const val SUBJECT = "subject"
+        private const val EVENT_ID = "eventId"
+
+        /** Opens the form with its time already set to an event. */
+        fun atEvent(characterId: Long, eventId: Long) = bundleOf("characterId" to characterId, EVENT_ID to eventId)
+
         private const val TAG = "TemporalChange"
         private const val OPERATION = "operation"
         private const val SCOPE = "scope"

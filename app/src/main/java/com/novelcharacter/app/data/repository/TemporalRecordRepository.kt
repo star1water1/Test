@@ -208,7 +208,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     data class HistoryTimeEvidence(val bases: List<HistoryTimeBasis>, val links: List<TemporalOrderLink>)
 
     /** [fieldName] is null for a record about the character's name or image. */
-    data class TimelineEntry(val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String?)
+    data class TimelineEntry(
+        val source: HistoryEntry, val characterName: String, val novelTitle: String?, val fieldName: String?, val ownerEventId: Long? = null
+    )
+
+    /** Someone a change at an event can be recorded for. [related] when the event already names them. */
+    data class EventCharacter(val character: Character, val novelTitle: String?, val related: Boolean)
 
     data class TimelineFilter(
         val novelId: Long?, val characterId: Long?, val kind: Kind?, val years: IntRange, val search: String = "",
@@ -485,6 +490,20 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val bases = SqlInChunks.flat(events.mapNotNull { owned[it.id] }, query = dao::bases).associateBy { it.code }
         events.map { EventPoint(it, owned[it.id]?.let(bases::getValue)) }
     }
+
+    /** Those the event already names come first; the rest share its universe or one of its novels. */
+    suspend fun charactersFor(event: TimelineEvent): List<EventCharacter> = db.withTransaction {
+        val novels = db.novelDao().getAllNovelsList().associateBy { it.id }
+        val eventNovels = db.timelineDao().getNovelIdsForEvent(event.id).toSet()
+        val related = db.timelineDao().getCharacterIdsForEvent(event.id).toSet()
+        db.characterDao().getAllCharactersList().filter {
+            novels[it.novelId]?.universeId == event.universeId || it.novelId in eventNovels
+        }.map { EventCharacter(it, novels[it.novelId]?.title, it.id in related) }
+            .sortedWith(compareByDescending<EventCharacter> { it.related }.thenBy { it.character.name })
+    }
+
+    fun observeNovelCalendar(novelId: Long) = db.invalidationTracker.createFlow("temporal_novel_calendars", "temporal_calendars")
+        .map { novelCalendar(novelId) }
 
     private suspend fun verifyMatchingChange(
         draft: ChangeDraft, basis: TemporalBasis, records: List<TemporalAttributeRecord>
@@ -1004,7 +1023,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private fun TemporalTimelineRow.toTimelineEntry() =
         TimelineEntry(HistoryEntry(record, basis, calendar), characterName, novelTitle,
-            fieldName.takeIf { record.aspect == TemporalAspect.FIELD })
+            fieldName.takeIf { record.aspect == TemporalAspect.FIELD }, ownerEventId)
 
     suspend fun historyTimeEvidence(characterId: Long): HistoryTimeEvidence = db.withTransaction {
         val ownRecords = dao.characterRecords(characterId).groupBy { it.basisCode }

@@ -124,6 +124,9 @@ class CharacterEventsSection(
             if (references > 0) add(fragment.getString(R.string.temporal_reference_records_open, references) to {
                 fragment.openEventReferenceRecords(event, canAuthorRecords)
             })
+            if (canAuthorRecords) add(fragment.getString(R.string.timeline_record_change) to {
+                fragment.childFragmentManager.setFragmentResult(TemporalHistorySheet.AUTHOR, TemporalChangeFragment.atEvent(characterId, event.id))
+            })
             if (event.id in participatingEventIds) add(fragment.getString(R.string.event_unlink_from_character) to {
                 viewModel.unlinkEventFromCharacter(event.id, characterId)
             })

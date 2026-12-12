@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 class TimelineViewModel(application: Application) : AndroidViewModel(application) {
 
     internal enum class Content(val title: Int, val kind: Kind? = null) {
-        EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
+        ALL(R.string.timeline_content_all), EVENTS(R.string.timeline_content_events), RECORDS(R.string.timeline_content_records),
         CHANGES(R.string.temporal_history_change, Kind.CHANGE), OBSERVATIONS(R.string.temporal_history_observation, Kind.OBSERVATION)
     }
 
@@ -301,7 +301,8 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     private val recordFilter = MediatorLiveData<TimelineFilter?>().apply {
         fun refresh() {
             val content = _content.value ?: Content.EVENTS
-            val window = _recordWindow.value
+            // `전체`는 사건과 같은 연도 이동을 쓰므로 기록만의 날짜 범위를 적용하지 않는다.
+            val window = _recordWindow.value.takeIf { content != Content.ALL }
             value = if (content == Content.EVENTS) null else TimelineFilter(_filterNovelId.value, _filterCharacterId.value,
                 content.kind, window?.years ?: (Int.MIN_VALUE..Int.MAX_VALUE), _searchQuery.value.orEmpty(),
                 window?.calendar?.code, window?.includeUndated ?: true)
@@ -324,6 +325,23 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
                 }.collect { emit(Result.success(it)) }
         }
     }
+    private val workCalendar = _filterNovelId.switchMap { novelId ->
+        liveData {
+            emit(null)
+            if (novelId != null) temporalRecords.observeNovelCalendar(novelId).collect { emit(it?.code) }
+        }
+    }
+
+    /** `전체`에서 사건과 함께 놓을 기록. 다른 보기이거나 아직 읽는 중이면 null. */
+    internal val boardRecords: LiveData<TimelineBoard.Records?> = MediatorLiveData<TimelineBoard.Records?>(null).apply {
+        fun update() {
+            val entries = recordRows.value?.getOrNull()?.takeIf { _content.value == Content.ALL }
+            value = entries?.let { TimelineBoard.Records(it, TimelineBoard.axis(workCalendar.value, it)) }
+        }
+        addSource(_content) { update() }
+        addSource(recordRows) { update() }
+        addSource(workCalendar) { update() }
+    }.distinctUntilChanged()
     private val _searchTrigger = MediatorLiveData<Unit>().apply {
         addSource(_searchQuery) { value = Unit }
         addSource(visibleRange) { value = Unit }
@@ -495,8 +513,18 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    internal fun matchingEventIds(): Set<Long> = getFilteredEventsInMemory().mapTo(hashSetOf()) { it.id }
+
+    /** 이전·다음이 오가는 해, 시간순. `전체`에서는 사건 사이에 놓인 기록도 하나로 센다. */
+    private fun navigableYears(): List<Int> {
+        val events = getFilteredEventsInMemory()
+        val records = boardRecords.value ?: return events.map { it.year }
+        val dated = TimelineBoard.datedOnAxis(records, events.mapTo(hashSetOf()) { it.id })
+        return (events.map { it.year } + dated.map { checkNotNull(it.source.basis.year) }).sorted()
+    }
+
     private fun computeNavState(): EventNavState {
-        val filtered = getFilteredEventsInMemory()
+        val filtered = navigableYears()
         val center = _centerYear.value ?: 0
 
         if (filtered.isEmpty()) return EventNavState(false, false, -1, 0)
@@ -505,14 +533,14 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         // '이전'은 언제나 **목록 위쪽**이다 — 역순이면 그것이 더 늦은 연도다(B-47).
         // 방향을 여기서 갈라 두지 않으면 `N / M`은 표시 순서로 세는데 버튼만 시간순이라,
         // '다음'을 누를 때마다 번호가 줄어든다.
-        val hasPrev = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(it.year, center, descending) }
-        val hasNext = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(center, it.year, descending) }
+        val hasPrev = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(it, center, descending) }
+        val hasNext = filtered.any { TimelineDisplayOrder.isEarlierInDisplay(center, it, descending) }
 
         // 현재 center에 가장 가까운 위치 찾기 (시간순 기준으로 구한 뒤 표시 순서로 옮긴다)
-        val exactIdx = filtered.indexOfFirst { it.year >= center }
+        val exactIdx = filtered.indexOfFirst { it >= center }
         val ascIdx = when {
             exactIdx == -1 -> filtered.lastIndex               // 모든 사건이 center 이전
-            filtered[exactIdx].year == center -> exactIdx      // 정확히 일치
+            filtered[exactIdx] == center -> exactIdx      // 정확히 일치
             exactIdx > 0 -> exactIdx - 1                       // center가 두 사건 사이
             else -> -1                                         // center가 첫 사건 이전
         }
@@ -530,6 +558,7 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
         addSource(_novelEventIds, update)
         addSource(characterEventIds, update)
         addSource(_searchQuery, update)
+        addSource(boardRecords, update)
     }
 
     /** 표시 순서에서 **한 칸 위**의 사건으로 이동 (시간순이면 직전, 역순이면 직후 연도) */
@@ -544,16 +573,30 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
      * (두 벌로 두면 한쪽만 토글을 아는 상태가 생긴다).
      */
     private fun navigateInDisplayOrder(towardEnd: Boolean) {
-        val filtered = getFilteredEventsInMemory()   // 시간순
+        val filtered = navigableYears()
         val center = _centerYear.value ?: 0
         val toLaterYear = towardEnd != isDescending()
         val target = if (toLaterYear) {
-            filtered.firstOrNull { it.year > center }
+            filtered.firstOrNull { it > center }
         } else {
-            filtered.lastOrNull { it.year < center }
+            filtered.lastOrNull { it < center }
         } ?: return
-        setSelectedYear(target.year)
+        setSelectedYear(target)
     }
+
+    /** 슬라이더가 닿아야 하는 해. 필터와 무관한 사건 전부에, `전체`에서는 같은 시간축의 기록을 더한다. */
+    internal val axisYears: LiveData<List<Int>> = MediatorLiveData<List<Int>>().apply {
+        fun update() {
+            val events = allEvents.value ?: return
+            value = events.map { it.year } + boardRecords.value?.let { records ->
+                TimelineBoard.datedOnAxis(records, emptySet()).map { checkNotNull(it.source.basis.year) }
+            }.orEmpty()
+        }
+        addSource(allEvents) { update() }
+        addSource(boardRecords) { update() }
+    }
+
+    internal suspend fun charactersFor(event: TimelineEvent) = temporalRecords.charactersFor(event)
 
     // ===== Data access =====
     suspend fun getAllNovelsList(): List<Novel> = novelRepository.getAllNovelsList()
