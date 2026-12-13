@@ -83,6 +83,7 @@ import com.novelcharacter.app.data.model.TemporalEventBasis
 import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
+import com.novelcharacter.app.data.model.TemporalOperation
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import com.novelcharacter.app.data.model.CharacterColorOverride
@@ -150,9 +151,10 @@ import com.novelcharacter.app.util.stringOr
         TemporalNovelCalendar::class,
         TemporalEventReference::class,
         TemporalEventBasis::class,
-        TemporalProfileLink::class
+        TemporalProfileLink::class,
+        TemporalOperation::class
     ],
-    version = 72,
+    version = 73,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -2462,6 +2464,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_72_73 = object : Migration(72, 73) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 되돌리기 자료는 이 판부터 남긴다. 종전 기록은 작업 전 상태를 알 수 없어 목록에 올리지 않는다.
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temporal_operations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, characterId INTEGER NOT NULL, kind TEXT NOT NULL,
+                        changes TEXT NOT NULL, undone INTEGER NOT NULL, appliedAt INTEGER NOT NULL,
+                        FOREIGN KEY(characterId) REFERENCES characters(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temporal_operations_characterId ON temporal_operations (characterId)")
+            }
+        }
+
         private val MIGRATION_71_72 = object : Migration(71, 72) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 날짜가 같다는 이유로 기존 기록을 사건에 묶지 않는다. 연결은 사용자가 고를 때 생긴다.
@@ -2717,7 +2733,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_66_67,
             MIGRATION_67_68,
             MIGRATION_68_69,
-            MIGRATION_69_70, MIGRATION_70_71, MIGRATION_71_72
+            MIGRATION_69_70, MIGRATION_70_71, MIGRATION_71_72, MIGRATION_72_73
         )
 
         fun getDatabase(context: Context): AppDatabase {

@@ -13,6 +13,7 @@ import com.novelcharacter.app.data.model.TemporalEventBasis
 import com.novelcharacter.app.data.model.TemporalEventReference
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
 import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
+import com.novelcharacter.app.data.model.TemporalOperation
 import com.novelcharacter.app.data.model.TemporalOrderLink
 import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalTimelineRow
@@ -95,9 +96,6 @@ abstract class TemporalRecordDao {
         WHERE deletionSnapshotId = :snapshotId AND eventId IS NULL
     """)
     abstract suspend fun restoreEventReferences(snapshotId: Long, eventId: Long, eventCode: String): Int
-
-    @Query("DELETE FROM temporal_event_references WHERE eventId = :eventId AND recordCode IN (:recordCodes)")
-    abstract suspend fun removeEventReferences(eventId: Long, recordCodes: List<String>)
 
     @Query("SELECT * FROM temporal_event_bases WHERE basisCode = :basisCode")
     abstract suspend fun eventBasis(basisCode: String): TemporalEventBasis?
@@ -394,6 +392,34 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT basisCode, COUNT(*) AS recordCount FROM temporal_attribute_records WHERE basisCode IN (:basisCodes) GROUP BY basisCode")
     abstract suspend fun basisUsage(basisCodes: List<String>): List<BasisUsage>
+
+    @Query("DELETE FROM temporal_attribute_records WHERE code = :code")
+    abstract suspend fun deleteRecord(code: String)
+
+    @Query("DELETE FROM temporal_order_links WHERE code = :code")
+    abstract suspend fun deleteOrder(code: String)
+
+    @Query("DELETE FROM temporal_bases WHERE code = :code")
+    abstract suspend fun deleteBasis(code: String)
+
+    @Insert abstract suspend fun insertOperation(operation: TemporalOperation): Long
+    @Update abstract suspend fun updateOperation(operation: TemporalOperation)
+
+    @Query("SELECT * FROM temporal_operations WHERE id = :id")
+    abstract suspend fun operation(id: Long): TemporalOperation?
+
+    @Query("SELECT * FROM temporal_operations WHERE characterId = :characterId ORDER BY id DESC")
+    abstract fun observeOperations(characterId: Long): Flow<List<TemporalOperation>>
+
+    @Query("SELECT * FROM temporal_operations ORDER BY id")
+    abstract suspend fun allOperations(): List<TemporalOperation>
+
+    @Query("""
+        DELETE FROM temporal_operations WHERE characterId = :characterId AND id NOT IN (
+            SELECT id FROM temporal_operations WHERE characterId = :characterId ORDER BY id DESC LIMIT :kept
+        )
+    """)
+    abstract suspend fun dropOldOperations(characterId: Long, kept: Int)
 
     @Insert abstract suspend fun insertRecord(record: TemporalAttributeRecord)
     @Update abstract suspend fun updateRecord(record: TemporalAttributeRecord)

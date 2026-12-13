@@ -14,7 +14,9 @@ import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.TemporalOperationKind
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.Choices
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EditSource
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
@@ -41,6 +43,7 @@ class TemporalEventReferenceDialog : DialogFragment() {
         val args = requireArguments()
         val record = requireNotNull(args.getString(RECORD))
         val repository = TemporalEventReferenceRepository((requireContext().applicationContext as NovelCharacterApp).database)
+        val journal = TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database)
         val form = DialogTemporalEventReferenceBinding.inflate(layoutInflater)
         source = savedInstanceState?.getString(SOURCE)?.let { gson.fromJson(it, EditSource::class.java) }
         selection = savedInstanceState?.getString(SELECTION)?.let { gson.fromJson(it, EventSelection::class.java) }
@@ -127,8 +130,12 @@ class TemporalEventReferenceDialog : DialogFragment() {
             refresh()
             lifecycleScope.launch {
                 try {
-                    repository.change(target, chosen, agreed)
-                    if (isAdded) dismiss()
+                    val saved = journal.record(target.characterId, TemporalOperationKind.EVENT) { repository.change(target, chosen, agreed) }
+                    if (isAdded) {
+                        parentFragmentManager.setFragmentResult(TemporalRecordEditDialog.RESULT, TemporalRecordEditDialog.result(
+                            if (chosen == null) R.string.temporal_event_unlinked else R.string.temporal_event_linked, saved.operation))
+                        dismiss()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {

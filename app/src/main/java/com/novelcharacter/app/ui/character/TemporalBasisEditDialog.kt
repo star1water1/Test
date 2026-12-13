@@ -3,6 +3,7 @@ package com.novelcharacter.app.ui.character
 import android.app.Dialog
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
 import androidx.core.view.isVisible
@@ -14,7 +15,10 @@ import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalAspect
+import com.novelcharacter.app.data.model.TemporalAttributeRecord
 import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalOperationKind
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BasisDatePlan
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
@@ -22,9 +26,15 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEdi
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEditPlan
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordEditSource
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordValueChange
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.SeparationPlan
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.WorkYearImpact
+import com.novelcharacter.app.data.repository.date
 import com.novelcharacter.app.databinding.DialogTemporalBasisEditBinding
+import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
 import com.novelcharacter.app.util.setValidatedPositiveButton
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -34,13 +44,21 @@ class TemporalBasisEditDialog : DialogFragment() {
         val summary: String,
         val blocked: Boolean,
         val hasConflict: Boolean,
-        val apply: suspend () -> Unit
+        val apply: suspend () -> TemporalJournal.Recorded<*>
     )
 
     private val repo by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
     private val gson = Gson()
     private var binding: DialogTemporalBasisEditBinding? = null
+    private val journal by lazy { TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database) }
+    private val characterId get() = requireArguments().getLong(CHARACTER)
     private var periodSource: RecordEditSource? = null
+
+    /** The records that share the date. Without [chosen] all of them move, which corrects the shared occurrence itself. */
+    private var sharing: List<RecordEditSource> = emptyList()
+    private var chosen: Set<String>? = null
+    private var statedOrders = 0
+    private var separatedCode = UUID.randomUUID().toString()
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val args = requireArguments()
@@ -58,6 +76,10 @@ class TemporalBasisEditDialog : DialogFragment() {
         form.editBasisSource.text = args.getString(LABEL)
         form.editBasisUndated.isSaveEnabled = false
         date.root.isSaveFromParentEnabled = false
+        form.editBasisKeepOrders.isSaveEnabled = false
+        form.editBasisKeepOrders.isChecked = savedInstanceState?.getBoolean(KEEP_ORDERS) ?: true
+        chosen = savedInstanceState?.getStringArrayList(CHOSEN)?.toSet()
+        savedInstanceState?.getString(SEPARATED)?.let { separatedCode = it }
 
         var reviewed: Review? = null
         var busy = false
@@ -74,6 +96,14 @@ class TemporalBasisEditDialog : DialogFragment() {
         fun refresh() {
             if (binding !== form) return
             date.root.isVisible = !form.editBasisUndated.isChecked
+            val picked = chosen
+            form.editBasisRecords.isVisible = sharing.size > 1
+            form.editBasisRecords.isEnabled = !busy && !expired
+            form.editBasisRecords.text = if (picked == null) getString(R.string.temporal_separate_all, sharing.size)
+                else getString(R.string.temporal_separate_some, picked.size, sharing.size)
+            form.editBasisKeepOrders.isVisible = picked != null && statedOrders > 0
+            form.editBasisKeepOrders.isEnabled = !busy && !expired
+            form.editBasisKeepOrders.text = getString(R.string.temporal_separate_keep_orders, statedOrders)
             form.editBasisUndated.isEnabled = !busy && !expired
             listOf(date.changeYear, date.changeMonth, date.changeDay).forEach { it.isEnabled = !busy && !expired }
             window.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
@@ -91,28 +121,39 @@ class TemporalBasisEditDialog : DialogFragment() {
             refresh()
         }
         form.editBasisUndated.setOnCheckedChangeListener { _, _ -> forgetReview() }
+        form.editBasisKeepOrders.setOnCheckedChangeListener { _, _ -> forgetReview() }
+        form.editBasisRecords.setOnClickListener {
+            chooseRecords {
+                chosen = it
+                forgetReview()
+            }
+        }
         listOf(date.changeYear, date.changeMonth, date.changeDay).forEach { it.doAfterTextChanged { forgetReview() } }
         window.setValidatedPositiveButton(onShow = {
+            busy = true
             refresh()
-            if (recordCode != null) {
-                busy = true
-                refresh()
-                lifecycleScope.launch {
-                    try {
+            lifecycleScope.launch {
+                try {
+                    if (recordCode != null) {
                         periodSource = savedInstanceState?.getString(SOURCE)?.let { gson.fromJson(it, RecordEditSource::class.java) }
-                            ?: repo.recordEditSource(args.getLong(CHARACTER), recordCode, args.getLong(REVISION), basis.revision)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: TemporalRecordRepository.ConcurrentEdit) {
-                        expired = true
-                        status(getString(R.string.temporal_record_stale))
-                    } catch (failure: Exception) {
-                        Log.w(TAG, "Reading a period-end claim", failure)
-                        status(getString(R.string.temporal_record_review_error))
-                    } finally {
-                        busy = false
-                        refresh()
+                            ?: repo.recordEditSource(characterId, recordCode, args.getLong(REVISION), basis.revision)
+                    } else {
+                        statedOrders = repo.statedOrders(basis.code)
+                        sharing = repo.recordsAt(basis.code)
+                        val present = sharing.mapTo(hashSetOf()) { it.entry.record.code }
+                        chosen = chosen?.intersect(present)?.takeUnless { it.isEmpty() || it.size == present.size }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: TemporalRecordRepository.ConcurrentEdit) {
+                    expired = true
+                    status(getString(R.string.temporal_record_stale))
+                } catch (failure: Exception) {
+                    Log.w(TAG, "Reading what a date applies to", failure)
+                    status(getString(R.string.temporal_record_review_error))
+                } finally {
+                    busy = false
+                    refresh()
                 }
             }
         }) {
@@ -125,6 +166,8 @@ class TemporalBasisEditDialog : DialogFragment() {
             }
             val proposed = input.date.takeUnless { undated }
             val plan = reviewed?.takeIf { it.date == proposed }
+            val moving = chosen
+            val keepOrders = form.editBasisKeepOrders.isChecked
             busy = true
             refresh()
             lifecycleScope.launch {
@@ -133,6 +176,8 @@ class TemporalBasisEditDialog : DialogFragment() {
                         val preview = if (isPeriod) {
                             val command = RecordEdit.CorrectPeriodDate(checkNotNull(proposed))
                             periodReview(repo.planRecordEdit(checkNotNull(periodSource), command), command.date)
+                        } else if (moving != null) {
+                            separationReview(repo.planSeparation(basis, separatedCode, moving, proposed, keepOrders))
                         } else {
                             basisReview(repo.planBasisDate(basis.code, proposed, basis.revision))
                         }
@@ -142,10 +187,11 @@ class TemporalBasisEditDialog : DialogFragment() {
                             status(preview.summary)
                         }
                     } else {
-                        plan.apply()
+                        val saved = plan.apply()
                         if (isAdded) {
                             parentFragmentManager.setFragmentResult(TemporalRecordEditDialog.RESULT,
-                                bundleOf(TemporalRecordEditDialog.MESSAGE to R.string.temporal_record_date_corrected))
+                                TemporalRecordEditDialog.result(if (moving == null) R.string.temporal_record_date_corrected
+                                    else R.string.temporal_separate_done, saved.operation))
                             dismissAllowingStateLoss()
                         }
                     }
@@ -174,13 +220,61 @@ class TemporalBasisEditDialog : DialogFragment() {
         val summary = getString(R.string.temporal_record_date_impact, affected.size,
             affected.count { it.withdrawn }, plan.evidence.links.size)
         val detail = plan.problem?.let { requireContext().temporalProblemLabel(it) }
-        val impacts = plan.workYearImpacts.filter { it.values.before != it.values.after }.map {
+        return Review(plan.date, (listOfNotNull(summary, detail) + describeImpacts(plan.workYearImpacts)).joinToString("\n\n"),
+            blocked = plan.problem != null, hasConflict = false) {
+            journal.record(characterId, TemporalOperationKind.DATE) { repo.correctBasisDate(plan) }
+        }
+    }
+
+    private fun separationReview(plan: SeparationPlan): Review {
+        fun TemporalAttributeRecord.subject() = Triple(characterCode, aspect, fieldKeyAtCreation)
+        val moving = plan.moving.mapTo(hashSetOf()) { it.subject() }
+        val left = plan.staying.count { it.subject() in moving }
+        val parts = buildList {
+            add(getString(R.string.temporal_separate_scope, plan.moving.size, plan.staying.size))
+            if (left > 0) add(getString(R.string.temporal_separate_left_behind, left))
+            if (!plan.keepOrders && statedOrders > 0) add(getString(R.string.temporal_separate_orders_left))
+            if (plan.separated.date() == plan.original.date()) add(getString(R.string.temporal_separate_same_date))
+            plan.problem?.let { add(requireContext().temporalProblemLabel(it)) }
+            addAll(describeImpacts(plan.workYearImpacts))
+        }
+        return Review(plan.separated.date(), parts.joinToString("\n\n"), blocked = plan.problem != null, hasConflict = false) {
+            journal.record(characterId, TemporalOperationKind.SEPARATION) { repo.applySeparation(plan) }
+        }
+    }
+
+    private fun describeImpacts(impacts: List<WorkYearImpact>): List<String> =
+        impacts.filter { impact ->
+            // The grounds of a judgement can change without its answer, which is not worth the author's attention here.
+            fun label(result: TemporalFieldResolver.Result) = requireContext().temporalResultLabel(result, impact.source.subject.aspect)
+            label(impact.values.before) != label(impact.values.after)
+        }.map {
             val title = getString(R.string.temporal_record_date_impact_field, it.source.characterName,
                 requireContext().temporalSubjectLabel(it.source.subject), it.source.workYear)
             describeValues(title, it.values, it.source.subject.aspect)
         }
-        return Review(plan.date, (listOfNotNull(summary, detail) + impacts).joinToString("\n\n"),
-            blocked = plan.problem != null, hasConflict = false) { repo.correctBasisDate(plan) }
+
+    private fun chooseRecords(select: (Set<String>?) -> Unit) {
+        val context = requireContext()
+        val codes = sharing.map { it.entry.record.code }
+        val labels = sharing.map { source ->
+            val record = source.entry.record
+            val kind = getString(if (record.kind == Kind.CHANGE) R.string.temporal_history_change else R.string.temporal_history_observation)
+            getString(R.string.temporal_separate_record, source.characterName, context.temporalSubjectLabel(source.subject),
+                if (record.withdrawn) getString(R.string.temporal_history_withdrawn, kind) else kind,
+                context.temporalValueLabel(source.entry.value, record.aspect))
+        }
+        val checked = BooleanArray(codes.size) { chosen?.contains(codes[it]) ?: true }
+        val picker = MaterialAlertDialogBuilder(context).setTitle(R.string.temporal_separate_choose)
+            .setMultiChoiceItems(labels.toTypedArray(), checked) { _, index, on -> checked[index] = on }
+            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.confirm, null).create()
+        picker.setValidatedPositiveButton {
+            val picked = codes.filterIndexedTo(linkedSetOf()) { index, _ -> checked[index] }
+            if (picked.isEmpty()) Toast.makeText(context, R.string.temporal_separate_none, Toast.LENGTH_SHORT).show()
+            else select(picked.takeUnless { it.size == codes.size })
+            picked.isNotEmpty()
+        }
+        picker.show()
     }
 
     private fun periodReview(plan: RecordEditPlan, date: Date): Review {
@@ -201,7 +295,7 @@ class TemporalBasisEditDialog : DialogFragment() {
             }
         }.joinToString("\n\n")
         return Review(date, summary, blocked = false, hasConflict = conflict) {
-            repo.applyRecordEdit(plan, keepConflict = conflict)
+            journal.record(characterId, TemporalOperationKind.DATE) { repo.applyRecordEdit(plan, keepConflict = conflict) }
         }
     }
 
@@ -215,11 +309,14 @@ class TemporalBasisEditDialog : DialogFragment() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(SOURCE, periodSource?.let(gson::toJson))
+        outState.putStringArrayList(CHOSEN, chosen?.let { ArrayList(it) })
+        outState.putString(SEPARATED, separatedCode)
         binding?.let { form ->
             outState.putString(YEAR, form.editBasisDate.changeYear.text.toString())
             outState.putString(MONTH, form.editBasisDate.changeMonth.text.toString())
             outState.putString(DAY, form.editBasisDate.changeDay.text.toString())
             outState.putBoolean(UNDATED, form.editBasisUndated.isChecked)
+            outState.putBoolean(KEEP_ORDERS, form.editBasisKeepOrders.isChecked)
         }
     }
 
@@ -240,9 +337,12 @@ class TemporalBasisEditDialog : DialogFragment() {
         private const val CHARACTER = "character"
         private const val REVISION = "revision"
         private const val SOURCE = "source"
+        private const val CHOSEN = "chosen"
+        private const val SEPARATED = "separated"
+        private const val KEEP_ORDERS = "keepOrders"
 
-        internal fun newInstance(basis: TemporalBasis, label: String) = TemporalBasisEditDialog().apply {
-            arguments = bundleOf(BASIS to Gson().toJson(basis), LABEL to label)
+        internal fun newInstance(characterId: Long, basis: TemporalBasis, label: String) = TemporalBasisEditDialog().apply {
+            arguments = bundleOf(BASIS to Gson().toJson(basis), LABEL to label, CHARACTER to characterId)
         }
 
         internal fun periodRecord(characterId: Long, entry: HistoryEntry, label: String) = TemporalBasisEditDialog().apply {

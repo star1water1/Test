@@ -14,6 +14,8 @@ import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalAspect
+import com.novelcharacter.app.data.model.TemporalOperationKind
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ObservationSource
@@ -46,10 +48,11 @@ class TemporalRecordEditDialog : DialogFragment() {
         val submission: Submission,
         val summary: String,
         val hasConflict: Boolean,
-        val apply: suspend () -> Unit
+        val apply: suspend () -> Long?
     )
 
     private val repo by lazy { TemporalRecordRepository((requireContext().applicationContext as NovelCharacterApp).database) }
+    private val journal by lazy { TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database) }
     private val gson = Gson()
     private val observation by lazy {
         arguments?.getString(OBSERVATION)?.let { gson.fromJson(it, ObservationSource::class.java) }
@@ -181,9 +184,9 @@ class TemporalRecordEditDialog : DialogFragment() {
                         status(outcome.summary)
                     }
                 } else {
-                    reviewed.apply()
+                    val operation = reviewed.apply()
                     if (isAdded) {
-                        parentFragmentManager.setFragmentResult(RESULT, bundleOf(MESSAGE to action.done))
+                        parentFragmentManager.setFragmentResult(RESULT, result(action.done, operation))
                         dismissAllowingStateLoss()
                     }
                 }
@@ -249,7 +252,14 @@ class TemporalRecordEditDialog : DialogFragment() {
             val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { loaded.entry.copy(record = it).value }
             Review(submission, summary(loaded.subject.aspect, (submission.command as? RecordEdit.CorrectValue)?.value, plan.boundaryValues,
                 plan.workYearValues, loaded.workYear, conflicts), conflicts.isNotEmpty()) {
-                repo.applyRecordEdit(plan, keepConflict = conflicts.isNotEmpty())
+                val kind = when (submission.command) {
+                    RecordEdit.Withdraw -> TemporalOperationKind.WITHDRAWAL
+                    RecordEdit.Restore -> TemporalOperationKind.RESTORATION
+                    else -> TemporalOperationKind.CORRECTION
+                }
+                journal.record(loaded.owner.characterId, kind) {
+                    repo.applyRecordEdit(plan, keepConflict = conflicts.isNotEmpty())
+                }.operation
             }
         }
         is Submission.Observe -> {
@@ -257,7 +267,9 @@ class TemporalRecordEditDialog : DialogFragment() {
             val plan = repo.planObservation(operationId, checkNotNull(observation), submission.value, submission.note)
             val conflicts = plan.conflictingRecords.sortedBy { it.code }.map { HistoryEntry(it, plan.basis, plan.source.point.calendar).value }
             Review(submission, summary(plan.source.subject.aspect, submission.value, plan.values, null, null, conflicts), conflicts.isNotEmpty()) {
-                repo.createObservation(plan, keepConflict = conflicts.isNotEmpty())
+                journal.record(plan.source.owner.characterId, TemporalOperationKind.OBSERVATION) {
+                    repo.createObservation(plan, keepConflict = conflicts.isNotEmpty())
+                }.operation
             }
         }
     }
@@ -315,7 +327,14 @@ class TemporalRecordEditDialog : DialogFragment() {
     companion object {
         const val TAG = "temporalRecordEdit"
         const val RESULT = "temporalRecordEditResult"
-        const val MESSAGE = "message"
+        private const val MESSAGE = "message"
+        private const val SAVED = "savedOperation"
+
+        internal fun result(message: Int, operation: Long?) = bundleOf(MESSAGE to message, SAVED to (operation ?: 0L))
+
+        /** Shows a saved edit reported through [RESULT], with the way back when something changed. */
+        internal fun report(result: Bundle, undo: TemporalUndo) =
+            undo.offer(result.getInt(MESSAGE), result.getLong(SAVED).takeIf { it != 0L })
         private const val PICKER = "temporalRecordPicker"
         private const val CHARACTER = "character"
         private const val CODE = "code"

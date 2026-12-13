@@ -2,6 +2,7 @@ package com.novelcharacter.app.util
 
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.database.AppDatabase
+import com.novelcharacter.app.data.repository.TemporalJournal
 
 /**
  * The image files that dated records show.
@@ -25,12 +26,12 @@ internal object TemporalImageRecords {
         if (renames.isEmpty()) return 0
         return db.withTransaction {
             val dao = db.temporalRecordDao()
-            val records = dao.imageRecords()
-            if (records.isEmpty()) return@withTransaction 0
             val byCanonicalPath = renames.entries.associate { ImagePathMatch.canonical(it.key) to it.value }
-            records.count { record ->
+            fun moved(path: String) = renames[path] ?: byCanonicalPath[ImagePathMatch.canonical(path)]
+            TemporalJournal(db).followRenames(::moved)
+            dao.imageRecords().count { record ->
                 val path = checkNotNull(record.rawText)
-                val moved = renames[path] ?: byCanonicalPath[ImagePathMatch.canonical(path)]
+                val moved = moved(path)
                 (moved != null && moved != path).also { if (it) dao.moveImage(record.code, checkNotNull(moved)) }
             }
         }

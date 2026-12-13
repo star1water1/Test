@@ -15,6 +15,8 @@ import com.google.gson.Gson
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalOperationKind
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeContext
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDraft
@@ -366,8 +368,14 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
             .create().apply {
                 setValidatedPositiveButton {
                     perform {
-                        repository.createChange(plan)
-                        if (binding != null) findNavController().popBackStack()
+                        val saved = TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database)
+                            .record(plan.draft.scope.characterId, TemporalOperationKind.CHANGE) { repository.createChange(plan) }
+                        if (binding != null) {
+                            val activity = requireActivity()
+                            findNavController().popBackStack()
+                            TemporalUndo(activity, activity.findViewById(android.R.id.content))
+                                .offer(R.string.temporal_change_done, saved.operation)
+                        }
                     }
                     true
                 }

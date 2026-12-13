@@ -90,6 +90,7 @@ object ResetPlan {
         cascade("temporal_event_references", via = "temporal_attribute_records"),
         cascade("temporal_event_bases", via = "temporal_bases"),
         cascade("temporal_profile_links", via = "characters"),
+        cascade("temporal_operations", via = "characters"),
         cascade("natural_batch_row_changes", via = "natural_batch_operations"),
         cascade("character_tags", via = "characters"),
         // 명대사(사용자 요청 2026.08.20) — characters가 explicit로 지워지므로 함께 사라진다.

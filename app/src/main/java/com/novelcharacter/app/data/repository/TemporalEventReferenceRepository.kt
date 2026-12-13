@@ -42,6 +42,7 @@ internal class TemporalEventReferenceRepository(private val db: AppDatabase) {
     private val timeDao = db.temporalRecordDao()
     private val eventDao = db.timelineDao()
     private val times = TemporalEventTimes(db)
+    private val writer = TemporalWriter(timeDao)
 
     suspend fun choices(characterId: Long, recordCode: String, revision: Long): Choices = db.withTransaction {
         val source = readSource(characterId, recordCode, revision)
@@ -88,14 +89,14 @@ internal class TemporalEventReferenceRepository(private val db: AppDatabase) {
         val owner = source.owner
         val staysAtEvent = selected?.occurs == true && owner?.eventId == selected.id
         var basis = if (staysAtEvent || owner == null) source.basis else times.release(source.basis, source.characterId)
-        if (source.reference != null) timeDao.removeEventReference(source.recordCode)
+        if (source.reference != null) writer.removeReference(source.recordCode)
         if (selected != null) {
             val event = eventDao.getEventById(selected.id)?.takeIf { it.code == selected.code } ?: throw stale
             val character = db.characterDao().getCharacterById(source.characterId) ?: throw stale
             val novel = character.novelId?.let { db.novelDao().getNovelById(it) }
             if (!db.canRecordUse(event, novel?.universeId, novel?.id)) throw stale
             val code = event.code?.takeIf { it.isNotBlank() } ?: generateEntityCode().also { eventDao.assignEventCode(event.id, it) }
-            if (!selected.occurs) timeDao.putEventReference(TemporalEventReference(source.recordCode, event.id, code))
+            if (!selected.occurs) writer.put(TemporalEventReference(source.recordCode, event.id, code))
             else if (!staysAtEvent) {
                 basis = times.occurAt(basis, event, code, novel?.id?.let { timeDao.novelCalendar(it) }?.calendarCode)
             }

@@ -14,6 +14,8 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalOperationKind
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
@@ -123,8 +125,13 @@ class TemporalOrderEditDialog : DialogFragment() {
             lifecycleScope.launch {
                 try {
                     if (reviewedPlan != null) {
-                        repository.applyOrder(reviewedPlan)
-                        if (isAdded) dismiss()
+                        val saved = TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database)
+                            .record(characterId, TemporalOperationKind.ORDER) { repository.applyOrder(reviewedPlan) }
+                        if (isAdded) {
+                            parentFragmentManager.setFragmentResult(TemporalRecordEditDialog.RESULT,
+                                TemporalRecordEditDialog.result(R.string.temporal_order_saved, saved.operation))
+                            dismiss()
+                        }
                     } else {
                         val preview = if (action == Action.CREATE) repository.planNewOrder(characterId, requestCode, endpoints)
                         else {

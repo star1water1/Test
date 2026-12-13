@@ -26,6 +26,7 @@ import com.novelcharacter.app.data.model.TemporalAspect
 import com.novelcharacter.app.data.model.TemporalBasis
 import com.novelcharacter.app.data.model.TemporalBasisKind
 import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.repository.TemporalJournal
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryEntry
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryField
@@ -113,9 +114,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.closeHistory.setOnClickListener { dismiss() }
         childFragmentManager.setFragmentResultListener(TemporalRecordEditDialog.RESULT, viewLifecycleOwner) { _, result ->
-            result.getInt(TemporalRecordEditDialog.MESSAGE).takeIf { it != 0 }?.let {
-                Snackbar.make(binding.root, it, Snackbar.LENGTH_SHORT).show()
-            }
+            TemporalRecordEditDialog.report(result, TemporalUndo(requireActivity(), binding.root))
         }
         binding.openTemporalChange.isVisible = requireArguments().getBoolean(CAN_AUTHOR, true)
         binding.openTemporalChange.setOnClickListener {
@@ -127,6 +126,19 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
         binding.chooseHistoryField.setOnClickListener { chooseField() }
         binding.openTemporalComparison.setOnClickListener { defaultComparison()?.let { (left, right) -> openComparison(left, right) } }
         binding.openTemporalEvidence.setOnClickListener { openTimeEvidence() }
+        binding.openTemporalOperations.setOnClickListener {
+            val manager = childFragmentManager
+            if (!manager.isStateSaved && manager.findFragmentByTag(TemporalOperationsDialog.TAG) == null) {
+                TemporalOperationsDialog.newInstance(characterId).showNow(manager, TemporalOperationsDialog.TAG)
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                TemporalJournal((requireContext().applicationContext as NovelCharacterApp).database).observe(characterId)
+                    .catch { Log.e(TAG, "Loading recent operations", it) }
+                    .collect { binding.openTemporalOperations.isVisible = it.isNotEmpty() }
+            }
+        }
         binding.chooseHistoryCalendar.setOnClickListener { currentField()?.let { chooseCalendar(calendars(it)) } }
         binding.resolveHistoryDate.setOnClickListener { resolveDate() }
         binding.resolveHistoryWorkYear.setOnClickListener {
@@ -413,7 +425,7 @@ internal class TemporalHistorySheet : BottomSheetDialogFragment() {
                         .setPositiveButton(R.string.confirm, null).show()
                 } else if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
                     val editor = if (basis.kind == TemporalBasisKind.OCCURRENCE) {
-                        TemporalBasisEditDialog.newInstance(basis, boundaryLabel(basis, Phase.AT, entry.calendar?.name))
+                        TemporalBasisEditDialog.newInstance(characterId, basis, boundaryLabel(basis, Phase.AT, entry.calendar?.name))
                     } else TemporalBasisEditDialog.periodRecord(characterId, entry, entryLabel(entry))
                     editor.showNow(manager, TemporalBasisEditDialog.TAG)
                 }

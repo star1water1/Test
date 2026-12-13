@@ -406,7 +406,7 @@ class CharacterTimeViewTest {
                 assertEquals(withdrawn, db.temporalRecordDao().record(recordCode))
 
                 historyAction(scenario, "Spelling corrected", R.string.temporal_record_correct_date)
-                await(scenario) { historyAlert(it, TemporalBasisEditDialog.TAG)?.findViewById<EditText>(R.id.changeYear)?.isShown == true }
+                await(scenario) { historyAlert(it, TemporalBasisEditDialog.TAG)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
                 scenario.onActivity {
                     val dialog = checkNotNull(historyAlert(it, TemporalBasisEditDialog.TAG))
                     dialog.findViewById<EditText>(R.id.changeYear)!!.setText("4")
@@ -439,7 +439,7 @@ class CharacterTimeViewTest {
                     return (evidence?.childFragmentManager?.findFragmentByTag(TemporalBasisEditDialog.TAG) as? DialogFragment)
                         ?.dialog as? AlertDialog
                 }
-                await(scenario) { anchorEdit(it)?.findViewById<EditText>(R.id.changeYear)?.isShown == true }
+                await(scenario) { anchorEdit(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true }
                 scenario.onActivity {
                     val editor = checkNotNull(anchorEdit(it))
                     editor.findViewById<EditText>(R.id.changeYear)!!.setText("6")
@@ -1353,6 +1353,99 @@ class CharacterTimeViewTest {
             db.withTransaction {
                 val sqlite = db.openHelper.writableDatabase
                 sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
+                db.characterDao().deleteById(characterId)
+                db.novelDao().deleteById(novelId)
+                db.universeDao().delete(universe.copy(id = universeId))
+                sqlite.execSQL("DELETE FROM temporal_calendars WHERE code = ?", arrayOf(calendar))
+            }
+        }
+    }
+
+    @Test
+    fun someRecordsLeaveASharedDateAndTheMoveIsUndoneAndPutOnAgain() = runBlocking {
+        val context = instrumentation.targetContext
+        val suffix = UUID.randomUUID().toString()
+        val universe = Universe(name = "Undo $suffix")
+        val universeId = db.universeDao().insert(universe)
+        val novelId = db.novelDao().insert(Novel(title = "Undo", universeId = universeId, standardYear = 4))
+        val formId = db.fieldDefinitionDao().insert(FieldDefinition(universeId = universeId, key = "form", name = "Form", type = "TEXT", displayOrder = 1))
+        val rankId = db.fieldDefinitionDao().insert(FieldDefinition(universeId = universeId, key = "rank", name = "Rank", type = "TEXT", displayOrder = 2))
+        val characterId = db.characterDao().insert(Character(name = "Flame", novelId = novelId))
+        val calendar = "undo-$suffix"
+        val shared = "fall-$suffix"
+        val form = "form-$suffix"
+        val repo = TemporalRecordRepository(db)
+        fun year(code: String) = runBlocking { db.temporalRecordDao().let { it.basis(it.record(code)!!.basisCode)?.year } }
+        try {
+            repo.applyNovelCalendar(repo.planNovelCalendar(novelId, CalendarSelection.Create(TemporalCalendar(calendar, "Undo clock"))))
+            repo.create(form, Target(characterId, formId), Kind.CHANGE,
+                Content(Time.NewOccurrence(shared, calendar, Date(3), Phase.AFTER), Value.Text("Ignis")))
+            repo.create("rank-$suffix", Target(characterId, rankId), Kind.CHANGE,
+                Content(Time.Occurrence(shared, Phase.AFTER), Value.Text("Mage")))
+            repo.createOrder("order-$suffix", Time.NewOccurrence("oath-$suffix", calendar, Date(1)), Time.Occurrence(shared, Phase.BEFORE))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { navHost(it).navController.navigate(R.id.characterDetailFragment, bundleOf("characterId" to characterId)) }
+                await(scenario) { it.findViewById<View>(R.id.btnTemporalHistory)?.isShown == true }
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnTemporalHistory).performClick()) }
+                await(scenario) { historyRow(it, "Ignis") != null }
+                scenario.onActivity { assertFalse(historyView(it)!!.findViewById<View>(R.id.openTemporalOperations).isShown) }
+                historyAction(scenario, "Ignis", R.string.temporal_record_correct_date)
+                fun dateEdit(activity: MainActivity) = historyAlert(activity, TemporalBasisEditDialog.TAG)
+                await(scenario) { dateEdit(it)?.findViewById<TextView>(R.id.editBasisRecords)?.text == it.getString(R.string.temporal_separate_all, 2) }
+                scenario.onActivity { assertTrue(dateEdit(it)!!.findViewById<View>(R.id.editBasisRecords)!!.performClick()) }
+                clickAccessibilityText(context.getString(R.string.temporal_separate_record, "Flame", "Rank",
+                    context.getString(R.string.temporal_history_change), "Mage"))
+                clickAccessibilityText(context.getString(R.string.confirm))
+                await(scenario) { dateEdit(it)?.findViewById<TextView>(R.id.editBasisRecords)?.text == it.getString(R.string.temporal_separate_some, 1, 2) }
+                scenario.recreate()
+                await(scenario) {
+                    dateEdit(it)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled == true &&
+                        dateEdit(it)?.findViewById<TextView>(R.id.editBasisRecords)?.text == it.getString(R.string.temporal_separate_some, 1, 2)
+                }
+                scenario.onActivity {
+                    val dialog = checkNotNull(dateEdit(it))
+                    assertTrue(dialog.findViewById<CompoundButton>(R.id.editBasisKeepOrders)!!.run { isShown && isChecked })
+                    dialog.findViewById<EditText>(R.id.changeYear)!!.setText("5")
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                }
+                await(scenario) { context.getString(R.string.temporal_separate_scope, 1, 1) in
+                    dateEdit(it)?.findViewById<TextView>(R.id.editBasisStatus)?.text?.toString().orEmpty() }
+                assertEquals(3, year(form))
+                commitHistoryAction(scenario, TemporalBasisEditDialog.TAG, R.string.save)
+                assertEquals(5, year(form))
+                assertEquals(3, year("rank-$suffix"))
+                clickAccessibilityText(context.getString(R.string.temporal_undo))
+                await(scenario) { year(form) == 3 }
+                assertEquals(listOf("order-$suffix"), repo.historyTimeEvidence(characterId).links.map { it.code })
+
+                await(scenario) { historyView(it)?.findViewById<View>(R.id.openTemporalOperations)?.isShown == true }
+                scenario.onActivity { assertTrue(historyView(it)!!.findViewById<View>(R.id.openTemporalOperations).performClick()) }
+                fun operation(activity: MainActivity) = historyAlert(activity, TemporalOperationsDialog.TAG)?.listView
+                    ?.adapter?.takeIf { it.count == 1 }?.getItem(0)?.toString().orEmpty()
+                val undone = context.getString(R.string.temporal_operation_undone, "").trim()
+                await(scenario) { undone in operation(it) }
+                var row = ""
+                scenario.onActivity { row = operation(it) }
+                assertTrue(row, row.startsWith(context.getString(R.string.temporal_operation_separation) + " · Form"))
+                clickAccessibilityText(row)
+                clickAccessibilityText(context.getString(R.string.temporal_redo))
+                await(scenario) { year(form) == 5 && undone !in operation(it) }
+
+                // What was added since is named instead of being carried along.
+                val separated = checkNotNull(db.temporalRecordDao().record(form))
+                repo.correct(form, separated.revision, Content(Time.Occurrence(separated.basisCode, Phase.AFTER), Value.Text("Ignis II")))
+                scenario.onActivity { row = operation(it) }
+                clickAccessibilityText(row)
+                clickAccessibilityText(context.getString(R.string.temporal_undo))
+                awaitAccessibilityText(context.getString(R.string.temporal_undo_edited), matchWhole = false)
+                assertEquals(5, year(form))
+            }
+        } finally {
+            db.withTransaction {
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM temporal_attribute_records WHERE characterId = ?", arrayOf(characterId))
+                sqlite.execSQL("DELETE FROM temporal_order_links WHERE earlierBasisCode = ?", arrayOf("oath-$suffix"))
                 sqlite.execSQL("DELETE FROM temporal_bases WHERE calendarCode = ?", arrayOf(calendar))
                 db.characterDao().deleteById(characterId)
                 db.novelDao().deleteById(novelId)

@@ -3,6 +3,7 @@ package com.novelcharacter.app.ui.character
 import android.app.Dialog
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import android.widget.ArrayAdapter
 import androidx.appcompat.app.AlertDialog
 import androidx.core.os.bundleOf
@@ -53,6 +54,11 @@ class TemporalEvidenceDialog : DialogFragment() {
             adapter.notifyDataSetChanged()
         }
 
+        childFragmentManager.setFragmentResultListener(TemporalRecordEditDialog.RESULT, this) { _, result ->
+            window.findViewById<View>(android.R.id.content)?.let {
+                TemporalRecordEditDialog.report(result, TemporalUndo(requireActivity(), it))
+            }
+        }
         render(listOf(Row(getString(R.string.temporal_history_loading))))
         window.setOnShowListener {
             window.listView?.setOnItemClickListener { _, _, index, _ -> rows.getOrNull(index)?.action?.invoke() }
@@ -96,7 +102,7 @@ class TemporalEvidenceDialog : DialogFragment() {
                     else getString(R.string.temporal_evidence_own_usage, item.activeRecords, item.withdrawnRecords)
                 val usage = if (item.otherRecords == 0) details else "$details\n" +
                     getString(R.string.temporal_evidence_other_usage, item.otherRecords)
-                add(Row("$coordinate\n$usage") { showBasis(item, coordinate, usage) })
+                add(Row("$coordinate\n$usage") { showBasis(characterId, item, coordinate, usage) })
             }
             for (link in evidence.links) {
                 val earlier = bases.getValue(link.earlierBasisCode)
@@ -106,7 +112,7 @@ class TemporalEvidenceDialog : DialogFragment() {
                 add(Row("$state\n$edge") {
                     val actions = buildList<Pair<String, () -> Unit>> {
                         for (item in listOf(earlier, later).distinctBy { it.basis.code }) {
-                            add(label(item) to { showBasis(item, label(item)) })
+                            add(label(item) to { showBasis(characterId, item, label(item)) })
                         }
                         val edits = if (link.withdrawn) listOf(TemporalOrderEditDialog.Action.RESTORE)
                             else listOf(TemporalOrderEditDialog.Action.CHANGE, TemporalOrderEditDialog.Action.WITHDRAW)
@@ -127,7 +133,7 @@ class TemporalEvidenceDialog : DialogFragment() {
         }
     }
 
-    private fun showBasis(item: HistoryTimeBasis, label: String, details: String? = null) {
+    private fun showBasis(characterId: Long, item: HistoryTimeBasis, label: String, details: String? = null) {
         val builder = MaterialAlertDialogBuilder(requireContext()).setTitle(label)
             .setNegativeButton(R.string.close, null)
         val occurrence = item.basis.kind == TemporalBasisKind.OCCURRENCE
@@ -140,7 +146,7 @@ class TemporalEvidenceDialog : DialogFragment() {
         if (occurrence && owner == null) builder.setPositiveButton(R.string.temporal_record_correct_date) { _, _ ->
             val manager = childFragmentManager
             if (!manager.isStateSaved && manager.findFragmentByTag(TemporalBasisEditDialog.TAG) == null) {
-                TemporalBasisEditDialog.newInstance(item.basis, label).showNow(manager, TemporalBasisEditDialog.TAG)
+                TemporalBasisEditDialog.newInstance(characterId, item.basis, label).showNow(manager, TemporalBasisEditDialog.TAG)
             }
         }
         builder.show()

@@ -29,6 +29,7 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
     private val dao = db.temporalRecordDao()
     private val timeline = db.timelineDao()
     private val records = TemporalRecordRepository(db)
+    private val writer = TemporalWriter(dao)
 
     /** Which of these events, given the dates they carry here, would contradict a stated order. Nothing is written. */
     suspend fun blocked(proposed: Collection<TimelineEvent>): List<TimelineEvent> = db.withTransaction {
@@ -66,8 +67,8 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
         val target = if (owned == null) {
             val calendar = source.calendarCode ?: workCalendar ?: throw CalendarNeeded()
             val revised = source.copy(calendarCode = calendar).withDate(event.recordedDate())
-            val stored = if (revised == source) source else revised.copy(revision = source.revision + 1).also { dao.updateBasis(it) }
-            dao.putEventBasis(TemporalEventBasis(source.code, event.id, eventCode))
+            val stored = if (revised == source) source else revised.copy(revision = source.revision + 1).also { writer.update(it) }
+            writer.put(TemporalEventBasis(source.code, event.id, eventCode))
             stored
         } else {
             val basis = checkNotNull(dao.basis(owned.basisCode))
@@ -76,7 +77,9 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
         }
         if (records.contradicted(listOf(target)).isNotEmpty()) throw OrderBlocked(listOf(event))
         // Citing an event says less than happening at it, so the weaker link is not kept beside the stronger one.
-        SqlInChunks.each(dao.recordsOn(listOf(target.code)).map { it.code }, reservedBinds = 1) { dao.removeEventReferences(event.id, it) }
+        for (reference in SqlInChunks.flat(dao.recordsOn(listOf(target.code)).map { it.code }, query = dao::eventReferences)) {
+            if (reference.eventId == event.id) writer.removeReference(reference.recordCode)
+        }
         return target
     }
 
@@ -89,23 +92,19 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
         val all = dao.recordsOn(listOf(basis.code))
         val own = all.filter { it.characterId == characterId }
         if (link.eventId == null || own.size == all.size) {
-            dao.removeEventBasis(basis.code)
+            writer.removeOwner(basis.code)
             return basis
         }
-        val alone = basis.copy(code = UUID.randomUUID().toString(), revision = 0)
-        dao.insertBasis(alone)
-        rebind(own, alone.code)
-        for (order in (dao.linksFrom(listOf(basis.code)) + dao.linksTo(listOf(basis.code))).distinctBy { it.code }) {
-            dao.insertOrder(order.onto(basis.code, alone.code).copy(code = UUID.randomUUID().toString(), revision = 0))
+        return basis.copy(code = UUID.randomUUID().toString(), revision = 0).also {
+            records.separate(own, it, records.ordersFor(basis.code, it.code))
         }
-        return alone
     }
 
     private suspend fun merge(source: String, target: String) {
-        rebind(dao.recordsOn(listOf(source)), target)
+        records.rebind(dao.recordsOn(listOf(source)), target)
         val links = dao.retainedLinksFrom(listOf(source)) + dao.retainedLinksTo(listOf(source))
-        for (link in links.distinctBy { it.code }) dao.updateOrder(link.onto(source, target).copy(revision = link.revision + 1))
-        dao.removeEventBasis(source)
+        for (link in links.distinctBy { it.code }) writer.update(link.onto(source, target).copy(revision = link.revision + 1))
+        writer.removeOwner(source)
     }
 
     private suspend fun shifted(proposed: Map<Long, TimelineEvent> = emptyMap()): List<Shifted> {
@@ -128,22 +127,18 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
     }
 
     private suspend fun move(shifted: List<Shifted>): Int {
-        for (item in shifted) dao.updateBasis(item.to)
+        for (item in shifted) writer.update(item.to)
         return live(shifted.mapTo(hashSetOf()) { it.to.code }).size
     }
 
     private suspend fun live(basisCodes: Set<String>): List<TemporalAttributeRecord> =
         SqlInChunks.flat(basisCodes, query = dao::recordsOn).filter { !it.withdrawn && it.characterId != null }
-
-    private suspend fun rebind(moving: List<TemporalAttributeRecord>, basisCode: String) {
-        for (record in moving) dao.updateRecord(record.copy(basisCode = basisCode, revision = record.revision + 1))
-    }
-
-    private fun TemporalOrderLink.onto(from: String, to: String) = copy(
-        earlierBasisCode = if (earlierBasisCode == from) to else earlierBasisCode,
-        laterBasisCode = if (laterBasisCode == from) to else laterBasisCode
-    )
 }
+
+internal fun TemporalOrderLink.onto(from: String, to: String) = copy(
+    earlierBasisCode = if (earlierBasisCode == from) to else earlierBasisCode,
+    laterBasisCode = if (laterBasisCode == from) to else laterBasisCode
+)
 
 /** An event always has a year. A day without a month says nothing about the date and is left out. */
 internal fun TimelineEvent.recordedDate(): Date {

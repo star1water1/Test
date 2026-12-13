@@ -146,6 +146,20 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val workYearImpacts: List<WorkYearImpact>
     )
 
+    /** Some of the records on an occurrence given one of their own. [orders] are copies; the originals stay where they are. */
+    data class SeparationPlan(
+        val original: TemporalBasis,
+        val separated: TemporalBasis,
+        val moving: Set<TemporalAttributeRecord>,
+        val keepOrders: Boolean,
+        val orders: List<TemporalOrderLink>,
+        val evidence: TimeEvidence,
+        val problem: TemporalFieldResolver.Result.Unsupported?,
+        val workYearImpacts: List<WorkYearImpact>
+    ) {
+        val staying: List<TemporalAttributeRecord> get() = evidence.records.filter { it.basisCode == original.code && it !in moving }
+    }
+
     data class WorkYearImpact(
         val source: RecordEditSource,
         val values: RecordValueChange,
@@ -355,6 +369,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     )
 
     private val dao = db.temporalRecordDao()
+    private val writer = TemporalWriter(dao)
 
     suspend fun registerCalendar(calendar: TemporalCalendar) = db.withTransaction {
         require(calendar.code.isNotBlank() && calendar.name.isNotBlank())
@@ -419,7 +434,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             return@withTransaction current
         }
         if (!keepConflict) requireReviewedConflict(record, target, subject, reviewedConflict)
-        dao.insertRecord(record)
+        writer.insert(record)
         record
     }
 
@@ -477,12 +492,12 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val proposedRecords = changeRecords(draft, proposedBasis)
         if (verifyMatchingChange(draft, proposedBasis, proposedRecords)) return@withTransaction proposedRecords
         if (readChangePlan(draft, proposedBasis, proposedRecords) != plan) throw ConcurrentEdit(proposedBasis.code)
-        if (draft.event?.basis == null) dao.insertBasis(proposedBasis)
+        if (draft.event?.basis == null) writer.insert(proposedBasis)
         draft.event?.takeIf { it.basis == null }?.event?.let { event ->
             val code = event.code?.takeIf { it.isNotBlank() } ?: generateEntityCode().also { db.timelineDao().assignEventCode(event.id, it) }
-            dao.putEventBasis(TemporalEventBasis(proposedBasis.code, event.id, code))
+            writer.put(TemporalEventBasis(proposedBasis.code, event.id, code))
         }
-        proposedRecords.onEach { dao.insertRecord(it) }
+        proposedRecords.onEach { writer.insert(it) }
     }
 
     /** The events a change of this character can happen at, most recent first. */
@@ -611,8 +626,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         if (current.alreadySaved) return@withTransaction current.record
         if (current != plan) throw ConcurrentEdit(plan.record.code)
         require(plan.conflictingRecords.isEmpty() || keepConflict)
-        if (dao.basis(plan.basis.code) == null) dao.insertBasis(plan.basis)
-        dao.insertRecord(plan.record)
+        if (dao.basis(plan.basis.code) == null) writer.insert(plan.basis)
+        writer.insert(plan.record)
         plan.record
     }
 
@@ -716,8 +731,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             throw ConcurrentEdit(code)
         }
         require(plan.conflictingRecords.isEmpty() || keepConflict)
-        plan.destination?.basis?.let { if (dao.basis(it.code) == null) dao.insertBasis(it) }
-        if (applied != original) dao.updateRecord(applied)
+        plan.destination?.basis?.let { if (dao.basis(it.code) == null) writer.insert(it) }
+        if (applied != original) writer.update(applied)
         applied
     }
 
@@ -812,13 +827,13 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         )
         if (revised == current) return@withTransaction current
         requireReviewedConflict(revised, target, subject, reviewedConflict)
-        revised.copy(revision = current.revision + 1).also { dao.updateRecord(it) }
+        revised.copy(revision = current.revision + 1).also { writer.update(it) }
     }
 
     suspend fun withdraw(code: String, expectedRevision: Long): TemporalAttributeRecord = db.withTransaction {
         val current = requireRevision(code, expectedRevision)
         require(!current.withdrawn)
-        current.copy(withdrawn = true, revision = current.revision + 1).also { dao.updateRecord(it) }
+        current.copy(withdrawn = true, revision = current.revision + 1).also { writer.update(it) }
     }
 
     suspend fun restore(
@@ -831,7 +846,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val target = current.target()
         val (_, subject) = requireTarget(target)
         requireReviewedConflict(current, target, subject, reviewedConflict)
-        current.copy(withdrawn = false, revision = current.revision + 1).also { dao.updateRecord(it) }
+        current.copy(withdrawn = false, revision = current.revision + 1).also { writer.update(it) }
     }
 
     suspend fun createOrder(code: String, earlier: Time, later: Time): TemporalOrderLink = db.withTransaction {
@@ -844,7 +859,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             if (current != link) throw ConcurrentEdit(code)
             return@withTransaction current
         }
-        dao.insertOrder(link)
+        writer.insert(link)
         loadGraph(setOf(from.code)).orderProblem(from.boundary(fromPhase))?.let { throw InvalidOrder(it) }
         link
     }
@@ -885,9 +900,9 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = orderPlan(plan.original, plan.revised, plan.characterId)
         if (current != plan) throw ConcurrentEdit(code)
         current.problem?.let { throw InvalidOrder(it) }
-        if (live == null) return@withTransaction plan.revised.also { dao.insertOrder(it) }
+        if (live == null) return@withTransaction plan.revised.also { writer.insert(it) }
         if (plan.revised == live) return@withTransaction live
-        plan.revised.copy(revision = live.revision + 1).also { dao.updateOrder(it) }
+        plan.revised.copy(revision = live.revision + 1).also { writer.update(it) }
     }
 
     private suspend fun orderPlan(original: TemporalOrderLink?, revised: TemporalOrderLink, characterId: Long?): OrderPlan {
@@ -927,8 +942,77 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val revised = current.original.withDate(current.date)
         if (revised == current.original) return@withTransaction current.original
         // A deleted event brought back later must not take over a date corrected in the meantime.
-        dao.removeEventBasis(basis.code)
-        revised.copy(revision = revised.revision + 1).also { dao.updateBasis(it) }
+        writer.removeOwner(basis.code)
+        revised.copy(revision = revised.revision + 1).also { writer.update(it) }
+    }
+
+    /** How many orders are stated directly about an occurrence. */
+    suspend fun statedOrders(basisCode: String): Int = db.withTransaction { ordersFor(basisCode, basisCode).size }
+
+    /** The records that share an occurrence, with the names an author knows them by. */
+    suspend fun recordsAt(basisCode: String): List<RecordEditSource> = db.withTransaction {
+        dao.recordsOn(listOf(basisCode)).mapNotNull { readAttachedRecordSource(it) }
+            .sortedWith(compareBy({ it.characterName }, { it.entry.record.characterCode }, { it.entry.record.fieldKeyAtCreation },
+                { it.entry.record.phase }, { it.entry.record.code }))
+    }
+
+    /**
+     * @param separatedCode names the new occurrence, so that a reviewed plan and its application mean the same one.
+     * @param keepOrders whether what was stated about the shared occurrence is also true of the records that leave it.
+     */
+    suspend fun planSeparation(
+        basis: TemporalBasis, separatedCode: String, recordCodes: Set<String>, date: Date?, keepOrders: Boolean
+    ): SeparationPlan = db.withTransaction {
+        if (dao.basis(basis.code) != basis || dao.basis(separatedCode) != null) throw ConcurrentEdit(basis.code)
+        separationPlan(basis, separatedCode, recordCodes, date, keepOrders)
+    }
+
+    suspend fun applySeparation(plan: SeparationPlan): TemporalBasis = db.withTransaction {
+        val original = plan.original
+        if (dao.basis(original.code) != original || dao.basis(plan.separated.code) != null) throw ConcurrentEdit(original.code)
+        val current = separationPlan(original, plan.separated.code, plan.moving.mapTo(hashSetOf()) { it.code },
+            plan.separated.date(), plan.keepOrders)
+        if (current != plan) throw ConcurrentEdit(original.code)
+        current.problem?.let { throw InvalidOrder(it) }
+        separate(current.moving, current.separated, current.orders)
+        current.separated
+    }
+
+    private suspend fun separationPlan(
+        basis: TemporalBasis, separatedCode: String, recordCodes: Set<String>, date: Date?, keepOrders: Boolean
+    ): SeparationPlan {
+        require(basis.kind == TemporalBasisKind.OCCURRENCE)
+        if (dao.eventBasis(basis.code)?.eventId != null) throw OwnedByEvent()
+        val shared = dao.recordsOn(listOf(basis.code))
+        val moving = shared.filterTo(linkedSetOf()) { it.code in recordCodes }
+        if (moving.size != recordCodes.size) throw ConcurrentEdit(basis.code)
+        require(moving.isNotEmpty() && moving.size < shared.size)
+        val separated = basis.copy(code = separatedCode, revision = 0).withDate(date)
+        val orders = if (keepOrders) ordersFor(basis.code, separatedCode) else emptyList()
+        val graph = loadGraph(setOf(basis.code))
+        fun Graph.separated() = orders.fold(withBasis(separated)) { next, link -> next.withLink(link) }
+        val problem = graph.separated().orderProblem(separated.boundary(Phase.AT))
+        val evidence = timeEvidence(graph)
+        val impacts = if (problem == null) {
+            workYearImpacts(evidence.records, setOf(basis.code),
+                { if (it.code in recordCodes) it.copy(basisCode = separatedCode) else it }) { it.separated() }
+        } else emptyList()
+        return SeparationPlan(basis, separated, moving, keepOrders, orders, evidence, problem, impacts)
+    }
+
+    /** What is stated about one occurrence, restated about another. The codes follow from both, so a retry names the same links. */
+    internal suspend fun ordersFor(basisCode: String, separatedCode: String): List<TemporalOrderLink> =
+        (dao.linksFrom(listOf(basisCode)) + dao.linksTo(listOf(basisCode))).distinctBy { it.code }.sortedBy { it.code }
+            .mapIndexed { index, link -> link.onto(basisCode, separatedCode).copy(code = "$separatedCode:order:$index", revision = 0) }
+
+    internal suspend fun separate(moving: Collection<TemporalAttributeRecord>, separated: TemporalBasis, orders: List<TemporalOrderLink>) {
+        writer.insert(separated)
+        rebind(moving, separated.code)
+        for (link in orders) writer.insert(link)
+    }
+
+    internal suspend fun rebind(moving: Collection<TemporalAttributeRecord>, basisCode: String) {
+        for (record in moving) writer.update(record.copy(basisCode = basisCode, revision = record.revision + 1))
     }
 
     /** Which of these occurrences cannot take these dates. They are judged together, since they may move past one another. */
@@ -941,8 +1025,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             if (dao.eventBasis(basis.code)?.eventId != null) throw OwnedByEvent()
             val revised = basis.withDate(dates.getValue(basis.code))
             if (revised == basis) continue
-            dao.removeEventBasis(basis.code)
-            dao.updateBasis(revised.copy(revision = basis.revision + 1))
+            writer.removeOwner(basis.code)
+            writer.update(revised.copy(revision = basis.revision + 1))
         }
     }
 
@@ -976,13 +1060,15 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
     }
 
     private suspend fun workYearImpacts(
-        records: Set<TemporalAttributeRecord>, editedRoots: Set<String>, revise: (Graph) -> Graph
+        records: Set<TemporalAttributeRecord>, editedRoots: Set<String>,
+        move: (TemporalAttributeRecord) -> TemporalAttributeRecord = { it }, revise: (Graph) -> Graph
     ): List<WorkYearImpact> = records.asSequence().filter { !it.withdrawn && it.characterId != null }
         .sortedBy { it.code }.distinctBy { Triple(it.characterId, it.aspect, it.fieldDefinitionId) }.toList()
-        .mapNotNull { record -> readWorkYearImpact(record, editedRoots, revise) }
+        .mapNotNull { record -> readWorkYearImpact(record, editedRoots, move, revise) }
 
     private suspend fun readWorkYearImpact(
-        record: TemporalAttributeRecord, editedRoots: Set<String>, revise: (Graph) -> Graph
+        record: TemporalAttributeRecord, editedRoots: Set<String>,
+        move: (TemporalAttributeRecord) -> TemporalAttributeRecord, revise: (Graph) -> Graph
     ): WorkYearImpact? {
         val source = readAttachedRecordSource(record) ?: return null
         val workBoundary = source.workYearBoundary() ?: return null
@@ -992,7 +1078,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val graph = loadGraph(roots)
         val compare = source.subject.valueKey()
         val values = RecordValueChange(graph.resolve(workBoundary, facts, compare),
-            revise(graph).resolve(workBoundary, facts, compare))
+            revise(graph).resolve(workBoundary, facts.map(move), compare))
         return WorkYearImpact(source, values, TimeEvidence(graph.bases, graph.links, facts.toSet()))
     }
 
@@ -1657,7 +1743,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 time.date?.year, time.date?.month, time.date?.day, periodKey = null
             )
             val current = dao.basis(time.code)
-            if (current == null) dao.insertBasis(basis) else require(current == basis)
+            if (current == null) writer.insert(basis) else require(current == basis)
             basis to time.phase
         }
         is Time.PeriodEnd -> {
@@ -1666,7 +1752,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             val basis = dao.periodEnd(time.calendar, key) ?: TemporalBasis(
                 UUID.randomUUID().toString(), time.calendar, TemporalBasisKind.PERIOD_END,
                 time.date.year, time.date.month, time.date.day, key
-            ).also { dao.insertBasis(it) }
+            ).also { writer.insert(it) }
             basis to Phase.AT
         }
     }
@@ -1739,7 +1825,7 @@ private fun FieldDefinition.isTemporalFieldIn(universeId: Long?): Boolean =
         fieldType != null && fieldType != FieldType.CALCULATED && !key.startsWith("__") &&
         SemanticRole.fromConfig(config)?.linkedKey.isNullOrEmpty()
 
-private fun TemporalBasis.date(): Date? = year?.let { Date(it, month, day) }
+internal fun TemporalBasis.date(): Date? = year?.let { Date(it, month, day) }
 
 internal fun TemporalBasis.withDate(date: Date?) = copy(year = date?.year, month = date?.month, day = date?.day)
 
