@@ -158,8 +158,8 @@
     <string name="zoom_in">확대</string>
     <string name="zoom_out">축소</string>
     <string name="year_slider">연도 선택</string>
-    <string name="event_month">월 (선택)</string>
-    <string name="event_day">일 (선택)</string>
+    <string name="event_month">월</string>
+    <string name="event_day">일</string>
     <string name="events_count">%d건</string>
     <string name="year_range_format">%d년 ~ %d년</string>
 

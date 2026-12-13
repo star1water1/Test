@@ -22,6 +22,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTi
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderEdit
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.OrderPlan
 import com.novelcharacter.app.databinding.DialogTemporalOrderEditBinding
+import com.novelcharacter.app.ui.common.separateRows
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import com.novelcharacter.app.util.setValidatedPositiveButton
 import java.util.UUID
@@ -183,7 +184,7 @@ class TemporalOrderEditDialog : DialogFragment() {
                         .setItems(phases.map(labels::boundary).toTypedArray()) { _, phase -> select(phases[phase]) }
                         .setNegativeButton(R.string.cancel, null).show()
                 }
-            }.setNegativeButton(R.string.cancel, null).show()
+            }.setNegativeButton(R.string.cancel, null).show().separateRows()
     }
 
     private fun describePlan(plan: OrderPlan, labels: TemporalEvidenceText): String = buildList {

@@ -29,6 +29,7 @@ import com.novelcharacter.app.data.repository.recordedDate
 import com.novelcharacter.app.databinding.FragmentTemporalChangeBinding
 import com.novelcharacter.app.databinding.ItemTemporalChangeFieldBinding
 import com.novelcharacter.app.ui.character.TemporalValueMode as Mode
+import com.novelcharacter.app.ui.common.separateRows
 import com.novelcharacter.app.ui.common.showSearchableChoice
 import com.novelcharacter.app.util.TemporalFieldResolver.Result
 import com.novelcharacter.app.util.TemporalFieldResolver.Value
@@ -432,7 +433,7 @@ class TemporalChangeFragment : Fragment(R.layout.fragment_temporal_change) {
         prompt = MaterialAlertDialogBuilder(requireContext()).setTitle(title)
             .setItems(items.toTypedArray()) { _, index -> select(index) }
             .setNegativeButton(R.string.cancel, null)
-            .show()
+            .show().also { it.separateRows() }
     }
 
     private fun showStatus(message: Int? = null, canReload: Boolean = false) {

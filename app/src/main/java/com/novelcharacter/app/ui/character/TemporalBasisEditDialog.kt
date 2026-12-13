@@ -30,6 +30,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository.Separatio
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.WorkYearImpact
 import com.novelcharacter.app.data.repository.date
 import com.novelcharacter.app.databinding.DialogTemporalBasisEditBinding
+import com.novelcharacter.app.ui.common.separateRows
 import com.novelcharacter.app.util.TemporalFieldResolver
 import com.novelcharacter.app.util.TemporalFieldResolver.Date
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
@@ -268,6 +269,7 @@ class TemporalBasisEditDialog : DialogFragment() {
         val picker = MaterialAlertDialogBuilder(context).setTitle(R.string.temporal_separate_choose)
             .setMultiChoiceItems(labels.toTypedArray(), checked) { _, index, on -> checked[index] = on }
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.confirm, null).create()
+        picker.separateRows()
         picker.setValidatedPositiveButton {
             val picked = codes.filterIndexedTo(linkedSetOf()) { index, _ -> checked[index] }
             if (picked.isEmpty()) Toast.makeText(context, R.string.temporal_separate_none, Toast.LENGTH_SHORT).show()

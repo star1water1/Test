@@ -66,6 +66,7 @@
                 android:id="@+id/timeSliderHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
                 android:clickable="true"

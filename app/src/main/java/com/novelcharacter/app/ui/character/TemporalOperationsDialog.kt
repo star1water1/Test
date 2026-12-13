@@ -14,6 +14,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.repository.TemporalJournal
+import com.novelcharacter.app.ui.common.separateRows
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.catch
@@ -27,6 +28,7 @@ class TemporalOperationsDialog : DialogFragment() {
         var entries = emptyList<TemporalJournal.Entry>()
         val window = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.temporal_operations_title)
             .setAdapter(adapter, null).setNegativeButton(R.string.close, null).create()
+        window.separateRows()
         fun render(rows: List<String>) {
             adapter.setNotifyOnChange(false)
             adapter.clear()

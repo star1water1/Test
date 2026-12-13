@@ -21,6 +21,7 @@ import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeBasis
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.HistoryTimeEvidence
+import com.novelcharacter.app.ui.common.separateRows
 import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ class TemporalEvidenceDialog : DialogFragment() {
             .setNegativeButton(R.string.close, null)
             .setPositiveButton(R.string.temporal_order_add, null)
             .create()
+        window.separateRows()
         val focus = args.getString(BASIS)
         var focused = false
         var canCreateOrder = false

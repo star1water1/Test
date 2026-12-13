@@ -217,6 +217,7 @@ class TemporalJournalTest {
         change("oath", flame, 20, "Squire", "oath", year = 1100)
         records.createOrder("order", Time.Occurrence("oath", Phase.AFTER), Time.Occurrence("fall", Phase.BEFORE))
         val withdrawn = doing(TemporalOperationKind.ORDER) { records.applyOrder(records.planOrder("order", OrderEdit.Withdraw)) }
+        assertEquals(listOf("Rank"), journal.observe(flame).first().single().subjects.map { it.fieldName })
         val moved = moveDate("oath", 1300)
 
         refused(withdrawn, Reason.ORDER)
@@ -238,6 +239,7 @@ class TemporalJournalTest {
         val merged = link(witness, "seen", war)
         assertEquals("fall", dao.record("seen")?.basisCode)
         refused(first, Reason.JOINED)
+        assertEquals(listOf("Rank"), journal.observe(flame).first().single { it.id == first }.subjects.map { it.fieldName })
 
         done(merged)
         assertEquals(1250, year("seen"))

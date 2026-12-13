@@ -325,8 +325,12 @@ internal class TemporalJournal(private val db: AppDatabase) {
     private suspend fun entry(stored: TemporalOperation): Entry {
         val changes = read(stored)
         val basis = changes.bases.firstOrNull { it.before != null && it.after != null }
-        return Entry(stored.id, stored.kind, stored.undone, stored.appliedAt,
-            subjects(changes.records.map { checkNotNull(it.after ?: it.before) }),
+        // An order or an event link touches no record itself, so it is named after the records that stand on those times.
+        val touched = changes.records.map { checkNotNull(it.after ?: it.before) }.ifEmpty {
+            val times = changes.occupants.keys + changes.orders.flatMap { checkNotNull(it.after ?: it.before).ends }
+            SqlInChunks.flat(times, query = dao::recordsOn).filter { it.characterId == stored.characterId }
+        }
+        return Entry(stored.id, stored.kind, stored.undone, stored.appliedAt, subjects(touched),
             basis?.let { checkNotNull(it.before) to checkNotNull(it.after) }?.let { if (stored.undone) it.second to it.first else it })
     }
 
