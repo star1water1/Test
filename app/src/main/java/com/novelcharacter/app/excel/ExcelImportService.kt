@@ -544,8 +544,24 @@ class ExcelImportService(
      */
     private val timelineInsertedCountedIds = mutableSetOf<Long>()
 
-    /** 연표의 출생·사망 사건이 말한 연도 (캐릭터 id → (상태 키, 연도, 사건 설명)들) — 동기화 뒤 대조용. */
-    private val lifeEventYears = mutableMapOf<Long, MutableList<Triple<String, Int, String>>>()
+    /** 연표의 출생·사망 사건과 그 당사자 (캐릭터 id → (상태 키, 사건 id, 사건 설명)들) — 날짜가 확정된 뒤 대조용. */
+    private val lifeEvents = mutableMapOf<Long, MutableList<Triple<String, Long, String>>>()
+
+    /** 새 날짜가 시점 기록의 앞뒤 순서와 맞지 않아 원래 날짜를 지킨 사건 (id → 설명). */
+    private val keptEventDates = linkedMapOf<Long, String>()
+
+    /** 탄생·사망 사건 한 행이 그 당사자의 날짜에 할 일 — 사건의 날짜가 확정된 뒤에 한다. */
+    private class LifeEventRow(
+        val excelRow: Int,
+        val eventId: Long,
+        val stateKey: String,
+        val description: String,
+        val beforeImport: TimelineEvent?,
+        val universeId: Long?,
+        /** 이 파일 전에 이미 이 사건의 당사자였던 인물. */
+        val knownSubjectIds: Set<Long>,
+        val subjects: List<com.novelcharacter.app.data.model.Character>
+    )
 
     /** 이 파일이 새로 이은 인물 중 당사자인지 알 수 없는 탄생·사망 사건 (id → 설명). */
     private val undecidedLifeEvents = linkedMapOf<Long, String>()
@@ -1058,7 +1074,8 @@ class ExcelImportService(
         preTimelineStateChanges.clear()
         timelineInsertedStateChangeIds.clear()
         timelineInsertedCountedIds.clear()
-        lifeEventYears.clear()
+        lifeEvents.clear()
+        keptEventDates.clear()
         undecidedLifeEvents.clear()
         importAliasResolvers.clear()
         processedRowsSoFar = 0
@@ -1717,7 +1734,9 @@ class ExcelImportService(
 
             // Phase 3: Relationships and references
             if (effectiveOptions.timeline) {
-                importTimeline(workbook, result, onProgress, totalRows)
+                // 시점 기록을 통째로 들이는 가져오기는 그 기록이 들어온 뒤라야 사건 날짜를 가릴 수 있다(Phase 6).
+                val settleDates = temporalSnapshot == null && !temporalChoices.restoreAll
+                importTimeline(workbook, result, onProgress, totalRows, settleDates)
                 // 연표 시트가 열로 담지 못한 값 — 연표 다음이어야 사건 코드가 다 심겨 있다
                 importEventFieldValues(workbook, result, onProgress, totalRows)
             }
@@ -1803,11 +1822,11 @@ class ExcelImportService(
             } else null
             if (temporalSource != null && temporalChoices.restoreAll) restoreTemporalWhole(temporalSource.first, result)
             // 파일이 옮긴 사건의 '이 사건 때 발생' 기록도 같은 날짜로 옮긴다.
-            val kept = TemporalEventTimes(db).followOrRevert()
-            if (kept.isNotEmpty()) {
-                val names = kept.take(3).joinToString(", ") { "'${it.description.take(30)}'" }
+            settleEventDates()
+            if (keptEventDates.isNotEmpty()) {
+                val names = keptEventDates.values.take(3).joinToString(", ") { "'${it.take(30)}'" }
                 result.warnings.add(
-                    "사건 ${kept.size}건($names${if (kept.size > 3) " 등" else ""})은 새 날짜가 시점 기록에 적어 둔 앞뒤 순서와 맞지 않아 " +
+                    "사건 ${keptEventDates.size}건($names${if (keptEventDates.size > 3) " 등" else ""})은 새 날짜가 시점 기록에 적어 둔 앞뒤 순서와 맞지 않아 " +
                         "원래 날짜를 유지했습니다 — 그 기록의 시간 근거에서 순서를 고친 뒤 다시 가져오세요"
                 )
             }
@@ -9905,7 +9924,9 @@ class ExcelImportService(
 
     // ── 연표 가져오기 ──
 
-    private suspend fun importTimeline(workbook: Workbook, result: ImportResult, onProgress: (ImportProgress) -> Unit, totalRows: Int) {
+    private suspend fun importTimeline(
+        workbook: Workbook, result: ImportResult, onProgress: (ImportProgress) -> Unit, totalRows: Int, settleDates: Boolean
+    ) {
         val spec = timelineSpec(emptyList())
         val sheet = findSheet(workbook, spec, result) ?: return
         val headerRow = headerRowOrReport(sheet, spec.firstColumnHeader, result) ?: return
@@ -9933,6 +9954,7 @@ class ExcelImportService(
         // 차례를 바꾼 날짜 묶음은 통째로 다시 매긴다 — 미리보기와 같은 함수다(PR #469 리뷰).
         val orderPlan = timelineOrderPlan(sheet, headerRow, tc, preImportEvents)
         val orderPlanTouched = mutableSetOf<Long>()
+        val lifeRows = mutableListOf<LifeEventRow>()
         // 사건 정체성 색인은 **가져오기 수명**이다(위 [eventCodes] 문단) — 이 시트가 만든 사건을
         // '사건 필드값'·'관계 변화' 시트가 곧이어 코드로 찾는다.
         //
@@ -10243,46 +10265,14 @@ class ExcelImportService(
                             eventId, subjects.map { (id, subject) -> TimelineCharacterCrossRef(eventId, id, subject) }
                         )
                         eventsWithParticipants.add(eventId)
-                        // 탄생·사망 사건이면 당사자의 상태변화 동기화 대상에 추가
+                        // 탄생·사망 사건이면 당사자의 날짜도 맞춘다 — 사건의 날짜가 확정된 뒤다.
                         if (stateKey != null) {
-                            for (character in resolvedCharacters.filter { subjects[it.id] == true }) {
-                                // **자연키가 아니라 슬롯으로 찾는다** — `__birth`·`__death`는
-                                // 캐릭터당 한 행이 불변식이라([SingletonStateChanges]), 연도가
-                                // 다른 출생 사건을 만나면 자연키는 빗나가고 **둘째 줄이 들어갔다.**
-                                // 그것이 사용자 데이터에 실제로 남아 있던 모양이다(연표 1303 ·
-                                // 프로필 1301 → 나이가 163과 165로 갈렸다). 인앱 쌍둥이
-                                // (`TimelineEventWriter`)는 같은 자리를 슬롯으로 잡는다 —
-                                // 두 경로가 같은 규약을 봐야 한다.
-                                val slot = SingletonStateChanges.pick(
-                                    db.characterStateChangeDao().getChangesByField(character.id, stateKey),
-                                    stateKey
-                                )
-                                lifeEventYears.getOrPut(character.id) { mutableListOf() }
-                                    .add(Triple(stateKey, event.year, r.description))
-                                // 이미 당사자였던 인물은 사건이 옮겨졌을 때만, 그것도 옛 사건 날짜를 따르던 기록만
-                                // 함께 옮긴다. 다르게 고쳐 둔 날짜는 남기고 아래 대조가 알린다.
-                                val before = existingEvent?.takeIf { it.eventType == event.eventType && earlier[character.id] == true }
-                                val next = slot?.let { LifeEventDates.moved(it, event) }
-                                if (before != null && (slot == null || LifeEventDates.sameDate(before, event) ||
-                                        !LifeEventDates.agrees(slot, before))) {
-                                    // 캐릭터 쪽 날짜를 그대로 둔다.
-                                } else if (slot == null) {
-                                    timelineInsertedStateChangeIds += db.characterStateChangeDao().insert(CharacterStateChange(
-                                        characterId = character.id, year = event.year, month = event.month, day = event.day,
-                                        fieldKey = stateKey, newValue = event.year.toString()
-                                    ))
-                                } else if (next != null && next != slot) {
-                                    // 상태 변화 시트가 견줄 '가져오기 전' 모습 — 같은 행을 두 사건이 고쳐도 첫 모습만 쥔다.
-                                    if (slot.id !in timelineInsertedStateChangeIds) preTimelineStateChanges.putIfAbsent(slot.id, slot)
-                                    // 사건이 진실이면 그 자리의 행을 **고친다**(종전에는 둘째 줄).
-                                    db.characterStateChangeDao().update(next)
-                                }
-                                // 작품→세계관은 이미 메모된 helper가 있다 — 참가자마다 작품을
-                                // 다시 읽던 자리다(B-210. 같은 작품을 든 참가자가 되풀이된다).
-                                // 무소속 참가자도 등재한다 — `null`은 전역 구역이다.
-                                pendingSyncCharacters[character.id] =
-                                    eventUniverseId ?: universeIdOfCharacter(character)
-                            }
+                            lifeRows += LifeEventRow(
+                                excelRow(i), eventId, stateKey, r.description,
+                                existingEvent?.takeIf { it.eventType == event.eventType }, eventUniverseId,
+                                earlier.filterValues { it == true }.keys,
+                                resolvedCharacters.filter { subjects[it.id] == true }
+                            )
                         }
                     }
                 } else if (participantColumnPresent && existingEvent != null) {
@@ -10306,7 +10296,64 @@ class ExcelImportService(
             val event = db.timelineDao().getEventById(eventId) ?: continue
             if (event.displayOrder != order) db.timelineDao().update(event.copy(displayOrder = order))
         }
+        // 받아들이지 않는 새 날짜가 당사자의 생애 날짜와 프로필 연도까지 번지지 않게, 사건 날짜를 먼저 가린다.
+        // 함께 옮긴 사건끼리는 순서가 맞을 수 있으므로 행마다가 아니라 모든 행을 쓴 뒤에 한 번 본다.
+        if (settleDates) settleEventDates()
+        applyLifeEvents(lifeRows, result)
         reportProgress(onProgress, "사건 연표", sheet.lastRowNum)
+    }
+
+    /** 파일이 옮긴 사건의 기록을 같은 날짜로 옮기고, 적어 둔 앞뒤 순서와 맞지 않는 사건은 원래 날짜로 돌린다. */
+    private suspend fun settleEventDates() {
+        for (event in TemporalEventTimes(db).followOrRevert()) keptEventDates[event.id] = event.description
+    }
+
+    /** 탄생·사망 사건의 당사자에게 그 사건의 **저장된** 날짜를 옮긴다. */
+    private suspend fun applyLifeEvents(rows: List<LifeEventRow>, result: ImportResult) {
+        val events = SqlInChunks.flat(rows.map { it.eventId }.distinct()) { db.timelineDao().getEventsByIds(it) }.associateBy { it.id }
+        for (row in rows) {
+            try {
+                val event = requireNotNull(events[row.eventId])
+                for (character in row.subjects) {
+                    // **자연키가 아니라 슬롯으로 찾는다** — `__birth`·`__death`는
+                    // 캐릭터당 한 행이 불변식이라([SingletonStateChanges]), 연도가
+                    // 다른 출생 사건을 만나면 자연키는 빗나가고 **둘째 줄이 들어갔다.**
+                    // 그것이 사용자 데이터에 실제로 남아 있던 모양이다(연표 1303 ·
+                    // 프로필 1301 → 나이가 163과 165로 갈렸다). 인앱 쌍둥이
+                    // (`TimelineEventWriter`)는 같은 자리를 슬롯으로 잡는다 —
+                    // 두 경로가 같은 규약을 봐야 한다.
+                    val slot = SingletonStateChanges.pick(
+                        db.characterStateChangeDao().getChangesByField(character.id, row.stateKey), row.stateKey
+                    )
+                    lifeEvents.getOrPut(character.id) { mutableListOf() }.add(Triple(row.stateKey, event.id, row.description))
+                    // 이미 당사자였던 인물은 사건이 옮겨졌을 때만, 그것도 옛 사건 날짜를 따르던 기록만
+                    // 함께 옮긴다. 다르게 고쳐 둔 날짜는 남기고 뒤의 대조가 알린다.
+                    val before = row.beforeImport?.takeIf { character.id in row.knownSubjectIds }
+                    val next = slot?.let { LifeEventDates.moved(it, event) }
+                    if (before != null && (slot == null || LifeEventDates.sameDate(before, event) ||
+                            !LifeEventDates.agrees(slot, before))) {
+                        // 캐릭터 쪽 날짜를 그대로 둔다.
+                    } else if (slot == null) {
+                        timelineInsertedStateChangeIds += db.characterStateChangeDao().insert(CharacterStateChange(
+                            characterId = character.id, year = event.year, month = event.month, day = event.day,
+                            fieldKey = row.stateKey, newValue = event.year.toString()
+                        ))
+                    } else if (next != null && next != slot) {
+                        // 상태 변화 시트가 견줄 '가져오기 전' 모습 — 같은 행을 두 사건이 고쳐도 첫 모습만 쥔다.
+                        if (slot.id !in timelineInsertedStateChangeIds) preTimelineStateChanges.putIfAbsent(slot.id, slot)
+                        // 사건이 진실이면 그 자리의 행을 **고친다**(종전에는 둘째 줄).
+                        db.characterStateChangeDao().update(next)
+                    }
+                    // 작품→세계관은 이미 메모된 helper가 있다 — 참가자마다 작품을
+                    // 다시 읽던 자리다(B-210. 같은 작품을 든 참가자가 되풀이된다).
+                    // 무소속 참가자도 등재한다 — `null`은 전역 구역이다.
+                    pendingSyncCharacters[character.id] = row.universeId ?: universeIdOfCharacter(character)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                result.errors.add("연표 행 ${row.excelRow}: 탄생·사망 날짜를 당사자에게 옮기지 못했습니다 — ${e.message}")
+            }
+        }
     }
 
     // ── 상태변화 가져오기 ──
@@ -15143,9 +15190,12 @@ class ExcelImportService(
      * 남는다 — 어느 쪽이 맞는지는 사용자만 알므로 고치지 않고 말한다.
      */
     private suspend fun reportLifeEventYearMismatches(result: ImportResult) {
-        for ((characterId, events) in lifeEventYears) {
+        val ids = lifeEvents.values.flatMapTo(linkedSetOf()) { rows -> rows.map { it.second } }
+        val years = SqlInChunks.flat(ids) { db.timelineDao().getEventsByIds(it) }.associate { it.id to it.year }
+        for ((characterId, events) in lifeEvents) {
             var name: String? = null
-            for ((stateKey, eventYear, description) in events.distinct()) {
+            for ((stateKey, eventId, description) in events.distinct()) {
+                val eventYear = years[eventId] ?: continue
                 val slot = SingletonStateChanges.pick(
                     db.characterStateChangeDao().getChangesByField(characterId, stateKey), stateKey
                 ) ?: continue

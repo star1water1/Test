@@ -6,10 +6,23 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterStateChange
+import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
+import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
+import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Content
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Target
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.Time
+import com.novelcharacter.app.util.TemporalFieldResolver.Date
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
+import com.novelcharacter.app.util.TemporalFieldResolver.Value
 import kotlinx.coroutines.runBlocking
 import org.apache.poi.ss.usermodel.Row
 import org.apache.poi.ss.usermodel.Sheet
@@ -117,5 +130,54 @@ class EventSubjectExcelTest {
         val result = import(db, exported { it.put(EventSubjectColumn.HEADER, "Stranger") })
         assertTrue(result.warnings.toString(), result.warnings.any { "Stranger" in it })
         assertEquals(mapOf("Victim" to true, "Witness" to null), subjects())
+    }
+
+    /** Something recorded at the event and stated to come before 1310, so the event cannot move past that. */
+    private suspend fun keepFallBefore1310() {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 20, universeId = 1, key = "rank", name = "Rank", type = "TEXT"))
+        val records = TemporalRecordRepository(db)
+        records.applyNovelCalendar(records.planNovelCalendar(10, CalendarSelection.Create(TemporalCalendar("clock", "Clock"))))
+        for ((code, year) in listOf("at" to 1300, "later" to 1310)) records.create(code, Target(2, 20), Kind.CHANGE,
+            Content(Time.NewOccurrence("basis-$code", "clock", Date(year), Phase.AFTER), Value.Text(code)))
+        val links = TemporalEventReferenceRepository(db)
+        val source = links.choices(2, "at", checkNotNull(db.temporalRecordDao().record("at")).revision).source
+        val selected = EventSelection(5, "fall", true)
+        links.change(source, selected, links.preview(source, selected))
+        val basis = checkNotNull(db.temporalRecordDao().record("at")).basisCode
+        records.createOrder("order", Time.Occurrence(basis, Phase.AFTER), Time.Occurrence("basis-later", Phase.BEFORE))
+    }
+
+    private fun XSSFWorkbook.drop(sheet: String) = removeSheetAt(getSheetIndex(sheet))
+    private suspend fun fallYear() = checkNotNull(db.timelineDao().getEventById(5)).year
+
+    @Test fun aRefusedMoveLeavesTheSubjectsDateToo() = runBlocking {
+        keepFallBefore1310()
+        val result = import(db, exported { it.put("연도", "1320"); it.put(EventSubjectColumn.HEADER, "Victim, Witness") }.also { it.drop("캐릭터 상태변화") })
+        assertTrue(result.errors.toString(), result.errors.isEmpty())
+        assertEquals(1300, fallYear())
+        // The one who already died here stays, and the one named just now dies on the date the event kept.
+        assertEquals(mapOf("Victim" to 1300, "Witness" to 1300), deathYears())
+        assertEquals(1, result.warnings.count { "원래 날짜를 유지했습니다" in it })
+    }
+
+    @Test fun anAcceptedMoveStillTakesTheSubjectAlong() = runBlocking {
+        keepFallBefore1310()
+        import(db, exported { it.put("연도", "1305") }.also { it.drop("캐릭터 상태변화") })
+        assertEquals(1305, fallYear())
+        assertEquals(mapOf("Victim" to 1305), deathYears())
+    }
+
+    @Test fun aDateTheFileStatesItselfIsKeptAndTheDifferenceReported() = runBlocking {
+        keepFallBefore1310()
+        val book = exported { it.put("연도", "1320") }
+        val sheet = book.getSheet("캐릭터 상태변화")
+        val rows = (0..sheet.lastRowNum).mapNotNull(sheet::getRow)
+        val header = rows.first { row -> row.any { it.toString() == "필드키" } }
+        val death = rows.first { row -> row.any { it.toString() == "__death" } }
+        for (name in listOf("연도", "새 값")) death.getCell(header.first { it.toString() == name }.columnIndex).setCellValue("1320")
+        val result = import(db, book)
+        assertEquals(1300, fallYear())
+        assertEquals(mapOf("Victim" to 1320), deathYears())
+        assertTrue(result.warnings.toString(), result.warnings.any { "Victim" in it && "1300" in it && "1320" in it })
     }
 }
