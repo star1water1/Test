@@ -131,7 +131,8 @@ data class NovelSnapshot(
      * 작품의 색(주인의 색, v63 — 설계 color_owner_override 4장). 값과 같은 생애라 값과 함께 담는다.
      * 옛 payload에는 키가 없다 — 읽는 쪽은 `.orEmpty()`(R-2).
      */
-    val colorOverrides: List<NovelColorOverride>? = null
+    val colorOverrides: List<NovelColorOverride>? = null,
+    val temporalCalendar: TemporalNovelCalendar? = null
 )
 
 /**
@@ -174,15 +175,14 @@ data class EventSnapshot(
     /** eventId가 SET_NULL로 끊긴 관계 변화 이력의 code */
     val relationshipChangeCodes: List<String>? = null,
     /**
-     * 출생/사망 사건 삭제가 **캐릭터 쪽에서** 함께 지우는 상태변화 이력(`__birth`/`__death`).
-     *
-     * 이 이력은 사건에 FK로 매달려 있지 않고 시맨틱 동기화의 역방향 처리가 지운다
-     * (`SemanticFieldSyncHelper.onBirthEventDeleted`). 사건 삭제만 되돌리면 캐릭터의 출생·사망
-     * 기록은 돌아오지 않는데, 그 상태로 "복구할 수 있습니다"라고 안내하면 사실과 다른 약속이 된다.
-     * 파생 필드값(생년·나이·생존 여부)은 담지 않는다 — 그 사이 사용자가 고쳤을 수 있어
-     * 되돌리면 덮어쓰기가 되므로, 되돌리지 않았다는 사실을 복원 결과로 알린다.
+     * **옛 payload 전용.** 사건 삭제가 참여 인물의 `__birth`/`__death`를 언제나 함께 지우던 때의 몫이다.
+     * 파생 필드값은 담겨 있지 않다. 새 payload는 사용자가 고른 인물의 몫만 [lifeInfoEdits]에 담는다.
      */
     val linkedStateChanges: List<CharacterStateChange>? = null,
+    /** [characterIds] 중 당사자인지 정한 인물 — id(문자열) → 당사자인가. 없으면 미정이다([EventParticipant]). */
+    val subjects: Map<String, Boolean>? = null,
+    /** 사건을 지우며 사용자가 함께 지우기로 고른 출생·사망 정보. */
+    val lifeInfoEdits: List<LifeInfoEdit>? = null,
     val refs: EntityRefs? = null,
     /** 사건의 색(주인의 색, v63). 필드 참조는 [refs]의 fieldDefs에 값과 함께 싣는다. 옛 payload에는 없다(R-2). */
     val colorOverrides: List<EventColorOverride>? = null

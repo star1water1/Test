@@ -402,4 +402,13 @@ class BridgeFormTest {
         )
         assertEquals("1-2", got.single().value)
     }
+
+    @Test fun `고치지 않고 돌아온 모양은 브라우저의 칸을 따른다`() {
+        assertEquals("ab", BridgeForm.echo(field(1, "TEXT"), "a\r\nb"))
+        assertEquals("twenty", BridgeForm.echo(field(1, "NUMBER"), "twenty"))
+        val choice = field(1, "SELECT", config = """{"options":["금발","흑발"]}""")
+        assertEquals("흑발", BridgeForm.echo(choice, "흑발"))
+        assertEquals("", BridgeForm.echo(choice, "목록에 없는 값"))
+        assertEquals("", BridgeForm.echo(field(1, "CALCULATED"), "3"))
+    }
 }

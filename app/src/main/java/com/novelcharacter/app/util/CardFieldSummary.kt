@@ -32,17 +32,19 @@ object CardFieldSummary {
      * @param rowsByEntity 엔티티 id → (필드 정의 id, 값) 목록
      * @param entityIds 요약을 만들 엔티티 id
      * @param limit 카드 한 장에 그릴 최대 줄 수
+     * @param onlyOnCard 카드에 표시하기로 한 필드만 담는다. 값을 모두 읽는 화면은 끈다.
      */
     fun build(
         defs: List<FieldDefinition>,
         rowsByEntity: Map<Long, List<Pair<Long, String>>>,
         entityIds: Collection<Long>,
-        limit: Int = CardDisplayConfig.MAX_ON_CARD
+        limit: Int = CardDisplayConfig.MAX_ON_CARD,
+        onlyOnCard: Boolean = true
     ): Map<Long, Summary> {
         if (defs.isEmpty() || entityIds.isEmpty()) return emptyMap()
 
         // 카드 표시가 켜진 필드만. 설정 파싱은 필드당 한 번 — 엔티티 수만큼 반복하지 않는다.
-        val shown = defs.filter { CardDisplayConfig.fromConfig(it.config).show }
+        val shown = defs.filter { !onlyOnCard || CardDisplayConfig.fromConfig(it.config).show }
         if (shown.isEmpty()) return emptyMap()
 
         val defById = shown.associateBy { it.id }

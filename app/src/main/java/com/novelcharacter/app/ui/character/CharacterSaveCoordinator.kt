@@ -14,6 +14,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.generateEntityCode
+import com.novelcharacter.app.data.repository.CharacterFormMerger
 import com.novelcharacter.app.util.MultiValueInput
 import kotlinx.coroutines.launch
 import com.novelcharacter.app.data.repository.AgeLinkageConflict
@@ -28,6 +29,9 @@ import com.novelcharacter.app.data.repository.AgeLinkageConflict
  * 그대로 통과시킨다.
  */
 private const val MAX_NAME_LENGTH = 100
+
+/** 저장하는 사이 다른 곳에서 바뀌면 다시 견주는 횟수. */
+private const val MAX_ATTEMPTS = 3
 
 /**
  * 캐릭터 저장 체인 공용 코디네이터 — CharacterEditFragment에서 추출.
@@ -105,6 +109,15 @@ class CharacterSaveCoordinator(
         /** 편집 중인 캐릭터 id (-1L = 신규) */
         fun editingCharacterId(): Long
         fun existingCharacter(): Character?
+
+        /**
+         * 폼을 연 때 저장돼 있던 값 — 저장이 **고친 항목만** 쓰는 기준이다. 새 캐릭터이거나 폼이 아직 다
+         * 채워지지 않았으면 null이다. 편집 중인 캐릭터를 저장하는데 null이면 저장하지 않는다.
+         */
+        fun openedForm(): com.novelcharacter.app.util.CharacterFormBase?
+
+        /** 폼이 그린 필드마다 연 때의 값과 지금 값. */
+        fun fieldEdits(): List<CharacterFormMerger.FieldEdit>
         /** 저장 진행 상태 변화 — 저장 버튼 활성/비활성 등에 사용 */
         fun onSavingChanged(saving: Boolean)
         /** 저장 성공 후처리 — 드래프트 제거, 화면 전환/갱신 등 */
@@ -146,7 +159,7 @@ class CharacterSaveCoordinator(
 
         /**
          * 폼이 그린 **사망 이력 연동 토글**의 값. `null`이면 토글이 없었다 — 사망연도 역할
-         * 필드가 폼에 없거나 그 필드의 설정이 꺼져 있다(그때는 저장이 건너뛴다).
+         * 필드가 폼에 없거나 그 필드의 설정이 꺼져 있거나, 사용자가 바꾸지 않았다(그때는 저장이 건너뛴다).
          */
         fun deathWhileAliveLinked(): Boolean? = null
 
@@ -164,6 +177,10 @@ class CharacterSaveCoordinator(
     var isSaving: Boolean
         get() = viewModel.saving.value == true
         private set(value) { viewModel.setSaving(value) }
+
+    /** 이번 저장에서 받은 선택과 다시 판정한 횟수 — 새로 누른 저장은 처음부터 묻는다. */
+    private var answers: List<com.novelcharacter.app.util.FormMerge.Answer> = emptyList()
+    private var attempts = 0
 
     private fun resetSavingState() {
         isSaving = false
@@ -287,6 +304,8 @@ class CharacterSaveCoordinator(
         val character = buildCharacterFromForm()
         val characterId = host.editingCharacterId()
 
+        answers = emptyList()
+        attempts = 0
         isSaving = true
         fragment.viewLifecycleOwner.lifecycleScope.launch {
             try {
@@ -368,11 +387,16 @@ class CharacterSaveCoordinator(
                 host.onNameBankLinkApplied()
                 if (receipt.keptGlobalFields > 0) notifyKeptGlobalValues(receipt.keptGlobalFields)
                 else if (receipt.preservedFields > 0) notifyPreservedFieldValues(receipt.preservedFields)
-                Toast.makeText(appContext, R.string.saved_successfully, Toast.LENGTH_SHORT).show()
+                if (receipt.keptElsewhere > 0) {
+                    Toast.makeText(appContext,
+                        appContext.getString(R.string.form_saved_kept_elsewhere, receipt.keptElsewhere), Toast.LENGTH_LONG).show()
+                } else Toast.makeText(appContext, R.string.saved_successfully, Toast.LENGTH_SHORT).show()
                 host.onSaved(receipt.characterId)
             }, onFailure = {
-                showSaveFailed()
-                abortSave()
+                if (it is CharacterFormMerger.ChangedMeanwhile) planAgain() else {
+                    showSaveFailed()
+                    abortSave()
+                }
             })
         }
         fragment.childFragmentManager.setFragmentResultListener(
@@ -431,66 +455,151 @@ class CharacterSaveCoordinator(
         }
     }
 
+    /** 한 번의 저장이 쓸 것 한 벌. 관문을 지나는 동안 폼을 다시 읽지 않고 이것만 고친다. */
+    private data class SavePlan(
+        val character: Character,
+        val values: List<CharacterFieldValue>,
+        val tags: List<String>,
+        val coveredIds: Set<Long>,
+        val updating: Boolean,
+        val move: ScopeMove,
+        /** 판정이 읽은 저장 상태 — 쓰는 순간에도 이대로여야 한다. 폼과 견주지 않는 저장이면 null이다. */
+        val stored: CharacterFormMerger.Stored? = null,
+        val keptElsewhere: Int = 0
+    ) {
+        val targetId: Long get() = if (updating) character.id else -1L
+    }
+
+    /**
+     * 폼에서 **고친 항목만** 쓰도록 지금 저장된 값과 견준다. 양쪽에서 다르게 고친 항목이 있으면 고르는 창을
+     * 띄우고 null을 낸다(고르면 저장이 이어진다).
+     *
+     * 새 캐릭터와 '기존 캐릭터에 덮어쓰기'는 견주지 않는다 — 앞은 비교할 것이 없고, 뒤는 사용자가 폼의
+     * 내용으로 바꾸라고 명시한 저장이다.
+     */
+    private suspend fun planSave(character: Character, isUpdate: Boolean, targetCharacterId: Long): SavePlan? {
+        val updating = isUpdate && targetCharacterId != -1L
+        val snapshot = host.snapshot().frozen()
+        if (!updating || targetCharacterId != host.editingCharacterId()) {
+            return SavePlan(
+                character, host.collectFieldValues(if (updating) targetCharacterId else -1L), MultiValueInput.parse(snapshot.tags),
+                host.coveredFieldDefinitionIds().toSet(), updating,
+                if (updating) scopeMoveOf(character, targetCharacterId) else ScopeMove(null, null)
+            )
+        }
+        val opened = host.openedForm() ?: return stop(R.string.form_changed_meanwhile)
+        val form = formOf(opened, snapshot)
+        val stored = viewModel.formMerger.read(targetCharacterId) ?: return stop(R.string.save_failed)
+        return when (val outcome = viewModel.formMerger.plan(stored, form, answers)) {
+            CharacterFormMerger.Outcome.NovelGone -> stop(R.string.form_novel_gone)
+            is CharacterFormMerger.Outcome.Ask -> {
+                if (!fragment.isAdded || fragment.view == null) { resetSavingState(); return null }
+                val dialog = FormConflictDialog(fragment.requireContext(), outcome.conflicts, onChosen = { chosen ->
+                    answers = answers + chosen
+                    launchSave { performSave(character, isUpdate, targetCharacterId) }
+                }, onCancel = { abortSave() })
+                dialog.bind(dialog.builder().showBoundToView())
+                null
+            }
+            is CharacterFormMerger.Outcome.Ready -> outcome.plan.let { plan ->
+                SavePlan(
+                    plan.character, plan.values, plan.tags, plan.fields.mapTo(HashSet()) { it.id }, updating = true,
+                    ScopeMove(stored.novel?.universeId, plan.novel?.universeId), stored, plan.keptElsewhere
+                )
+            }
+        }
+    }
+
+    private fun stop(message: Int): SavePlan? {
+        Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+        abortSave()
+        return null
+    }
+
+    private fun formOf(opened: com.novelcharacter.app.util.CharacterFormBase, now: FormSnapshot): CharacterFormMerger.Form {
+        fun text(before: String, after: String) = CharacterFormMerger.Edit(before, before.trim(), after.trim())
+        val openedName = CharacterFormMerger.Name(opened.name, opened.lastName, opened.firstName)
+        return CharacterFormMerger.Form(
+            novelId = CharacterFormMerger.Edit(opened.novelId, opened.novelId, now.novelId),
+            name = CharacterFormMerger.Edit(openedName, openedName.map(String::trim),
+                CharacterFormMerger.Name(now.name, now.lastName, now.firstName).map(String::trim)),
+            anotherName = text(opened.anotherName, now.anotherName),
+            memo = text(opened.memo, now.memo),
+            tags = text(opened.tags, now.tags),
+            fields = host.fieldEdits(),
+            images = CharacterFormMerger.Images(
+                opened.imagePaths, now.imagePaths, opened.representativePath, now.representativeImagePath),
+            shape = CharacterFormMerger.Shape(String::trim, String::trim) { _, value -> value.trim() }
+        )
+    }
+
+    /** 판정과 쓰기 사이에 다른 곳에서 바뀌었다 — 다시 읽고 다시 견준다. */
+    private fun planAgain() {
+        val characterId = host.editingCharacterId()
+        // 회전 뒤의 화면이면 폼이 아직 채워지는 중일 수 있다. 덜 채워진 폼으로는 다시 저장하지 않는다.
+        if (++attempts >= MAX_ATTEMPTS || host.openedForm() == null) { stop(R.string.form_changed_meanwhile); return }
+        isSaving = true
+        launchSave { performSave(buildCharacterFromForm(), isUpdate = true, targetCharacterId = characterId) }
+    }
+
+    private fun launchSave(block: suspend () -> Unit) {
+        fragment.viewLifecycleOwner.lifecycleScope.launch {
+            try { block() } catch (e: Exception) { onSaveThrew(e) }
+        }
+    }
+
     private suspend fun performSave(character: Character, isUpdate: Boolean, targetCharacterId: Long) {
+        val plan = planSave(character, isUpdate, targetCharacterId) ?: return
         // 저장 전 나이-출생연도 불일치 감지 (삽입 전에 체크하여 고아 레코드 방지)
-        val tempCharId = if (isUpdate) targetCharacterId else -1L
-        val tempFieldValues = host.collectFieldValues(tempCharId)
         val conflict = viewModel.detectAgeLinkageConflict(
-            novelId = character.novelId,
-            characterId = tempCharId,
-            fieldValues = tempFieldValues
+            novelId = plan.character.novelId,
+            characterId = plan.targetId,
+            fieldValues = plan.values
         )
         if (conflict != null && fragment.isAdded && fragment.view != null) {
-            showAgeLinkageConflictDialog(conflict, character, isUpdate, targetCharacterId, tempFieldValues)
+            showAgeLinkageConflictDialog(conflict, plan)
             return
         }
 
         // restricted 입력 모드 검증 — 코디네이터 레벨이라 캐릭터 편집·보충 화면이 함께 커버된다 (검토 A8).
         // 차단 대신 사유 + 교정 경로 제공 (변수 제어): 추가하고 저장 / 입력 수정.
-        val restrictedViolations = viewModel.findRestrictedViolations(tempFieldValues)
+        val restrictedViolations = viewModel.findRestrictedViolations(plan.values)
         if (restrictedViolations.isNotEmpty() && fragment.isAdded && fragment.view != null) {
             showRestrictedViolationDialog(restrictedViolations, character, isUpdate, targetCharacterId)
             return
         }
 
-        executeSave(character, isUpdate, targetCharacterId, tempFieldValues)
+        executeSave(plan)
     }
 
     /**
      * 실제 저장 실행 (불일치 감지 후 또는 해결 후 호출)
-     * @param resolvedFieldValues 불일치 해결 후 수정된 필드값 목록 (null이면 다시 수집)
      */
-    private suspend fun executeSave(
-        character: Character,
-        isUpdate: Boolean,
-        targetCharacterId: Long,
-        resolvedFieldValues: List<CharacterFieldValue>? = null,
-        crossUniverseConfirmed: Boolean = false
-    ) {
-        val snapshot = host.snapshot().frozen()
-        val previousPaths = if (isUpdate && targetCharacterId != -1L)
-            viewModel.getCharacterByIdSuspend(targetCharacterId)?.imagePaths else host.existingCharacter()?.imagePaths
+    private suspend fun executeSave(plan: SavePlan, crossUniverseConfirmed: Boolean = false) {
+        val character = plan.character
+        val updating = plan.updating
+        val imagePaths = com.novelcharacter.app.util.CharacterRepresentativeImage.paths(character.imagePaths)
+        val previousPaths = when {
+            plan.stored != null -> plan.stored.character.imagePaths
+            updating -> viewModel.getCharacterByIdSuspend(plan.targetId)?.imagePaths
+            else -> host.existingCharacter()?.imagePaths
+        }
         val pendingDeletes = host.pendingImageDeletes().toList()
-        val tagList = MultiValueInput.parse(snapshot.tags)
-        val coveredIds = host.coveredFieldDefinitionIds().toSet()
         val nameBankEntryId = host.requestedNameBankEntryId()
         // 뷰 수명을 떠나기 전에 폼의 토글 값을 얼린다(위 스냅샷과 같은 이유).
         val deathLinked = host.deathWhileAliveLinked()
         val colorNames = host.colorNamesForSave()
         val ownerColors = host.ownerColorsForSave()
-        val updating = isUpdate && targetCharacterId != -1L
-        val fieldValues = resolvedFieldValues?.map { it.copy(characterId = if (updating) targetCharacterId else -1L) }
-            ?: host.collectFieldValues(if (updating) targetCharacterId else -1L)
-        val scopeMove = if (updating) scopeMoveOf(character, targetCharacterId) else ScopeMove(null, null)
-        val crossUniv = scopeMove.crossUniverseId
+        val fieldValues = plan.values.map { it.copy(characterId = plan.targetId) }
+        val crossUniv = plan.move.crossUniverseId
         if (updating && crossUniv != null && !crossUniverseConfirmed) {
-            val loss = viewModel.countCrossUniverseLoss(targetCharacterId, crossUniv)
+            val loss = viewModel.countCrossUniverseLoss(plan.targetId, crossUniv)
             if (loss.hasRemoval) {
                 showCrossUniverseMoveDialog(loss,
                     onConfirm = {
                         fragment.viewLifecycleOwner.lifecycleScope.launch {
                             try {
-                                executeSave(character, isUpdate, targetCharacterId, fieldValues, crossUniverseConfirmed = true)
+                                executeSave(plan, crossUniverseConfirmed = true)
                             } catch (e: Exception) { onSaveThrew(e) }
                         }
                     }, onCancel = { abortSave() })
@@ -499,19 +608,20 @@ class CharacterSaveCoordinator(
         }
         // Freeze every form input before leaving the view lifetime. File effects follow commit.
         viewModel.startFormSave {
-            val saved = viewModel.persistForm(character, fieldValues, tagList, coveredIds, updating,
-                crossUniv, scopeMove.leavingUniverse, colorNames, ownerColors)
+            val saved = viewModel.persistForm(character, fieldValues, plan.tags, plan.coveredIds, updating,
+                crossUniv, plan.move.leavingUniverse, colorNames, ownerColors,
+                beforeWrite = { plan.stored?.let { viewModel.formMerger.requireUnchanged(it) } })
             val deleted = withContext(Dispatchers.IO) {
                 resyncAutoLink()
-                if (updating) cleanupRemovedImages(previousPaths, snapshot.imagePaths)
-                syncDetachedMarks(character.code, if (updating) previousPaths else null, snapshot.imagePaths)
+                if (updating) cleanupRemovedImages(previousPaths, imagePaths)
+                syncDetachedMarks(character.code, if (updating) previousPaths else null, imagePaths)
                 applyPendingImageDeletes(pendingDeletes)
             }
             syncNameBankLink(saved.id, character.name, nameBankEntryId)
             // 사망 이력 연동 토글 — **저장 뒤에** 반영한다(신규 캐릭터는 그 전까지 id가 없다.
             // 같은 근거로 이름은행 링크도 여기 있다). 값이 그대로면 아무것도 하지 않는다.
             viewModel.applyDeathWhileAliveLink(saved.id, deathLinked)
-            CharacterViewModel.FormSaveReceipt(saved.id, deleted, saved.preserved, saved.keptGlobal)
+            CharacterViewModel.FormSaveReceipt(saved.id, deleted, saved.preserved, saved.keptGlobal, plan.keptElsewhere)
         }
     }
 
@@ -602,10 +712,7 @@ class CharacterSaveCoordinator(
 
     private fun showAgeLinkageConflictDialog(
         conflict: AgeLinkageConflict,
-        character: Character,
-        isUpdate: Boolean,
-        targetCharacterId: Long,
-        originalFieldValues: List<CharacterFieldValue>
+        plan: SavePlan
     ) {
         val ctx = fragment.context ?: run { abortSave(); return }
         val options = arrayOf(
@@ -631,7 +738,8 @@ class CharacterSaveCoordinator(
             .setPositiveButton(R.string.apply) { _, _ ->
                 fragment.viewLifecycleOwner.lifecycleScope.launch {
                     try {
-                        val fieldValues = originalFieldValues.toMutableList()
+                        val fieldValues = plan.values.toMutableList()
+                        var stored = plan.stored
 
                         when (selected) {
                             0 -> {
@@ -661,10 +769,12 @@ class CharacterSaveCoordinator(
                                     conflict.currentStdYear,
                                     conflict.suggestedStdYear
                                 )
+                                // 방금의 재계산은 이 저장이 시킨 것이다 — 다른 곳에서 바뀐 것으로 읽지 않는다.
+                                stored = stored?.let { viewModel.formMerger.read(it.character.id) }
                             }
                         }
 
-                        executeSave(character, isUpdate, targetCharacterId, fieldValues)
+                        executeSave(plan.copy(values = fieldValues, stored = stored))
                     } catch (e: Exception) {
                         onSaveThrew(e)
                     }
@@ -847,7 +957,7 @@ class CharacterSaveCoordinator(
      * `ImageOwnershipGuard.deleteIfUnprotected`를 쓰지 않는 이유: 그쪽은 **라이브러리 meta 행이
      * 있는 파일을 통째로 보호**한다(그것이 그 함수의 목적이다). 여기서 쓰면 라이브러리에 든
      * 이미지는 사용자가 명시적으로 골라도 영영 안 지워진다. 대신 보호해야 할 것을 직접 본다 —
-     * **다른 엔티티가 쓰는가 · 휴지통이 쥐고 있는가.** 못 지운 것은 세어서 알린다(조용한 실패 금지).
+     * **다른 엔티티가 쓰는가 · 휴지통이 쥐고 있는가 · 시점 기록이 보여 주는가.** 못 지운 것은 세어서 알린다(조용한 실패 금지).
      */
     private suspend fun applyPendingImageDeletes(pending: List<String>): Pair<Int, Int>? {
         if (pending.isEmpty()) return null
@@ -857,6 +967,7 @@ class CharacterSaveCoordinator(
         runCatching {
             val ownerIndex = com.novelcharacter.app.util.ImageDeletionService.buildOwnerIndex(db, gson)
             val trashHeld = com.novelcharacter.app.util.StorageAnalyzer.collectTrashHeldPaths(db, gson)
+            val recordHeld = com.novelcharacter.app.util.TemporalImageRecords.liveUses(db).keys
             // **경로마다 묻던 `getByPath`를 이 루프 앞의 일괄 조회 한 번으로 내렸다 (B-243).**
             // 겹이 필요 없는 근거는 `ImageDeletionService.delete`의 `linkGroupId` 문단이 든다 —
             // 이 루프가 낡히는 토큰은 **식구 0인 토큰**뿐이고 그 UPDATE는 0행을 친다.
@@ -868,7 +979,7 @@ class CharacterSaveCoordinator(
             }
             for (path in pending) {
                 val canon = com.novelcharacter.app.util.ImagePathMatch.canonical(path)
-                val stillUsed = ownerIndex[canon]?.isEmpty == false || canon in trashHeld
+                val stillUsed = ownerIndex[canon]?.isEmpty == false || canon in trashHeld || canon in recordHeld
                 if (stillUsed) { protectedCount++; continue }
                 val freed = com.novelcharacter.app.util.ImageDeletionService.delete(
                     db = db, path = path,

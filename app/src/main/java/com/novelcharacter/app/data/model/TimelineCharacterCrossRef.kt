@@ -25,5 +25,7 @@ import androidx.room.Index
 )
 data class TimelineCharacterCrossRef(
     val eventId: Long,
-    val characterId: Long
+    val characterId: Long,
+    /** 탄생 사건의 태어난 인물·사망 사건의 사망한 인물인가. null의 뜻은 [EventParticipant]에 있다. */
+    val isSubject: Boolean? = null
 )

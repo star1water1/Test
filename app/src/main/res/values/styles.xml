@@ -91,6 +91,8 @@
         <item name="titleTextAppearance">@style/TextAppearance.App.TitleLarge</item>
         <item name="titleTextColor">?attr/colorOnSurface</item>
         <item name="navigationIconTint">?attr/colorOnSurfaceVariant</item>
+        <!-- 화면 읽기가 뒤로 단추를 이름 없이 읽지 않게 한다. 닫는 화면은 레이아웃에서 '닫기'로 바꾼다. -->
+        <item name="navigationContentDescription">@string/back</item>
     </style>
 
     <!-- ============ 카드 ============ -->

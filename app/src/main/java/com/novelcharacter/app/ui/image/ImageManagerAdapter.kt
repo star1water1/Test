@@ -240,7 +240,9 @@ class ImageManagerAdapter(
                 }
                 return when (item.status) {
                     ImageManagerViewModel.Status.TRASH_HELD -> ctx.getString(R.string.image_manager_owner_trash)
-                    ImageManagerViewModel.Status.UNASSIGNED -> ctx.getString(R.string.image_manager_owner_unassigned)
+                    ImageManagerViewModel.Status.UNASSIGNED -> if (item.temporalRecords > 0) {
+                        ctx.getString(R.string.temporal_image_used_by_records, item.temporalRecords)
+                    } else ctx.getString(R.string.image_manager_owner_unassigned)
                     else -> ctx.getString(R.string.image_manager_owner_orphan)
                 }
             }

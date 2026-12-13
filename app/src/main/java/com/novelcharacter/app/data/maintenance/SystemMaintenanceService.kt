@@ -251,7 +251,10 @@ class SystemMaintenanceService(
             ?.filter { it.isNotEmpty() }
             ?.toSet()
             ?: return OrphanCleanupResult(aborted = true)
-        val keep = referenced + trashHeld + draftHeld + metaHeld
+        // (1c) 현재 이미지 목록에서 뺐어도 시점 기록이 보여 주는 이미지.
+        val recordHeld = runCatching { com.novelcharacter.app.util.TemporalImageRecords.liveUses(db).keys }.getOrNull()
+            ?: return OrphanCleanupResult(aborted = true)
+        val keep = referenced + trashHeld + draftHeld + metaHeld + recordHeld
 
         val rootFiles = filesDir.listFiles { f -> f.isFile } ?: return OrphanCleanupResult()
         val now = System.currentTimeMillis()

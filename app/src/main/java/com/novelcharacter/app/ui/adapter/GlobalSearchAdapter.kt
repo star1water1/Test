@@ -48,7 +48,7 @@ class GlobalSearchAdapter(
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val item = getItem(position)) {
             is SearchResultItem.SectionHeader -> (holder as HeaderViewHolder).bind(item)
-            is SearchResultItem.CharacterResult -> (holder as ResultViewHolder).bindCharacter(item.character)
+            is SearchResultItem.CharacterResult -> (holder as ResultViewHolder).bindCharacter(item.character, item.recordedName)
             is SearchResultItem.EventResult -> (holder as ResultViewHolder).bindEvent(item.event)
             is SearchResultItem.NovelResult -> (holder as ResultViewHolder).bindNovel(item.novel)
         }
@@ -81,10 +81,10 @@ class GlobalSearchAdapter(
             typeIndicator.setTextColor(com.novelcharacter.app.util.ContrastText.on(color))
         }
 
-        fun bindCharacter(character: Character) {
+        fun bindCharacter(character: Character, recordedName: String?) {
             mainText.text = character.name
-            subText.text = ""
-            subText.visibility = View.GONE
+            subText.text = recordedName?.let { itemView.context.getString(R.string.search_recorded_name, it) }.orEmpty()
+            subText.visibility = if (recordedName != null) View.VISIBLE else View.GONE
             typeIndicator.text = itemView.context.getString(R.string.search_type_character)
             setTypeBadgeColor(R.color.search_type_character)
             itemView.setOnClickListener { onCharacterClick(character) }

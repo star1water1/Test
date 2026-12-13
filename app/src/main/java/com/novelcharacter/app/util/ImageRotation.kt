@@ -152,6 +152,7 @@ object ImageRotation {
                 }
                 db.imageMetaDao().updatePath(oldPath, newPath)
                 if (oldCanon != oldPath) db.imageMetaDao().updatePath(oldCanon, newPath)
+                TemporalImageRecords.followRenames(db, renames)
             }
         }.isSuccess
         if (!moved) { dest.delete(); return failed }

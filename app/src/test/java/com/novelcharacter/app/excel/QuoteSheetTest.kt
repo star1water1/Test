@@ -41,7 +41,7 @@ class QuoteSheetTest {
     fun `형제 기록 시트와 지문이 겹치지 않는다`() {
         val quote = quoteSpec()
         val siblings = listOf(
-            stateChangeSpec(), relationshipSpec(), relationshipChangeSpec(),
+            stateChangeSpec(), TemporalRecordSheet.spec(), relationshipSpec(), relationshipChangeSpec(),
             timelineSpec(emptyList())
         )
         val quoteHeaders = quote.columns.map { it.header }

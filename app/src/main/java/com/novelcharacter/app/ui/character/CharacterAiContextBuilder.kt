@@ -60,18 +60,23 @@ object CharacterAiContextBuilder {
         // 애초에 참가자가 아니다(소속·관계와 같은 이유로 -1이면 건너뛴다).
         val duelStandings =
             if (characterId != -1L) viewModel.getDuelStandingsForCharacter(characterId) else emptyList()
+        // 프로필 값은 그대로 싣고, 기준연도의 기록과 다르거나 정해지지 않은 사정을 따로 한 줄씩 싣는다
+        // (설계 temporal 11.1). 추천 대상 필드의 사정도 남도록 값이 아니라 별도 항목으로 둔다.
+        val records = if (characterId != -1L) viewModel.getRecordNotes(characterId)
+            else com.novelcharacter.app.data.repository.ProfileRecordNotes.NONE
         val loadFailures = buildList {
             if (imageTags == null) add("이미지 태그")
             if (factions == null) add("소속 세력")
             if (relationships == null) add("관계")
             if (duelStandings == null) add("대결 우열")
+            if (records == null) add("시점 기록")
         }
         return CharacterFieldAiSuggester.CharacterAiContext(
             name = name,
             aliases = aliases,
             tags = tags,
             memo = host.memo(),
-            filledFields = filledFields,
+            filledFields = records?.lines().orEmpty() + filledFields,
             imageTags = imageTags ?: emptyList(),
             factions = factions ?: emptyList(),
             relationships = relationships ?: emptyList(),

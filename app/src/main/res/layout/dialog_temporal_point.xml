@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.novelcharacter.app.ui.common.CappedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/pointCalendar"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_history_choose_calendar" />
+
+        <include
+            android:id="@+id/pointDate"
+            layout="@layout/view_temporal_date_fields" />
+
+        <TextView
+            android:id="@+id/pointError"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:textColor="?attr/colorError"
+            android:visibility="gone" />
+    </LinearLayout>
+</com.novelcharacter.app.ui.common.CappedScrollView>

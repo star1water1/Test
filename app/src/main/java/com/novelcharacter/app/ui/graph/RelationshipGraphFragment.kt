@@ -83,8 +83,37 @@ class RelationshipGraphViewModel(application: android.app.Application) : Android
      */
     private var aliveFieldByCharacter: Map<Long, com.novelcharacter.app.util.AliveAtYear.AliveField> = emptyMap()
 
+    /** 시점 기록의 이름. 한 번 읽어 두고 슬라이더는 이 안에서만 판정한다. */
+    private var recordedNames: com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordedNames? = null
+    private val _namesAtYear = MutableLiveData<NamesAtYear?>(null)
+    /** 시간 보기가 가리키는 해의 이름. 시간 보기를 껐거나 적힌 이름이 없으면 null이다. */
+    internal val namesAtYear: LiveData<NamesAtYear?> = _namesAtYear
+    private var namesJob: kotlinx.coroutines.Job? = null
+
+    /** @property names 이름 기록이 있는 캐릭터 → 그해의 이름. null은 기록만으로 정해지지 않은 것이다. */
+    internal class NamesAtYear(
+        val year: Int, val names: Map<Long, String?>,
+        private val source: com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordedNames
+    ) {
+        fun calendars(characterIds: Collection<Long>): Set<String> = source.calendars(characterIds)
+    }
+
+    val recordedNameYears: List<Int> get() = recordedNames?.years.orEmpty()
+
+    private fun updateNamesForYear(year: Int?) {
+        namesJob?.cancel()
+        val source = recordedNames
+        if (year == null || source == null) { _namesAtYear.value = null; return }
+        namesJob = viewModelScope.launch {
+            _namesAtYear.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                source.at(year).ifEmpty { null }?.let { NamesAtYear(year, it, source) }
+            }
+        }
+    }
+
     fun loadData() {
         viewModelScope.launch {
+            recordedNames = com.novelcharacter.app.data.repository.TemporalRecordRepository(app.database).recordedNames()
             _characters.value = characterRepository.getAllCharactersList()
             _relationships.value = characterRepository.getAllRelationships()
             _relationshipChanges.value = characterRepository.getAllRelationshipChanges()
@@ -144,9 +173,10 @@ class RelationshipGraphViewModel(application: android.app.Application) : Android
     }
 
     /**
-     * Update faction memberships for a given year (time slider).
+     * 시간 보기의 해를 바꾼다(null이면 끈다) — 그해의 이름과 세력 소속을 다시 세운다.
      */
-    fun updateFactionMembershipsForYear(year: Int?) {
+    fun showYear(year: Int?) {
+        updateNamesForYear(year)
         // 아직 안 실린 재료는 **빈 것으로 본다.** 여기서 조용히 돌아가면 이 부름이 모는
         // 다시 그리기까지 함께 멈춰(관찰자가 안 깨어난다) 슬라이더가 아무 일도 안 한 것이 된다.
         buildCharacterFactionMap(
@@ -693,11 +723,11 @@ class RelationshipGraphFragment : Fragment() {
             binding.yearLabel.visibility = if (isChecked) View.VISIBLE else View.GONE
             if (!isChecked) {
                 currentYear = null
-                viewModel.updateFactionMembershipsForYear(null)
+                viewModel.showYear(null)
             } else {
                 currentYear = binding.graphYearSlider.value.toInt()
                 binding.yearLabel.text = getString(R.string.year_label_format, currentYear!!)
-                viewModel.updateFactionMembershipsForYear(currentYear)
+                viewModel.showYear(currentYear)
             }
             // 다시 그리기는 위 부름이 몬다(슬라이더와 같은 결) — 여기서 또 부르면 두 벌이다.
         }
@@ -710,7 +740,7 @@ class RelationshipGraphFragment : Fragment() {
                 // [observeFactionData]의 관찰자가 그림을 세운다(아래 주석). 여기서 또 그리면
                 // 같은 틱에 같은 일을 두 벌 하고, 종전에는 그 두 벌 중 *뒤엣것*(엣지만 갱신)이
                 // **노드의 세력색과 사망 표시를 시점에 맞추지 못한 채** 얹혔다.
-                viewModel.updateFactionMembershipsForYear(value.toInt())
+                viewModel.showYear(value.toInt())
             }
         }
     }
@@ -721,7 +751,25 @@ class RelationshipGraphFragment : Fragment() {
         }
     }
 
+    /** 시간 보기에서는 그해의 기록된 이름, 정해지지 않았으면 지금 이름이다. */
+    private fun shownName(character: Character): String =
+        viewModel.namesAtYear.value?.names?.get(character.id) ?: character.name
+
+    private fun updateNameNotice(shown: List<Character>) {
+        val names = viewModel.namesAtYear.value
+        val recorded = names?.names?.filterKeys { id -> shown.any { it.id == id } }.orEmpty()
+        binding.graphNameNotice.visibility = if (recorded.isEmpty()) View.GONE else View.VISIBLE
+        if (names == null || recorded.isEmpty()) return
+        val undecided = recorded.values.count { it == null }
+        binding.graphNameNotice.text = listOfNotNull(
+            if (undecided == 0) getString(R.string.graph_recorded_names, recorded.size)
+            else getString(R.string.graph_recorded_names_undecided, recorded.size - undecided, undecided),
+            getString(R.string.graph_names_own_calendar).takeIf { names.calendars(recorded.keys).size > 1 }
+        ).joinToString("\n")
+    }
+
     private fun observeData() {
+        viewModel.namesAtYear.observe(viewLifecycleOwner) { refreshGraph() }
         val combinedData = MediatorLiveData<Triple<List<Character>, List<CharacterRelationship>, List<CharacterRelationshipChange>>>()
         var chars: List<Character> = emptyList()
         var rels: List<CharacterRelationship> = emptyList()
@@ -755,12 +803,13 @@ class RelationshipGraphFragment : Fragment() {
     private fun collectTimelineYears(): List<Int> {
         val years = mutableListOf<Int>()
         viewModel.relationshipChanges.value?.forEach { years.add(it.year) }
+        years.addAll(viewModel.recordedNameYears)
         viewModel.factionMemberships.value?.forEach { m ->
             m.joinYear?.let { years.add(it) }
             m.leaveYear?.let { years.add(it) }
         }
         // year=0은 시간축과 무관한 시스템 상태변경(__alive 등)일 수 있어 제외
-        viewModel.stateChanges.value?.forEach { if (it.year != 0) years.add(it.year) }
+        viewModel.stateChanges.value?.mapNotNullTo(years, com.novelcharacter.app.util.LegacyStateChangeTime::timelineYear)
         return years
     }
 
@@ -793,7 +842,7 @@ class RelationshipGraphFragment : Fragment() {
             val year = spec.value.toInt()
             currentYear = year
             binding.yearLabel.text = getString(R.string.year_label_format, year)
-            viewModel.updateFactionMembershipsForYear(year)
+            viewModel.showYear(year)
         }
     }
 
@@ -1076,7 +1125,7 @@ class RelationshipGraphFragment : Fragment() {
             val isSecondaryByFaction = factionFilteredIds != null && char.id !in factionFilteredIds
             GraphNode(
                 id = char.id,
-                label = char.name,
+                label = shownName(char),
                 isSecondary = isSecondaryByNovel || isSecondaryByFaction,
                 factionIds = factionPairs.map { it.first },
                 factionColors = factionPairs.map { it.second },
@@ -1113,18 +1162,22 @@ class RelationshipGraphFragment : Fragment() {
             }
         }
         binding.graphView.setGraphData(nodes, allEdges)
+        updateNameNotice(characters)
     }
 
     private fun showNodeContextMenu(characterId: Long) {
         val ctx = context ?: return
         val chars = viewModel.characters.value ?: return
         val rels = viewModel.relationships.value ?: return
-        val charName = chars.find { it.id == characterId }?.name ?: return
+        val character = chars.find { it.id == characterId } ?: return
+        val charName = shownName(character).let {
+            if (it == character.name) it else getString(R.string.graph_name_with_current, it, character.name)
+        }
 
         val charRels = rels.filter { it.characterId1 == characterId || it.characterId2 == characterId }
         val relLabels = charRels.map { rel ->
             val otherId = if (rel.characterId1 == characterId) rel.characterId2 else rel.characterId1
-            val otherName = chars.find { it.id == otherId }?.name ?: "?"
+            val otherName = chars.find { it.id == otherId }?.let(::shownName) ?: "?"
             "$otherName (${rel.relationshipType})"
         }
 

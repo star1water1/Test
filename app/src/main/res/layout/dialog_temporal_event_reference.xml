@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.novelcharacter.app.ui.common.CappedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/chooseReferenceEvent"
+            style="@style/Widget.App.Button.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/temporal_reference_event_choose" />
+
+        <RadioGroup
+            android:id="@+id/eventLinkModes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone">
+
+            <com.google.android.material.radiobutton.MaterialRadioButton
+                android:id="@+id/eventOccurs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/temporal_event_occurs" />
+
+            <com.google.android.material.radiobutton.MaterialRadioButton
+                android:id="@+id/eventCites"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/temporal_event_cites" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/eventLinkCaption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="12dp"
+            android:textAppearance="@style/TextAppearance.App.Caption"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/referenceEventStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.App.BodySmall" />
+    </LinearLayout>
+</com.novelcharacter.app.ui.common.CappedScrollView>

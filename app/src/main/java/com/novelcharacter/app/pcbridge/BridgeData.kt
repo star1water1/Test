@@ -4,9 +4,12 @@ import com.google.gson.Gson
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterRelationship
 import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.FieldType
+import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.AgeLinkageConflict
 import com.novelcharacter.app.data.repository.CharacterFormFields
+import com.novelcharacter.app.data.repository.CharacterFormMerger
 import com.novelcharacter.app.data.repository.CharacterFormGates
 import com.novelcharacter.app.data.repository.CharacterFormSaver
 import com.novelcharacter.app.data.repository.CharacterRepository
@@ -14,6 +17,7 @@ import com.novelcharacter.app.data.repository.FactionRepository
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.RelationshipRules
 import com.novelcharacter.app.data.repository.UniverseRepository
+import com.novelcharacter.app.util.FormMerge
 import com.novelcharacter.app.util.MultiValueInput
 import com.novelcharacter.app.util.stringOr
 import java.io.File
@@ -44,6 +48,7 @@ class BridgeData(
     private val filesDir: File?,
     private val gson: Gson = Gson()
 ) {
+    private val merger = CharacterFormMerger(characters, novels, universes, formFields)
 
     // ───────── 읽기 ─────────
 
@@ -83,15 +88,12 @@ class BridgeData(
 
     /** 캐릭터 하나의 편집 기술자. 없으면 null. */
     suspend fun characterJson(characterId: Long): String? {
-        val c = characters.getCharacterById(characterId) ?: return null
-        val novel = c.novelId?.let { novels.getNovelById(it) }
-        val fields = formFields.forNovel(novel)
-        val values = characters.getValuesByCharacterList(characterId).associate { it.fieldDefinitionId to it.value }
-        val tags = characters.getTagsByCharacterList(characterId).map { it.tag }
+        val stored = merger.read(characterId) ?: return null
+        val c = stored.character
 
         // CALCULATED 표시는 아직 싣지 않는다 — 계산기를 부르는 경로는 다음 판이고,
         // 그때까지 **빈 글자로 둔다**(0으로 접지 않는다. BridgeForm의 그 시험이 잠근 자리다).
-        val described = BridgeForm.describe(fields, values)
+        val described = BridgeForm.describe(stored.fields, stored.values)
 
         val images = BridgeImageRef.servable(imagePathsOf(c), filesDir)
 
@@ -114,7 +116,7 @@ class BridgeData(
             .put("anotherName", c.anotherName)
             // 태그는 **저장된 토큰을 칸 한 줄로 만들어** 보낸다 — 되쪼개기는 저장 때 폰이 한다.
             // 짝을 갈라 두면 왕복 한 번에 값이 갈린다(R-63 · `MultiValueInput`의 KDoc).
-            .put("tags", MultiValueInput.format(tags))
+            .put("tags", stored.tagLine)
             .put("memo", c.memo)
             .put("novelId", c.novelId ?: JSONObject.NULL)
             .put("novels", novelsArr)
@@ -122,7 +124,18 @@ class BridgeData(
             .put("images", imagesArr)
             // 잘라낸 것은 개수로 존재를 알린다 (R-14) — 앱 저장소 밖이라 못 보내는 그림 수다.
             .put("blockedImageCount", images.blockedCount)
+            // 저장할 때 그대로 돌려받아 휴대폰에서 바뀐 항목을 가린다([CharacterFormMerger]). 웹은 읽지 않는다.
+            .put("base", baseJson(stored))
             .toString()
+    }
+
+    private fun baseJson(stored: CharacterFormMerger.Stored): JSONObject {
+        val fields = JSONObject()
+        for (f in stored.fields) fields.put(f.id.toString(), stored.values[f.id].orEmpty())
+        val c = stored.character
+        return JSONObject().put("name", c.name).put("lastName", c.lastName).put("firstName", c.firstName)
+            .put("anotherName", c.anotherName).put("tags", stored.tagLine).put("memo", c.memo)
+            .put("novelId", c.novelId ?: JSONObject.NULL).put("fields", fields)
     }
 
     private fun fieldViewJson(f: BridgeForm.FieldView): JSONObject {
@@ -229,8 +242,21 @@ class BridgeData(
     sealed class SaveOutcome {
         data class Saved(
             val characterId: Long, val preserved: Int, val keptGlobal: Int,
-            val updatedColorFields: Map<String, String> = emptyMap()
+            val updatedColorFields: Map<String, String> = emptyMap(),
+            /** 휴대폰에서 바뀌어 그대로 둔 항목 수. */
+            val phoneKept: Int = 0,
+            /** 폼이 보여 주는 값과 저장된 값이 다른 항목. 웹은 이 항목의 비교 기준을 갈지 않는다. */
+            val differing: List<String> = emptyList(),
+            /** 칸의 구성이 달라져 폼을 다시 읽어야 하는가. */
+            val formChanged: Boolean = false,
+            val base: JSONObject = JSONObject()
         ) : SaveOutcome()
+
+        /** 휴대폰과 PC에서 서로 다르게 고친 항목이 있다. 사용자가 고르면 다시 보낸다. */
+        data class Conflicted(val conflicts: List<FormMerge.Conflict>) : SaveOutcome()
+
+        /** 저장하려는 동안 휴대폰에서 계속 바뀌었다. */
+        object Busy : SaveOutcome()
 
         /** 캐릭터가 없다. */
         object NotFound : SaveOutcome()
@@ -256,82 +282,155 @@ class BridgeData(
      * { "name":"…", "lastName":"…", "firstName":"…", "anotherName":"…",
      *   "tags":"쉼표로 적은 한 줄", "memo":"…", "novelId": 12|null,
      *   "fields": { "<필드정의id>": "날 글자" | ["파트1","파트2"] },
-     *   "resolve": { "restricted":"add" } }
+     *   "base": 폼을 열 때 받은 그대로, "shown": 폼을 그린 직후의 본문,
+     *   "resolve": { "restricted":"add", "items":[{"key","phone","pc","use":"pc"|"phone"}] } }
      * ```
      *
      * `resolve`는 **사용자가 고른 해결**이다. 없으면 관문이 그대로 선다 — 기본값으로
      * 통과시키지 않는다(관문을 건너뛰는 길을 만들지 않는다).
+     *
+     * 쓰는 것은 PC에서 고친 항목뿐이다([CharacterFormMerger]). 판정이 읽은 상태가 쓰는 순간에도 같은지
+     * 트랜잭션 안에서 다시 보고, 그 사이 바뀌었으면 처음부터 다시 판정한다.
      */
     suspend fun save(characterId: Long, body: String): SaveOutcome {
-        val existing = characters.getCharacterById(characterId) ?: return SaveOutcome.NotFound
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return SaveOutcome.BadBody("json")
+        val base = root.optJSONObject("base")
+        val shown = root.optJSONObject("shown")
+        if (base == null || shown == null) return SaveOutcome.BadBody("base")
+        repeat(SAVE_ATTEMPTS) {
+            val stored = merger.read(characterId) ?: return SaveOutcome.NotFound
+            try {
+                return saveOver(stored, root, base, shown)
+            } catch (_: CharacterFormMerger.ChangedMeanwhile) {
+                // 다시 읽고 다시 판정한다.
+            }
+        }
+        return SaveOutcome.Busy
+    }
 
-        val novelId = if (root.isNull("novelId")) null else root.optLong("novelId").takeIf { it > 0 }
-        val novel = novelId?.let { novels.getNovelById(it) }
-        val fields = formFields.forNovel(novel)
+    private fun JSONObject.id(name: String): Long? = if (isNull(name)) null else optLong(name).takeIf { it > 0 }
 
+    private suspend fun saveOver(stored: CharacterFormMerger.Stored, root: JSONObject, base: JSONObject, shown: JSONObject): SaveOutcome {
+        val characterId = stored.character.id
+        val resolve = root.optJSONObject("resolve")
         val submitted = parseSubmitted(root.optJSONObject("fields"))
-        val described = BridgeForm.describe(fields, emptyMap())
-        val values = BridgeForm.collect(fields, submitted, characterId)
+        val sent = formOf(stored, root, base, shown, submitted)
+        val plan = when (val outcome = merger.plan(stored, sent, answersOf(resolve?.optJSONArray("items")))) {
+            is CharacterFormMerger.Outcome.Ask -> return SaveOutcome.Conflicted(outcome.conflicts)
+            CharacterFormMerger.Outcome.NovelGone -> return SaveOutcome.BadBody("novel")
+            is CharacterFormMerger.Outcome.Ready -> outcome.plan
+        }
+        val values = plan.values
 
         // ── 관문 ①: restricted 입력 ──
         val violations = gates.findRestrictedViolations(values)
         if (violations.isNotEmpty()) {
-            val choice = root.optJSONObject("resolve")?.stringOr("restricted").orEmpty()
-            if (choice != "add") return SaveOutcome.Restricted(violations)
+            if (resolve?.stringOr("restricted").orEmpty() != "add") return SaveOutcome.Restricted(violations)
             // '추가하고 저장' — 앱 다이얼로그와 같은 교정 경로다.
             gates.addRestrictedValuesToLibrary(violations)
         }
 
         // ── 관문 ②: 나이–출생연도 ──
-        val conflict = gates.detectAgeLinkageConflict(novelId, characterId, values)
-        if (conflict != null) return SaveOutcome.AgeConflict(conflict)
+        val age = gates.detectAgeLinkageConflict(plan.character.novelId, characterId, values)
+        if (age != null) return SaveOutcome.AgeConflict(age)
 
         // ── 관문 ③: 세계관 이동 손실 ──
         // 1단계의 웹 폼은 작품을 고칠 수 있으므로 이 관문이 실제로 선다.
-        val oldUniverseId = existing.novelId?.let { novels.getNovelById(it)?.universeId }
-        val newUniverseId = novel?.universeId
-        if (newUniverseId != null && oldUniverseId != null && newUniverseId != oldUniverseId) {
-            val loss = gates.countCrossUniverseLoss(characterId, newUniverseId)
-            if (loss.hasRemoval) {
-                val confirmed = root.optJSONObject("resolve")?.optBoolean("crossUniverse") ?: false
-                if (!confirmed) {
-                    return SaveOutcome.CrossUniverseLoss(newUniverseId, describeLoss(loss))
-                }
+        plan.crossUniverseId?.let { target ->
+            val loss = gates.countCrossUniverseLoss(characterId, target)
+            if (loss.hasRemoval && resolve?.optBoolean("crossUniverse") != true) {
+                return SaveOutcome.CrossUniverseLoss(target, describeLoss(loss))
             }
         }
 
-        val character = existing.copy(
-            // **`optString`을 쓰지 않는다** — 기기(libcore)는 JSON null에 문자열 "null"을
-            // 돌려주므로 이름이 그 글자로 저장될 수 있다(R-70 · `tools/check_platform_api_parity.sh`).
-            name = root.stringOr("name", existing.name),
-            lastName = root.stringOr("lastName", existing.lastName),
-            firstName = root.stringOr("firstName", existing.firstName),
-            anotherName = root.stringOr("anotherName", existing.anotherName),
-            memo = root.stringOr("memo", existing.memo),
-            novelId = novelId,
-            updatedAt = System.currentTimeMillis()
-        )
-
-        // 태그 줄을 되쪼갠다 — 채우기와 짝인 그 함수다(`characterJson`이 `format`을 썼다).
-        val tagList = MultiValueInput.parse(root.stringOr("tags"))
-
-        val crossUniv = if (newUniverseId != null && oldUniverseId != null && newUniverseId != oldUniverseId)
-            newUniverseId else null
-        val leavingUniverse = oldUniverseId != null && newUniverseId == null
-
         val saved = formSaver.save(
-            character = character,
+            character = plan.character,
             values = values,
-            tags = tagList,
-            coveredIds = described.coveredFieldDefinitionIds,
+            tags = plan.tags,
+            coveredIds = BridgeForm.describe(plan.fields, emptyMap()).coveredFieldDefinitionIds,
             updating = true,
-            crossUniverseId = crossUniv,
-            leavingUniverse = leavingUniverse
+            crossUniverseId = plan.crossUniverseId,
+            leavingUniverse = plan.leavingUniverse,
+            beforeWrite = { merger.requireUnchanged(stored) }
         )
-        val updatedColorFields = values.filter { submitted[it.fieldDefinitionId] is BridgeForm.Submitted.SlotColors }
-            .associate { it.fieldDefinitionId.toString() to it.value }
-        return SaveOutcome.Saved(saved.id, saved.preserved, saved.keptGlobal, updatedColorFields)
+        val colors = submitted.filter { (id, value) -> value is BridgeForm.Submitted.SlotColors && id in plan.writtenFields }
+            .entries.associate { (id, _) -> id.toString() to plan.writtenFields.getValue(id) }
+
+        // 저장 뒤의 상태를 다시 읽는다 — 나이·출생 연동과 기록의 자동 반영이 다른 칸까지 바꿀 수 있다.
+        val after = merger.read(characterId) ?: return SaveOutcome.NotFound
+        val afterFields = after.fields.associateBy { it.id }
+        val now = after.character
+        val differing = buildList {
+            if (now.novelId != sent.novelId.sent) add(CharacterFormMerger.KEY_NOVEL)
+            if (CharacterFormMerger.Name.of(now).map(BridgeForm::singleLine) != sent.name.sent) add(CharacterFormMerger.KEY_NAME)
+            if (BridgeForm.singleLine(now.anotherName) != root.stringOr("anotherName")) add(CharacterFormMerger.KEY_ANOTHER_NAME)
+            if (multiLine(now.memo) != root.stringOr("memo")) add(CharacterFormMerger.KEY_MEMO)
+            if (tagLine(BridgeForm.singleLine(after.tagLine)) != tagLine(sent.tags.sent)) add(CharacterFormMerger.KEY_TAGS)
+            for ((id, value) in submitted) {
+                val field = afterFields[id]
+                if (field == null || BridgeForm.echo(field, after.values[id].orEmpty()) != BridgeForm.text(field, value)) add(fieldKey(id))
+            }
+        }
+        return SaveOutcome.Saved(
+            saved.id, saved.preserved, saved.keptGlobal, colors, plan.keptElsewhere, differing,
+            formChanged = afterFields.keys.map { it.toString() }.toSet() !=
+                base.optJSONObject("fields")?.keys()?.asSequence()?.toSet().orEmpty(),
+            base = baseJson(after)
+        )
+    }
+
+    /** 웹이 보낸 세 본문(폼을 연 때의 원문 · 폼을 그린 직후 · 지금)을 비교할 한 벌로 묶는다. */
+    private suspend fun formOf(
+        stored: CharacterFormMerger.Stored, root: JSONObject, base: JSONObject, shown: JSONObject,
+        submitted: Map<Long, BridgeForm.Submitted>
+    ): CharacterFormMerger.Form {
+        // **`optString`을 쓰지 않는다** — 기기(libcore)는 JSON null에 문자열 "null"을
+        // 돌려주므로 이름이 그 글자로 저장될 수 있다(R-70 · `tools/check_platform_api_parity.sh`).
+        fun text(key: String, now: String) =
+            CharacterFormMerger.Edit(base.stringOr(key), shown.stringOr(key), root.stringOr(key, now))
+        fun name(json: JSONObject, missing: CharacterFormMerger.Name = CharacterFormMerger.Name("", "", "")) = CharacterFormMerger.Name(
+            json.stringOr("name", missing.name), json.stringOr("lastName", missing.last), json.stringOr("firstName", missing.first))
+        val c = stored.character
+        val shownFields = parseSubmitted(shown.optJSONObject("fields"))
+        val baseFields = base.optJSONObject("fields") ?: JSONObject()
+        val known = stored.fields.associateBy { it.id }
+        val others = universes.getFieldsByIds(submitted.keys.filterNot { it in known }).associateBy { it.id }
+        return CharacterFormMerger.Form(
+            novelId = CharacterFormMerger.Edit(base.id("novelId"), shown.id("novelId"), root.id("novelId")),
+            name = CharacterFormMerger.Edit(name(base), name(shown), name(root, CharacterFormMerger.Name.of(c))),
+            anotherName = text("anotherName", c.anotherName),
+            memo = text("memo", c.memo),
+            tags = text("tags", ""),
+            fields = submitted.map { (id, value) ->
+                val field = known[id] ?: others[id]
+                CharacterFormMerger.FieldEdit(id, CharacterFormMerger.Edit(
+                    baseFields.stringOr(id.toString()),
+                    if (field != null) BridgeForm.text(field, shownFields[id]) else shownFields[id]?.raw().orEmpty(),
+                    if (field != null) BridgeForm.text(field, value) else value.raw()
+                ))
+            },
+            images = null,
+            shape = CharacterFormMerger.Shape(BridgeForm::singleLine, ::multiLine, BridgeForm::echo)
+        )
+    }
+
+    private fun tagLine(line: String) = MultiValueInput.format(MultiValueInput.parse(line))
+
+    /** 여러 줄 칸은 줄바꿈을 한 글자로 돌려보낸다. */
+    private fun multiLine(value: String) = value.replace("\r\n", "\n").replace('\r', '\n')
+
+    private fun fieldKey(id: Long) = FormMerge.KEY_FIELD + id
+
+    private fun BridgeForm.Submitted.raw(): String = when (this) {
+        is BridgeForm.Submitted.Text -> raw
+        is BridgeForm.Submitted.Parts -> raw.joinToString("-")
+        is BridgeForm.Submitted.SlotColors -> raw
+    }
+
+    private fun answersOf(array: JSONArray?): List<FormMerge.Answer> = (0 until (array?.length() ?: 0)).mapNotNull { index ->
+        array?.optJSONObject(index)?.let {
+            FormMerge.Answer(it.stringOr("key"), it.stringOr("phone"), it.stringOr("pc"), it.stringOr("use") == "pc")
+        }
     }
 
     /**
@@ -677,5 +776,9 @@ class BridgeData(
 
         characters.deleteRelationshipById(relationshipId)
         return RelationshipDeleteOutcome.Deleted
+    }
+
+    companion object {
+        private const val SAVE_ATTEMPTS = 3
     }
 }

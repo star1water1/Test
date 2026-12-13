@@ -56,7 +56,7 @@ class SettingsFragment : Fragment() {
     /**
      * SAF 자리 고르기를 기다리는 내보내기 대상 — **그 파일의 처분까지 이 자리가 든다.**
      *
-     * `ownsFile`은 [ExcelImporter.importFromLocalFile]이 세운 것과 같은 계약이다(B-238):
+     * `ownsFile`은 [ExcelImporter.restoreFromLocalFile]이 세운 것과 같은 계약이다(B-238):
      * 참이면 이 화면이 만든 캐시 임시본이라 끝난 자리에서 지우고, 거짓이면 앱의 보관물
      * (`backups/`의 자동 백업)이라 **건드리지 않는다** — 남의 파일을 지우지 않는다.
      *
@@ -714,9 +714,6 @@ class SettingsFragment : Fragment() {
                         add(getString(R.string.export_images_refs_unreadable, images.unreadableRefCount))
                     }
                 }
-                if (dropNotices.isNotEmpty()) {
-                    Toast.makeText(requireContext(), dropNotices.joinToString("\n"), Toast.LENGTH_LONG).show()
-                }
                 val uri = FileProvider.getUriForFile(
                     requireContext(),
                     "${requireContext().packageName}.fileprovider",
@@ -727,7 +724,35 @@ class SettingsFragment : Fragment() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, getString(R.string.share_world_package)))
+                val share = { startActivity(Intent.createChooser(shareIntent, getString(R.string.share_world_package))) }
+                val temporal = result.temporal
+                if (temporal != null && (temporal.referenceOnlyBases > 0 || temporal.detachedFieldLinks > 0 ||
+                    temporal.unresolvedEventReferences > 0)) {
+                    val review = dropNotices + buildList {
+                        add(getString(R.string.world_package_temporal_records, temporal.records))
+                        if (temporal.referenceOnlyBases > 0) {
+                            add(getString(R.string.world_package_temporal_reference_only, temporal.referenceOnlyBases))
+                        }
+                        if (temporal.detachedFieldLinks > 0) {
+                            add(getString(R.string.world_package_temporal_detached_fields, temporal.detachedFieldLinks))
+                        }
+                        if (temporal.unresolvedEventReferences > 0) {
+                            add(getString(R.string.world_package_temporal_unresolved_events, temporal.unresolvedEventReferences))
+                        }
+                    }
+                    progress?.dismiss()
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.share_world_package)
+                        .setMessage(review.joinToString("\n"))
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.share_world_package) { _, _ -> share() }
+                        .show()
+                } else {
+                    if (dropNotices.isNotEmpty()) {
+                        Toast.makeText(requireContext(), dropNotices.joinToString("\n"), Toast.LENGTH_LONG).show()
+                    }
+                    share()
+                }
             } catch (e: ExportCancelledException) {
                 // 실패가 아니다 — 내보내는 쪽이 파일을 이미 지웠으므로 알리기만 한다.
                 if (isAdded) {
@@ -1320,7 +1345,7 @@ class SettingsFragment : Fragment() {
                 // 복호화된 파일을 직접 전달 (불필요한 복사 없이)
                 progressDialog?.dismiss()
                 // 복호화 xlsx의 소유권을 가져오기에 넘긴다 — 다 읽은 뒤 그쪽이 지운다.
-                excel.importFromLocalFile(tempXlsx!!, ownsFile = true)
+                excel.restoreFromLocalFile(tempXlsx!!, ownsFile = true)
                 handedOver = true
 
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1390,7 +1415,7 @@ class SettingsFragment : Fragment() {
 
                 progressDialog?.dismiss()
                 // 복호화 xlsx의 소유권을 가져오기에 넘긴다 — 다 읽은 뒤 그쪽이 지운다.
-                excel.importFromLocalFile(tempXlsx!!, ownsFile = true)
+                excel.restoreFromLocalFile(tempXlsx!!, ownsFile = true)
                 handedOver = true
                 if (ownsEncFile) withContext(Dispatchers.IO) { encFile.delete() }
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -1574,6 +1599,11 @@ class SettingsFragment : Fragment() {
                     db.factionMembershipDao().deleteAll()
                     db.factionDao().deleteAll()
                     db.characterStateChangeDao().deleteAll()
+                    db.temporalRecordDao().deleteAllRecords()
+                    db.temporalRecordDao().deleteAllOrderLinks()
+                    db.temporalRecordDao().deleteAllBases()
+                    db.temporalRecordDao().deleteAllNovelCalendars()
+                    db.temporalRecordDao().deleteAllCalendars()
                     db.timelineDao().deleteAllCrossRefs()
                     db.timelineDao().deleteAllEventNovelCrossRefs()
                     db.timelineDao().deleteAllEvents()

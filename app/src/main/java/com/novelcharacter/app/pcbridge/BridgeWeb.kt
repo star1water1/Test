@@ -135,6 +135,10 @@ header select { width:auto; min-width:220px; max-width:420px; }
           border-radius:8px; padding:10px 12px; margin:0 0 14px; font-size:14px; }
 .notice h3 { margin:0 0 6px; font-size:14px; }
 .notice ul { margin:6px 0 8px 18px; padding:0; }
+.notice .pick { border:1px solid var(--warn); border-radius:6px; margin:8px 0; padding:6px 10px; }
+.notice .pick label { display:flex; gap:8px; align-items:baseline; padding:4px 0; cursor:pointer; }
+.notice .pick .side { flex:none; min-width:3.5em; font-weight:600; }
+.notice .pick .val { white-space:pre-wrap; overflow-wrap:anywhere; }
 .notice .acts { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
 button.act { padding:7px 12px; border:1px solid var(--accent); color:var(--accent);
              background:none; border-radius:6px; font:inherit; cursor:pointer; }
@@ -239,14 +243,52 @@ function openCharacter(id) {
     return r.json();
   }).then(function (d) {
     if (!d) return;
-    state = { id:d.id, fields:d.fields, novelId:d.novelId, resolve:{}, dirty:false, saving:false };
-    rels = { rows:[], types:[], candidates:[], min:1, max:10, arrows:{},
-           editing:null, busy:false, draft:null };
-    markCurrent(id);
-    render(d);
+    show(d);
     setStatus('');
     return loadRelationships();
   });
+}
+
+// base는 폰이 준 그대로, shown은 그린 직후의 입력칸 그대로다. 저장할 때 함께 돌려보내면
+// 무엇을 고쳤고 그 사이 휴대폰에서 무엇이 바뀌었는지를 폰이 가린다. 여기서는 견주지 않는다.
+function show(d) {
+  state = { id:d.id, fields:d.fields, novelId:d.novelId, resolve:{}, dirty:false, saving:false, base:d.base };
+  rels = { rows:[], types:[], candidates:[], min:1, max:10, arrows:{},
+         editing:null, busy:false, draft:null };
+  markCurrent(d.id);
+  render(d);
+  state.shown = inputs();
+}
+
+// 저장한 뒤 폼이 저장된 값과 달라졌을 때 다시 그린다. 그 사이 적기 시작한 것이 있으면 그대로 둔다 —
+// 비교 기준이 남아 있으므로 다음 저장에서 다시 가려진다.
+function refresh(from, message) {
+  function busy() { return state !== from || state.dirty || state.saving || rels.editing !== null; }
+  if (busy()) return;
+  api('/api/character/' + from.id).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || busy()) return;
+    var top = window.scrollY;
+    show(d);
+    window.scrollTo(0, top);
+    setStatus(message, 'saved');
+    return loadRelationships();
+  }).catch(function () {});
+}
+
+// 저장이 끝난 항목만 비교 기준을 간다. differing은 폼의 값과 저장된 값이 다른 항목이라 앞의 기준을 남긴다.
+var UNIT_COLUMNS = { name:['name', 'lastName', 'firstName'] };
+function settle(sent, body) {
+  var base = body.base, shown = sent;
+  (body.differing || []).forEach(function (key) {
+    var field = key.indexOf('f:') === 0 ? key.slice(2) : null;
+    (field ? [field] : UNIT_COLUMNS[key] || [key]).forEach(function (column) {
+      [[state.base, base], [state.shown, shown]].forEach(function (pair) {
+        var from = field ? pair[0].fields : pair[0], to = field ? pair[1].fields : pair[1];
+        to[column] = from[column];
+      });
+    });
+  });
+  state.base = base; state.shown = shown;
 }
 
 function render(d) {
@@ -419,7 +461,7 @@ function bottomBar() {
 function touch() { state.dirty = true; setStatus('저장하지 않은 변경이 있습니다.'); }
 
 // ───── 저장 ─────
-function collect() {
+function inputs() {
   var fields = {};
   state.fields.forEach(function (f) {
     if (f.readOnly) return;
@@ -444,28 +486,35 @@ function collect() {
     name: v('name'), lastName: v('lastName'), firstName: v('firstName'),
     anotherName: v('anotherName'), tags: v('tags'), memo: v('memo'),
     novelId: novelRaw ? Number(novelRaw) : null,
-    fields: fields,
-    resolve: state.resolve
+    fields: fields
   };
+}
+
+function collect(sent) {
+  return Object.assign({}, sent, { base:state.base, shown:state.shown, resolve:state.resolve });
 }
 
 function submit(advance) {
   if (state.saving || state.id === null) return;
   state.saving = true;
   var savingState = state;
-  var payload = collect();
+  var payload = inputs();
   setStatus('저장하는 중입니다.');
   api('/api/character/' + state.id, {
     method:'POST',
     headers:{ 'Content-Type':'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(collect(payload))
   }).then(function (r) {
     return r.json().then(function (d) { return { ok:r.ok, status:r.status, body:d }; });
   }).then(function (res) {
     if (state !== savingState) return;
     state.saving = false;
     if (res.ok) {
-      state.dirty = false; state.resolve = {};
+      state.resolve = {};
+      clearGate();
+      // 저장하는 사이에 적은 것이 있으면 저장하지 않은 변경으로 남긴다.
+      state.dirty = JSON.stringify(inputs()) !== JSON.stringify(payload);
+      settle(JSON.parse(JSON.stringify(payload)), res.body);
       var updated = res.body.updatedColorFields || {};
       state.fields.forEach(function (f) {
         if (!Object.prototype.hasOwnProperty.call(updated, f.id)) return;
@@ -482,10 +531,12 @@ function submit(advance) {
         if (Object.keys(f.slotColors).length) state.dirty = true;
       });
       var extra = '';
-      if (res.body.preserved > 0) extra = ' 화면에 없는 값 ' + res.body.preserved + '개는 그대로 두었습니다.';
+      if (res.body.phoneKept > 0) extra = ' 휴대폰에서 바뀐 ' + res.body.phoneKept + '개 항목은 휴대폰의 값을 두었습니다.';
+      if (res.body.preserved > 0) extra += ' 화면에 없는 값 ' + res.body.preserved + '개는 그대로 두었습니다.';
       setStatus(state.dirty ? '저장 후 새 변경이 있습니다.' : '저장했습니다.' + extra, state.dirty ? '' : 'saved');
       loadList(document.getElementById('novel').value);
       if (advance && !state.dirty) goNext();
+      else if (res.body.differing.length || res.body.formChanged) refresh(savingState, '저장했습니다.' + extra);
       return;
     }
     if (res.body && res.body.gate) { showGate(res.body); return; }
@@ -512,10 +563,50 @@ function noticeBox(text, actions) {
   return n;
 }
 
+function clearGate() {
+  var old = document.getElementById('gate');
+  if (old) old.remove();
+}
+
+// 휴대폰과 PC에서 서로 다르게 고친 항목. 두 값을 나란히 보이고 고른 쪽만 저장한다. 처음에는 휴대폰의 값이 골라져 있다.
+function conflictBox(items) {
+  var picks = [];
+  var n = noticeBox('휴대폰에서도 바뀐 항목입니다. 어느 값을 남길지 골라 주십시오.', [
+    { label:'고른 값으로 저장', primary:true, run:function () {
+        state.resolve.items = items.map(function (c, i) {
+          return { key:c.key, phone:c.phone, pc:c.pc, use:picks[i] && picks[i].checked ? 'pc' : 'phone' };
+        });
+        submit(false); } },
+    { label:'돌아가기', run:function () { n.remove(); } }
+  ]);
+  items.forEach(function (c, i) {
+    var set = el('fieldset', { class:'pick' });
+    set.appendChild(el('legend', null, c.label));
+    function choice(side, title, value, on) {
+      var row = el('label');
+      var r = el('input', { type:'radio', name:'pick_' + i });
+      r.checked = on;
+      row.appendChild(r);
+      row.appendChild(el('span', { class:'side' }, title));
+      row.appendChild(el('span', { class:'val' }, value || '(비어 있음)'));
+      set.appendChild(row);
+      return r;
+    }
+    choice('phone', '휴대폰', c.phone, true);
+    if (c.placeable) picks[i] = choice('pc', 'PC', c.pc, false);
+    else set.appendChild(el('p', { class:'desc' }, '지금 캐릭터에는 이 값을 넣을 칸이 없습니다. PC에 적은 값: ' + (c.pc || '(비어 있음)')));
+    n.insertBefore(set, n.lastChild);
+  });
+  return n;
+}
+
 function showGate(body) {
   var box = document.getElementById('editor');
   var n;
-  if (body.gate === 'restricted') {
+  clearGate();
+  if (body.gate === 'conflict') {
+    n = conflictBox(body.items);
+  } else if (body.gate === 'restricted') {
     var list = el('ul');
     (body.violations || []).forEach(function (v) {
       list.appendChild(el('li', null, v.field + ': ' + v.tokens.join(', ')));
@@ -543,7 +634,9 @@ function showGate(body) {
   } else {
     n = noticeBox('저장하지 못했습니다.', []);
   }
+  n.id = 'gate';
   box.insertBefore(n, box.firstChild);
+  n.scrollIntoView({ block:'nearest' });
   setStatus('확인이 필요합니다.', 'failed');
 }
 

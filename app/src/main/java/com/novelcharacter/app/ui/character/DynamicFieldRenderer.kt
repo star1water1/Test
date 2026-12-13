@@ -564,7 +564,11 @@ class DynamicFieldRenderer(
 
     fun displayResolvedFields(
         fields: List<FieldDefinition>,
-        resolvedState: Map<String, String>
+        resolvedState: Map<String, String>,
+        /** 필드 정의 id → 값이 정해지지 않았거나 다른 이력과 어긋나는 사정. */
+        notes: Map<Long, String> = emptyMap(),
+        /** 그해의 이름·대표 이미지처럼 필드가 아닌 항목. */
+        identity: List<View> = emptyList()
     ) {
         val container = containerGetter()
         container.removeAllViews()
@@ -599,7 +603,7 @@ class DynamicFieldRenderer(
             if (it.isNotEmpty()) specialFields.add(getString(R.string.age) to it)
         }
 
-        if (specialFields.isNotEmpty()) {
+        if (specialFields.isNotEmpty() || identity.isNotEmpty()) {
             val specialCard = createCard(context, density)
 
             val specialContent = LinearLayout(context).apply {
@@ -623,6 +627,7 @@ class DynamicFieldRenderer(
                 }
             }
             specialContent.addView(specialTitle)
+            identity.forEach(specialContent::addView)
 
             for ((name, value) in specialFields) {
                 val rowView = TextView(context).apply {
@@ -669,8 +674,17 @@ class DynamicFieldRenderer(
 
             for (field in groupFields) {
                 val resolvedValue = resolvedState[field.key] ?: ""
+                fun addNote() = notes[field.id]?.let { note ->
+                    cardContent.addView(TextView(context).apply {
+                        text = getStringWithArg(R.string.character_time_note, note)
+                        textSize = 12f
+                        setTextColor(context.getColor(R.color.text_secondary))
+                        setPadding((12 * density).toInt(), 0, 0, (6 * density).toInt())
+                    })
+                }
                 if (field.fieldType == FieldType.COLOR) {
                     addColorField(cardContent, context, density, field, resolvedValue)
+                    addNote()
                     continue
                 }
                 val displayValue = if (resolvedValue.isEmpty()) "-" else readValue(field, resolvedValue.trim())
@@ -686,6 +700,7 @@ class DynamicFieldRenderer(
                     }
                 }
                 addFieldView(cardContent, context, density, field, rowView)
+                addNote()
             }
 
             card.addView(cardContent)

@@ -33,6 +33,7 @@ import com.novelcharacter.app.ui.character.CharacterViewModel
 import com.novelcharacter.app.ui.character.DynamicFieldFormBuilder
 import com.novelcharacter.app.ui.character.DynamicFieldRenderer
 import com.novelcharacter.app.util.CharacterDraftPrefs
+import com.novelcharacter.app.util.CharacterFormBase
 import com.novelcharacter.app.util.MultiValueInput
 import com.novelcharacter.app.util.navigateSafe
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +68,10 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
     private var editorState = EditorState.PREVIEW
     private var hasUnsavedChanges = false
     private var displayedCharacter: Character? = null
+    /** 편집 폼을 연 때 저장돼 있던 값 — 저장이 고친 항목만 쓰는 기준(편집 화면과 같다). 적재 전에는 null이다. */
+    private var formBase: CharacterFormBase? = null
+    /** 이번 저장이 들고 나간 폼의 내용. 저장하는 사이 더 적었는지 견준다. */
+    private var savingDraft: CharacterDraftPrefs.Draft? = null
     private var novels: List<Novel> = emptyList()
 
     // 이벤트 억제 플래그 — 프로그램적 UI 조작이 리스너를 재귀 트리거하지 않도록
@@ -160,6 +165,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                     STATE_PENDING_DELETES, ArrayList(imageStrip.pendingDeletes)
                 )
                 outState.putString(STATE_REPRESENTATIVE, imageStrip.representativePath)
+                formBase?.let { outState.putString(STATE_BASE, it.encode()) }
             }
             // 폼이 실제로 적재된 상태였는지도 남긴다 — 적재 전에 회전하면 빈 Bundle이 저장되는데,
             // 복원 쪽이 그것을 "값이 없다"로 읽으면 DB 적재를 건너뛰어 필드값이 전량 삭제된다.
@@ -245,17 +251,20 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
             viewModel = characterViewModel,
             checkDuplicates = true,
             host = object : CharacterSaveCoordinator.Host {
-                override fun snapshot() = CharacterSaveCoordinator.FormSnapshot(
-                    name = binding.editName.text.toString(),
-                    firstName = binding.editFirstName.text.toString(),
-                    lastName = binding.editLastName.text.toString(),
-                    anotherName = binding.editAnotherName.text.toString(),
-                    tags = binding.editTags.text.toString(),
-                    memo = binding.editMemo.text.toString(),
-                    novelId = selectedNovelIdFromSpinner(),
-                    imagePaths = imageStrip.paths.toList(),
-                    representativeImagePath = imageStrip.representativePath
-                )
+                override fun snapshot(): CharacterSaveCoordinator.FormSnapshot {
+                    savingDraft = formContent()
+                    return CharacterSaveCoordinator.FormSnapshot(
+                        name = binding.editName.text.toString(),
+                        firstName = binding.editFirstName.text.toString(),
+                        lastName = binding.editLastName.text.toString(),
+                        anotherName = binding.editAnotherName.text.toString(),
+                        tags = binding.editTags.text.toString(),
+                        memo = binding.editMemo.text.toString(),
+                        novelId = selectedNovelIdFromSpinner(),
+                        imagePaths = imageStrip.paths.toList(),
+                        representativeImagePath = imageStrip.representativePath
+                    )
+                }
 
                 override fun collectFieldValues(characterId: Long) = formBuilder.collectFieldValues(characterId)
                 override fun colorNamesForSave() = formBuilder.colorNamesForSave()
@@ -265,6 +274,8 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                 override fun emptyRequiredNoticeCount() = formBuilder.emptyRequiredNoticeCount()
                 override fun editingCharacterId() = displayedCharacter?.id ?: -1L
                 override fun existingCharacter() = displayedCharacter
+                override fun openedForm() = formBase.takeIf { editorState == EditorState.EDIT && isEditFormHydrated() }
+                override fun fieldEdits() = formBuilder.fieldEdits()
 
                 override fun onSavingChanged(saving: Boolean) {
                     val b = _binding ?: return
@@ -287,6 +298,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                     viewLifecycleOwner.lifecycleScope.launch {
                         // 중복 다이얼로그(새로 만들기/기존에 덮어쓰기)로 저장 대상 id가 바뀌었을 수 있다
                         val fresh = characterViewModel.getCharacterByIdSuspend(savedCharacterId)
+                        val sameCharacter = displayedCharacter?.id == savedCharacterId
                         if (fresh != null) displayedCharacter = fresh
                         // 감사·풀 리로드 — 완성도 배지·미흡 칩·양 탭 데이터 갱신
                         val ctx = context
@@ -295,7 +307,9 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
                         }
                         val after = pendingAfterSave
                         pendingAfterSave = null
-                        after?.invoke()
+                        // 편집을 이어 가면 폼도 저장된 값에서 다시 시작한다 — 나이·출생 연동과 다른 곳의
+                        // 수정이 화면에 없는 값을 남겼을 수 있다.
+                        if (after != null) after() else if (fresh != null) refreshEditForm(fresh, sameCharacter)
                     }
                 }
 
@@ -459,7 +473,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
             if (restore != null && pick != null && pick.id == restore.getLong("displayedCharacterId", -1L)) {
                 pendingEditRestore = null
                 displayedCharacter = pick
-                enterEditMode(restoreState = restore)
+                enterEditMode(savedState = restore)
                 updatePickButtons()
                 return@observe
             }
@@ -1084,7 +1098,9 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
         }
     }
 
-    private fun enterEditMode(restoreState: Bundle? = null) {
+    private fun enterEditMode(savedState: Bundle? = null) {
+        // 기준이 없는 저장 상태는 폼이 다 채워지기 전의 것이다 — 빈 칸을 되살리지 않고 처음부터 채운다.
+        val restoreState = savedState?.takeIf { it.containsKey(STATE_BASE) }
         val character = displayedCharacter ?: run {
             revertSwitch(false)
             return
@@ -1102,6 +1118,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
 
         if (restoreState != null) {
             // 회전 복원 — 기본 필드는 View 상태로 자동 복원되므로 덮어쓰지 않는다
+            formBase = CharacterFormBase.decode(restoreState.getString(STATE_BASE))
             restoreState.getStringArrayList("imagePaths")?.let { saved ->
                 val validated = CharacterImageStripController.restorablePaths(saved)
                 imageStrip.setPaths(validated)
@@ -1134,6 +1151,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
 
     private fun fillEditForm(character: Character) {
         val b = _binding ?: return
+        formBase = null
         b.editName.setText(character.name)
         b.editLastName.setText(character.lastName)
         b.editFirstName.setText(character.firstName)
@@ -1158,9 +1176,45 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
         viewLifecycleOwner.lifecycleScope.launch {
             val tags = characterViewModel.getTagsByCharacterList(character.id)
             if (_binding == null || displayedCharacter?.id != character.id) return@launch
-            binding.editTags.setText(MultiValueInput.format(tags) { it.tag })
+            val tagLine = MultiValueInput.format(tags) { it.tag }
+            binding.editTags.setText(tagLine)
+            formBase = CharacterFormBase.of(character, tagLine)
             editTagsLoaded = true
             maybeFinishEditHydration()
+        }
+    }
+
+    /** 저장하는 사이 바뀌었는지 견줄 폼의 내용 — 저장이 스스로 비우는 예약 삭제와 시각은 뺀다. */
+    private fun formContent() = collectDraft().copy(savedAt = 0L, pendingDeletePaths = null)
+
+    /**
+     * 저장하고도 편집을 이어 가는 폼을 저장된 값에 맞춘다. 저장하는 사이 더 적은 것이 있으면 폼도 기준도
+     * 그대로 둔다 — 다음 저장이 옛 기준과 견주므로 잃는 값이 없고, 겹치면 묻는다.
+     */
+    private suspend fun refreshEditForm(character: Character, sameCharacter: Boolean) {
+        if (_binding == null || editorState != EditorState.EDIT) return
+        if (!sameCharacter || character.novelId != selectedNovelIdFromSpinner()) { enterEditMode(); return }
+        val tagLine = MultiValueInput.format(characterViewModel.getTagsByCharacterList(character.id)) { it.tag }
+        val b = _binding ?: return
+        var untouched = false
+        suppressDirtyTracking = true
+        try {
+            formBuilder.reloadFieldValues(character.id, formBuilder.coveredFieldDefinitionIds()) {
+                untouched = editorState == EditorState.EDIT && formContent() == savingDraft
+                untouched
+            }
+            if (untouched) {
+                val now = CharacterFormBase.of(character, tagLine)
+                for ((view, value) in listOf(b.editName to now.name, b.editLastName to now.lastName, b.editFirstName to now.firstName,
+                    b.editAnotherName to now.anotherName, b.editMemo to now.memo, b.editTags to now.tags)) {
+                    if (view.text.toString() != value) view.setText(value)
+                }
+                if (imageStrip.paths.toList() != now.imagePaths) imageStrip.setPaths(now.imagePaths)
+                imageStrip.setRepresentativePath(now.representativePath)
+                formBase = now
+            } else if (editorState == EditorState.EDIT) hasUnsavedChanges = true
+        } finally {
+            if (editorState == EditorState.EDIT) suppressDirtyTracking = false
         }
     }
 
@@ -1207,7 +1261,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
 
                     val saved = pendingFieldValues
                     if (saved != null && formBuilder.fieldDefinitions.isNotEmpty()) {
-                        formBuilder.restoreFieldValues(saved)
+                        formBuilder.restoreOnto(displayedCharacter?.id ?: -1L, saved)
                         pendingFieldValues = null
                     } else if (saved == null) {
                         val target = displayedCharacter
@@ -1302,7 +1356,8 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
             savedAt = System.currentTimeMillis(),
             // B-170 — 편집 화면과 같은 한 벌이어야 두 화면의 드래프트가 갈리지 않는다.
             pendingDeletePaths = imageStrip.pendingDeletes,
-            representativePath = imageStrip.representativePath
+            representativePath = imageStrip.representativePath,
+            base = formBase
         )
     }
 
@@ -1352,6 +1407,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
             )
         }
         draft.representativePath?.let { imageStrip.setRepresentativePath(it) }
+        draft.base?.let { formBase = it }   // null = 이 칸이 없던 초안 — 지금 값이 기준이다
 
         // 동적 필드: 스피너 콜백의 buildForm 이후 소비되는 지연 메커니즘 재사용
         if (draft.novelId != -1L) {
@@ -1425,5 +1481,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
         const val STATE_PENDING_DELETES = "pendingDeletes"
         /** 대표로 고른 경로 (B-170) — 빠뜨리면 회전 뒤 저장이 DB의 대표 지정을 덮는다 */
         const val STATE_REPRESENTATIVE = "representativePath"
+        /** 폼을 연 때 저장돼 있던 값 — 되살린 칸은 그때의 값과 견준다 */
+        const val STATE_BASE = "formBase"
     }
 }

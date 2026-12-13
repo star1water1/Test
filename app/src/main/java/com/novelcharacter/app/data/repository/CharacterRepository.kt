@@ -70,7 +70,14 @@ class CharacterRepository(
     suspend fun getAllCharactersByName(name: String): List<Character> = characterDao.getAllCharactersByName(name)
     fun getCharacterByIdLive(id: Long): LiveData<Character?> = characterDao.getCharacterByIdLive(id)
     fun searchCharacters(query: String): LiveData<List<Character>> =
-        characterDao.searchCharacters(sanitizeLikeQuery(query))
+        characterDao.searchCharacters(sanitizeLikeQuery(query), recordedQuery(query))
+
+    /** Names recorded at some point in time that contain [query]. */
+    fun searchRecordedNames(query: String): LiveData<List<TemporalRecordDao.RecordedName>> =
+        db.temporalRecordDao().searchNames(recordedQuery(query))
+
+    private fun recordedQuery(query: String) = TemporalName.searchText(query)?.let(::sanitizeLikeQuery)
+
     suspend fun insertCharacter(character: Character): Long {
         return db.withTransaction {
             val next = if (character.novelId != null) {

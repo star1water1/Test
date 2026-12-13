@@ -1211,7 +1211,9 @@ B-170, 4장의 유일한 🔴였다). 사용자가 명시적으로 고른 조작
   `onDestroyView`(→ `pendingViewState`)가 **같은 함수**를 불러야 두 복원 경로가 갈리지
   않는다. 목록을 두 자리에 두면 다음 필드가 한쪽에서 빠진다.
 - **새 폼 상태 필드는 세 자리에 함께 등재한다** — `saveFormState` · `collectDraft` ·
-  `applyDraft`. 이 규약이 생긴 이유가 정확히 그 누락이다: B-107이 `pendingDeletePaths`를
+  `applyDraft`. **폼을 연 때의 값(`CharacterFormBase`, 필드는 빌더의 `openedValues`)도 폼
+  상태다**(2026.12.13). 입력값만 되살리고 이것을 지금 값으로 다시 읽으면, 그 사이 다른 곳에서
+  바뀐 값을 옛 입력이 덮는다. 이 규약이 생긴 이유가 정확히 그 누락이다: B-107이 `pendingDeletePaths`를
   컨트롤러에 더하면서 세 자리 어디에도 싣지 않았고, **닷새 뒤 사용자 보고로 돌아왔다.**
 - **드래프트의 새 칸은 nullable로 선언한다.** Gson은 Kotlin 기본값을 실행하지 않아 옛
   JSON에서 non-null 선언에도 null이 주입된다(R-2). nullable이면 *"기록되지 않았다"*가

@@ -123,7 +123,30 @@ jobs:
           arch: ${{ matrix.arch }}
           target: default
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest --no-daemon
+          script: bash -c 'set -o pipefail; ./gradlew connectedDebugAndroidTest --no-daemon 2>&1 | tee "$RUNNER_TEMP/connected.log"'
+
+      # 보고서 아티팩트와 로그는 로그인해야 볼 수 있다. 실패한 시험과 이유를 주석으로도 남긴다.
+      # 시험 결과가 하나도 없으면(설치·기기 연결에서 멈춤) Gradle이 적은 이유를 대신 남긴다.
+      - name: Annotate failed tests
+        if: failure() && steps.schemas.outputs.present == 'true'
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          def annotate(title, text):
+              text = text.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+              print(f"::error title={title}::{text}")
+          found = False
+          for path in glob.glob('app/build/outputs/androidTest-results/**/*.xml', recursive=True):
+              for case in ET.parse(path).iter('testcase'):
+                  for failure in case.findall('failure') + case.findall('error'):
+                      found = True
+                      annotate(f"{case.get('classname')}.{case.get('name')}", (failure.text or failure.get('message') or '')[:3000])
+          log = os.path.join(os.environ['RUNNER_TEMP'], 'connected.log')
+          if not found and os.path.exists(log):
+              text = open(log, encoding='utf-8', errors='replace').read()
+              cause = text.rfind('* What went wrong')
+              annotate('시험 전에 멈춤', text[max(0, cause - 1500):cause + 2000] if cause >= 0 else text[-3000:])
+          PY
 
       - name: Upload test reports
         if: always() && steps.schemas.outputs.present == 'true'

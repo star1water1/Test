@@ -58,15 +58,18 @@ object ImageZipHelper {
         val collected = collectAllImagePathsWithStatus(db, gson)
         val metaPaths = runCatching { db.imageMetaDao().getAllPaths() }
         val duelPaths = runCatching { collectDuelImagePaths(db) }
+        val recordPaths = runCatching { com.novelcharacter.app.util.TemporalImageRecords.livePaths(db) }
         val imagePathSet = buildSet {
             addAll(collected.paths)
             addAll(metaPaths.getOrDefault(emptyList()))
             addAll(duelPaths.getOrDefault(emptySet()))
+            addAll(recordPaths.getOrDefault(emptySet()))
         }
         // 라이브러리·대결 조회는 통째로 성공하거나 통째로 실패한다 — 실패는 '항목 하나'로 센다.
         val unreadableRefCount = collected.unreadableCount +
             (if (metaPaths.isFailure) 1 else 0) +
-            (if (duelPaths.isFailure) 1 else 0)
+            (if (duelPaths.isFailure) 1 else 0) +
+            (if (recordPaths.isFailure) 1 else 0)
 
         // 담을 수 있는 것 / 파일 없음 / 앱 저장소 밖 — 판정은 ImagePathClassifier 단일 소스
         val appDirCanonical = com.novelcharacter.app.util.ImagePathMatch.canonical(appDir.absolutePath)
@@ -182,6 +185,7 @@ object ImageZipHelper {
                 addAll(collectAllImagePaths(db, gson))
                 addAll(runCatching { db.imageMetaDao().getAllPaths() }.getOrDefault(emptyList()))
                 addAll(runCatching { collectDuelImagePaths(db) }.getOrDefault(emptySet()))
+                addAll(runCatching { com.novelcharacter.app.util.TemporalImageRecords.livePaths(db) }.getOrDefault(emptySet()))
             }
             val appDirCanonical = com.novelcharacter.app.util.ImagePathMatch.canonical(appDir.absolutePath)
             ImagePathClassifier.classify(imagePathSet, appDirCanonical).includable

@@ -3,6 +3,17 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <item
+        android:id="@+id/action_timeline_content"
+        android:title="@string/timeline_content_menu"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_timeline_record_dates"
+        android:title="@string/timeline_records_dates"
+        android:visible="false"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_reorder"
         android:title="@string/reorder_mode"
         app:showAsAction="never" />

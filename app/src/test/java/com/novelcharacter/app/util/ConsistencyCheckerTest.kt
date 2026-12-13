@@ -420,6 +420,20 @@ class ConsistencyCheckerTest {
     }
 
     @Test
+    fun `당사자가 아니라고 정한 인물은 견주지 않는다`() {
+        fun found(subject: Boolean?) = ConsistencyChecker.check(snapshot(
+            characters = listOf(character(1, "목격자")),
+            stateChanges = listOf(birthChange(1, 1301)),
+            events = listOf(birthEvent(90, 1303, "루스트라 출생.")),
+            crossRefs = listOf(TimelineCharacterCrossRef(eventId = 90, characterId = 1, isSubject = subject))
+        )).eventYearMismatches.size
+
+        assertEquals(0, found(false))
+        assertEquals(1, found(true))
+        assertEquals(1, found(null))
+    }
+
+    @Test
     fun `사망 사건도 같은 규칙이다`() {
         val s = snapshot(
             characters = listOf(character(1)),

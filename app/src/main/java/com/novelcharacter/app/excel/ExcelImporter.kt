@@ -461,7 +461,7 @@ class ExcelImporter(context: Context) {
      *   이 자리는 가져오기가 끝난 뒤라 경쟁 조건이 원리적으로 없고, 취소·예외·화면 파괴
      *   어느 갈래로 빠져나가도 지나간다.
      */
-    fun importFromLocalFile(file: File, ownsFile: Boolean = false) {
+    fun restoreFromLocalFile(file: File, ownsFile: Boolean = false) {
         // **구간은 `launch` 밖에서 세운다** (B-228) — 안에서 세우면 코루틴이 실제로 돌기 전의
         // 짧은 틈에 화면이 사라졌을 때 [TransferInterruption]이 *"돌던 것이 없다"*로 읽어 침묵한다.
         beginPhase(TransferPhase.IMPORT_INTAKE)
@@ -475,7 +475,7 @@ class ExcelImporter(context: Context) {
         ensureActiveScope().launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             try {
                 try {
-                    routeImport(file)
+                    routeImport(file, restoreTemporalBackup = true)
                 } finally {
                     if (ownsFile) file.delete()
                 }
@@ -507,7 +507,7 @@ class ExcelImporter(context: Context) {
     }
 
     private fun importFromUri(uri: Uri) {
-        // 구간은 `launch` 밖에서 세운다 — 근거는 [importFromLocalFile]의 같은 줄에 있다(B-228).
+        // 구간은 `launch` 밖에서 세운다 — 근거는 [restoreFromLocalFile]의 같은 줄에 있다(B-228).
         beginPhase(TransferPhase.IMPORT_INTAKE)
         ActiveTransfers.enter(this)
         // **본문 진입을 보장한다**(`ATOMIC`) — 등재(`ActiveTransfers.enter`)는 코루틴 밖에서
@@ -610,12 +610,16 @@ class ExcelImporter(context: Context) {
      * - 그 외 ZIP → 원인별 안내 (일반 "가져오기 실패" 금지)
      * - ZIP 아님/평범한 xlsx → 기존 xlsx 경로 (구형 .xls는 POI가 판별)
      */
-    private suspend fun routeImport(file: File, progress: TaskProgressDialog.Handle? = null) {
+    private suspend fun routeImport(
+        file: File,
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
+    ) {
         when (ImportFileFormat.detect(file)) {
             ImportFileKind.EXCEL_BACKUP_ZIP -> {
                 // 이미지 포함 백업(ZIP)은 전체 크기 대신 해제 단계에서 엔트리별 상한을 검사한다
                 // (전체 상한을 걸면 앱이 만든 대용량 백업이 스스로 복원 불가가 됨)
-                importFromZip(file, progress)
+                importFromZip(file, progress, restoreTemporalBackup)
             }
             ImportFileKind.WORLD_PACKAGE -> importWorldPackage(file)
             ImportFileKind.OTHER_ZIP -> withContext(Dispatchers.Main) {
@@ -637,7 +641,8 @@ class ExcelImporter(context: Context) {
             }
             // B-8: 크기로 거부하지 않는다. 큰 파일은 스트리밍 경로가 받는다([openImportSource]) —
             // 종전에는 앱이 만든 백업이 128MB를 넘으면 앱 자신이 복원을 거부했다(자기모순).
-            ImportFileKind.PLAIN_XLSX, ImportFileKind.LEGACY_OLE2 -> importFromXlsx(file, progress = progress)
+            ImportFileKind.PLAIN_XLSX, ImportFileKind.LEGACY_OLE2 ->
+                importFromXlsx(file, progress = progress, restoreTemporalBackup = restoreTemporalBackup)
         }
     }
 
@@ -711,7 +716,7 @@ class ExcelImporter(context: Context) {
                 if (mode == com.novelcharacter.app.share.WorldPackageImporter.Mode.OVERWRITE) {
                     val target = conflict.target ?: return endRound()
                     // 파괴적 동작은 실행 전에 결과를 알리고 취소 경로를 남긴다 (R-4)
-                    if (!confirmWorldOverwrite(target)) return endRound()
+                    if (!confirmWorldOverwrite(target, contents.temporal == null)) return endRound()
                     overwriteTarget = target
                 }
             }
@@ -725,8 +730,7 @@ class ExcelImporter(context: Context) {
             }
 
             // **화면이 사라져도 이 반영은 끝까지 간다** (B-228 · [TransferPhase.IMPORT_APPLY]).
-            // 덮어쓰기 갈래가 특히 그렇다 — 기존 세계관을 먼저 휴지통으로 보내고 새로 세우므로,
-            // 그 사이에서 끊기면 **세계관이 사라진 채로 아무 말도 없는** 상태가 남는다.
+            // 교체와 시점 자료를 포함한 세계관 저장은 같은 트랜잭션에서 적용된다.
             enterPhase(TransferPhase.IMPORT_APPLY)
             val outcome = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -739,16 +743,11 @@ class ExcelImporter(context: Context) {
                 // 그 고지가 **정작 화면이 사라진 경우에만 통째로 사라졌다.**
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                     dismissDialogSafely(progressDialog)
-                    // 덮어쓰기 경로의 실패는 기존 세계관이 이미 휴지통으로 간 뒤다 —
-                    // 그 행방을 알리지 않으면 "실패했는데 세계관이 사라진" 것으로 보인다(R-4)
                     val messageRes = if (mode == com.novelcharacter.app.share.WorldPackageImporter.Mode.OVERWRITE) {
                         com.novelcharacter.app.R.string.world_package_import_failed_after_overwrite
                     } else {
                         com.novelcharacter.app.R.string.world_package_import_failed
                     }
-                    // **이 자리가 이 판에서 가장 값진 전환이다** — 덮어쓰기 경로의 실패는
-                    // 기존 세계관이 **이미 휴지통으로 간 뒤**라, 고지가 막히면 사용자는
-                    // 세계관이 그냥 사라진 것으로 본다. 토스트는 앱이 앞에 없으면 안 뜬다.
                     deliverTerminal(
                         appContext.getString(com.novelcharacter.app.R.string.world_package_import_title),
                         appContext.getString(messageRes)
@@ -869,8 +868,9 @@ class ExcelImporter(context: Context) {
         }
     }
 
-    private suspend fun confirmWorldOverwrite(target: com.novelcharacter.app.data.model.Universe): Boolean {
+    private suspend fun confirmWorldOverwrite(target: com.novelcharacter.app.data.model.Universe, withoutTime: Boolean): Boolean {
         val characterCount = db.characterDao().getCharactersByUniverseList(target.id).size
+        val replacedTime = withoutTime && db.temporalRecordDao().hasWorldTime(target.id)
         val activity = currentActivityRef?.get()
         if (activity == null || activity.isFinishing || activity.isDestroyed) return false
         return withContext(Dispatchers.Main) {
@@ -889,12 +889,16 @@ class ExcelImporter(context: Context) {
                 }
                 MaterialAlertDialogBuilder(act)
                     .setTitle(com.novelcharacter.app.R.string.share_world_conflict_overwrite)
-                    .setMessage(
-                        appContext.getString(
+                    .setMessage(buildString {
+                        append(appContext.getString(
                             com.novelcharacter.app.R.string.world_package_overwrite_confirm,
                             target.name, characterCount
-                        )
-                    )
+                        ))
+                        if (replacedTime) {
+                            append("\n\n")
+                            append(appContext.getString(com.novelcharacter.app.R.string.world_package_overwrite_time_missing))
+                        }
+                    })
                     .setPositiveButton(com.novelcharacter.app.R.string.confirm) { _, _ -> finish(true) }
                     .setNegativeButton(com.novelcharacter.app.R.string.cancel) { _, _ -> finish(false) }
                     .setOnCancelListener { finish(false) }
@@ -936,6 +940,10 @@ class ExcelImporter(context: Context) {
         if (outcome.novelFieldValues > 0) parts.add("작품 필드값 ${outcome.novelFieldValues}")
         if (outcome.tags > 0) parts.add("태그 ${outcome.tags}")
         if (outcome.stateChanges > 0) parts.add("상태변화 ${outcome.stateChanges}")
+        outcome.temporal?.let {
+            if (it.records > 0) parts.add(appContext.getString(com.novelcharacter.app.R.string.world_package_temporal_records, it.records))
+            if (it.orderLinks > 0) parts.add(appContext.getString(com.novelcharacter.app.R.string.world_package_temporal_order, it.orderLinks))
+        }
         if (outcome.quotes > 0) parts.add("명대사 ${outcome.quotes}")
         if (outcome.relationships > 0) parts.add("관계 ${outcome.relationships}")
         if (outcome.relationshipChanges > 0) parts.add("관계변화 ${outcome.relationshipChanges}")
@@ -1002,7 +1010,11 @@ class ExcelImporter(context: Context) {
 
     // ── ZIP에서 가져오기 ──
 
-    private suspend fun importFromZip(zipTempFile: File, progress: TaskProgressDialog.Handle? = null) {
+    private suspend fun importFromZip(
+        zipTempFile: File,
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
+    ) {
         // 회차 계수는 이 가져오기 한 번의 것이다 — 지난 회차가 조기 반환으로 남긴 값을 비운다(PR #432 리뷰).
         pendingCorruptImageEntries = 0
         val extractDir = File(appContext.cacheDir, "import_extract_${System.currentTimeMillis()}")
@@ -1205,13 +1217,17 @@ class ExcelImporter(context: Context) {
                             com.novelcharacter.app.data.repository.DuelRepository(db)
                                 .followImageRenames(imagePathRemap.filter { (old, new) -> old != new })
                         }
+                        runCatching {
+                            com.novelcharacter.app.util.TemporalImageRecords
+                                .followRenames(db, imagePathRemap.filter { (old, new) -> old != new })
+                        }
                     }
                 }
 
                 // xlsx 가져오기
                 val verifiedXlsx = xlsxFile ?: return  // already checked above
                 importService.imagePathRemap = if (options.images) imagePathRemap else emptyMap()
-                importFromXlsx(verifiedXlsx, options, stageProgress)
+                importFromXlsx(verifiedXlsx, options, stageProgress, restoreTemporalBackup)
             } finally {
                 // **표는 어느 길로 나가든 비운다.** 종전에는 `importFromXlsx` 바로 뒤에 있어
                 // 예외·취소로 나가면 이 회차의 개명 표가 서비스에 **남았고**, 다음 가져오기가
@@ -1456,7 +1472,8 @@ class ExcelImporter(context: Context) {
     private suspend fun importFromXlsx(
         xlsxFile: File,
         options: ExportOptions = ExportOptions(),
-        progress: TaskProgressDialog.Handle? = null
+        progress: TaskProgressDialog.Handle? = null,
+        restoreTemporalBackup: Boolean = false
     ) {
         var opened: OpenedImportSource? = null
         // 분석 구간의 창 — 앞 구간에서 이어받은 것이 있으면 그것을 그대로 쓴다.
@@ -1541,7 +1558,10 @@ class ExcelImporter(context: Context) {
 
             // Phase 2: 백업 내용 분석. 읽기만 하므로 화면이 사라지면 끊는다(끊어도 바뀐 것이 없다 —
             // 구간은 이 함수 머리에서 이미 세웠다).
-            val analysis = importService.analyzeAll(workbook, options) { p ->
+            val temporalAnalysis = if (restoreTemporalBackup && options.stateChanges) {
+                importService.analyzeTemporalBackup(workbook)
+            } else null
+            val baseAnalysis = importService.analyzeAll(workbook, options, restoreTemporalBackup) { p ->
                 postProgress(
                     analyzeWindow, p.processedRows, p.totalRows,
                     appContext.getString(
@@ -1550,6 +1570,9 @@ class ExcelImporter(context: Context) {
                     )
                 )
             }
+            val analysis = if (temporalAnalysis != null) {
+                baseAnalysis.copy(categories = baseAnalysis.categories + temporalAnalysis)
+            } else baseAnalysis
 
             // 묻는 창(미리보기·충돌 해결) 앞에서는 진행 창을 닫는다.
             dismissTaskProgress(stageProgress)
@@ -1571,6 +1594,11 @@ class ExcelImporter(context: Context) {
             } else {
                 emptyMap()
             }
+
+            // Phase 3.6: 시점 기록 — 앱과 파일이 다르게 고친 항목을 사용자가 직접 고른다(설계 D-6).
+            val temporalChoices = analysis.temporal?.takeIf { it.needsDecision }?.let {
+                askTemporalReview(it) ?: return reportAskUnanswered()
+            } ?: TemporalSheetImport.Choices()
 
             // Phase 4: 실제 가져오기 진행.
             //
@@ -1594,7 +1622,9 @@ class ExcelImporter(context: Context) {
                 val applyWindow = stageProgress
 
                 // 진행 콜백이 이미 시트 이름과 행 수를 나르므로 따로 세지 않는다 — 따로 세면 갈린다.
-                val result = importService.importAll(workbook, effectiveOptions, strategy, resolvedConflicts) { p ->
+                val result = importService.importAll(
+                    workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup, temporalChoices
+                ) { p ->
                     lastDonePhase = p.currentPhase
                     lastDoneRows = p.processedRows
                     postProgress(
@@ -1806,6 +1836,13 @@ class ExcelImporter(context: Context) {
                     }
                     addClearedLine()
                     addSkippedLine()
+                    for (detail in cat.details) {
+                        catLayout.addView(TextView(act).apply {
+                            text = detail
+                            textSize = 12f
+                            setPadding(dp8, 0, 0, 0)
+                        })
+                    }
 
                     container.addView(catLayout)
                 }
@@ -1999,6 +2036,15 @@ class ExcelImporter(context: Context) {
             }
         }
     }
+
+    private suspend fun askTemporalReview(review: TemporalSheetImport.Review): TemporalSheetImport.Choices? =
+        withContext(Dispatchers.Main) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                val act = currentActivityRef?.get()
+                if (act == null || act.isFinishing || act.isDestroyed) cont.resume(null, null)
+                else TemporalReviewDialog.show(act, review) { cont.resume(it, null) }
+            }
+        }
 
     // ── 동명이인 충돌 해결 다이얼로그 ──
 
@@ -2442,6 +2488,10 @@ class ExcelImporter(context: Context) {
             } else {
                 r.getString(com.novelcharacter.app.R.string.import_result_state_changes, scTotal)
             })
+        }
+        val temporalTotal = result.newTemporalRecords + result.updatedTemporalRecords
+        if (temporalTotal > 0) {
+            parts.add(r.getString(com.novelcharacter.app.R.string.import_result_temporal, temporalTotal, result.updatedTemporalRecords))
         }
         // 명대사 (사용자 요청 2026.08.20) — 상태 변화와 같은 모양으로 갱신 수를 함께 적는다.
         val quoteTotal = result.newQuotes + result.updatedQuotes

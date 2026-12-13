@@ -79,7 +79,7 @@ class NumberWarningFreeColumnsTest {
         val specs = listOf(
             universeSpec(), novelSpec(emptyList()), gradeSystemSpec(), factionSpec(),
             factionMembershipSpec(), factionRelationshipSpec(), relationshipSpec(),
-            timelineSpec(emptyList()), stateChangeSpec(), quoteSpec(), nameBankSpec(),
+            timelineSpec(emptyList()), stateChangeSpec(), TemporalRecordSheet.spec(), quoteSpec(), nameBankSpec(),
             duelAxisSpec(), duelMatchSpec(), duelVerdictSpec(), imageMetaSpec()
         )
         for (spec in specs) {

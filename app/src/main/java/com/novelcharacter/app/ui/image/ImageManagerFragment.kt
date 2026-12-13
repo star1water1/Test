@@ -964,6 +964,12 @@ class ImageManagerFragment : Fragment() {
 
     // ---------- 삭제(개별/일괄) ----------
 
+    /** 시점 기록은 남고 그림만 사라진다 — 지우기 전에 알린다. */
+    private fun recordWarning(items: List<ImageManagerViewModel.ManagedImage>): String {
+        val records = items.sumOf { it.temporalRecords }
+        return if (records == 0) "" else "\n\n" + getString(R.string.temporal_image_delete_warning, records)
+    }
+
     private fun confirmDelete(item: ImageManagerViewModel.ManagedImage) {
         val ctx = context ?: return
         val base = if (item.owners.isNotEmpty()) {
@@ -983,7 +989,7 @@ class ImageManagerFragment : Fragment() {
                     R.string.representative_image_delete_warning_many, item.representativeOf.size
                 )
             else -> base
-        }
+        } + recordWarning(listOf(item))
         MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.image_manager_delete_title)
             .setMessage(msg)
@@ -1050,7 +1056,7 @@ class ImageManagerFragment : Fragment() {
         }
         MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.image_manager_delete_title)
-            .setMessage(getString(R.string.image_manager_delete_selected_confirm, items.size))
+            .setMessage(getString(R.string.image_manager_delete_selected_confirm, items.size) + recordWarning(items))
             .setPositiveButton(R.string.delete) { _, _ ->
                 // 삭제는 한 건 한 건이 완결되므로 취소를 받는다 —
                 // 취소 = 중단 시점까지 반영 + 요약(R-26 원문).
@@ -2022,7 +2028,9 @@ class ImageManagerFragment : Fragment() {
         if (item.owners.isEmpty()) {
             when (item.status) {
                 ImageManagerViewModel.Status.TRASH_HELD -> getString(R.string.image_manager_owner_trash)
-                ImageManagerViewModel.Status.UNASSIGNED -> getString(R.string.image_manager_owner_unassigned)
+                ImageManagerViewModel.Status.UNASSIGNED -> if (item.temporalRecords > 0) {
+                    getString(R.string.temporal_image_used_by_records, item.temporalRecords)
+                } else getString(R.string.image_manager_owner_unassigned)
                 else -> getString(R.string.image_manager_owner_orphan)
             }
         } else {

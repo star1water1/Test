@@ -15,7 +15,17 @@ import com.novelcharacter.app.data.model.NameBankEntry
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.NovelFieldValue
 import com.novelcharacter.app.data.model.TimelineEvent
+import com.novelcharacter.app.data.model.TemporalAttributeRecord
+import com.novelcharacter.app.data.model.TemporalBasis
+import com.novelcharacter.app.data.model.TemporalBasisKind
+import com.novelcharacter.app.data.model.TemporalCalendar
+import com.novelcharacter.app.data.model.TemporalNovelCalendarReference
+import com.novelcharacter.app.data.model.TemporalOrderLink
+import com.novelcharacter.app.data.model.TemporalValueKind
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
+import com.novelcharacter.app.util.TemporalFieldResolver.Kind
+import com.novelcharacter.app.util.TemporalFieldResolver.Phase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,13 +41,13 @@ class WorldPackageParserTest {
 
     private val gson = Gson()
 
-    private fun manifestJson(version: Int = WorldPackageEntries.CURRENT_SCHEMA_VERSION): String =
+    private fun manifestJson(version: Int = WorldPackageEntries.BASE_SCHEMA_VERSION): String =
         gson.toJson(WorldPackageManifest(schemaVersion = version, universeName = "아르카나", includesImages = true))
 
     private fun universeJson(): String =
         gson.toJson(Universe(id = 7, name = "아르카나", code = "UNI7"))
 
-    private fun baseEntries(version: Int = WorldPackageEntries.CURRENT_SCHEMA_VERSION): MutableMap<String, String> =
+    private fun baseEntries(version: Int = WorldPackageEntries.BASE_SCHEMA_VERSION): MutableMap<String, String> =
         mutableMapOf(
             WorldPackageEntries.MANIFEST to manifestJson(version),
             WorldPackageEntries.UNIVERSE to universeJson()
@@ -50,7 +60,45 @@ class WorldPackageParserTest {
     }
 
     @Test
-    fun `전체 엔트리 왕복 - 내보내기 형식 그대로 읽힌다`() {
+    fun temporalPackagesRequireTheTimeSectionAndKeepOnlyTheirOwnReferences() {
+        val entries = baseEntries(version = WorldPackageEntries.TEMPORAL_SCHEMA_VERSION)
+        val entry = WorldPackageEntries.TEMPORAL_HISTORY
+        assertEquals(WorldPackageParseResult.MissingEntry(entry), WorldPackageParser.parse(entries))
+        entries[WorldPackageEntries.NOVELS] = gson.toJson(listOf(Novel(id = 1, universeId = 7, title = "1부", code = "novel")))
+        entries[WorldPackageEntries.CHARACTERS] = gson.toJson(listOf(Character(id = 2, novelId = 1, name = "Flame", code = "flame")))
+        entries[WorldPackageEntries.FIELD_DEFINITIONS] = gson.toJson(
+            listOf(FieldDefinition(id = 3, universeId = 7, key = "form", name = "Form", type = "TEXT"))
+        )
+        val fact = TemporalAttributeRecord("claim", null, "flame", null, "form", "UNI7", "change", Phase.AFTER,
+            Kind.CHANGE, TemporalValueKind.TEXT, "  Ignis  ", "원문", withdrawn = true)
+        val source = TemporalBackupSnapshot(
+            listOf(TemporalCalendar("calendar", "Clock")),
+            listOf(
+                TemporalBasis("change", "calendar", TemporalBasisKind.OCCURRENCE, null, null, null, null),
+                TemporalBasis("limit", "calendar", TemporalBasisKind.PERIOD_END, 0, 13, 32, "0/13/32")
+            ),
+            listOf(TemporalOrderLink("order", "change", Phase.AFTER, "limit", Phase.AT)),
+            listOf(TemporalBackupSnapshot.Record(fact, true, TemporalBackupSnapshot.FieldReference("UNI7", "form"))),
+            listOf(TemporalNovelCalendarReference("novel", "calendar", 2))
+        )
+        entries[entry] = gson.toJson(WorldPackageTemporal(source, 0))
+        val parsed = checkNotNull(success(entries).temporal)
+        assertEquals(source, parsed.snapshot)
+        assertEquals(WorldPackageTemporal.Summary(1, 1, 1, 0), parsed.summary())
+        for (wrong in listOf(
+            source.copy(records = listOf(source.records.single().copy(fact = fact.copy(characterCode = "outside")))),
+            source.copy(records = listOf(source.records.single().copy(fieldReference = TemporalBackupSnapshot.FieldReference("outside", "form")))),
+            source.copy(order = listOf(source.order.single().copy(laterBasisCode = "missing"))),
+            source.copy(bases = source.bases + TemporalBasis("unrelated", "calendar", TemporalBasisKind.OCCURRENCE, 2, null, null, null))
+        )) {
+            entries[entry] = gson.toJson(WorldPackageTemporal(wrong, 0))
+            assertEquals(WorldPackageParseResult.Malformed(entry), WorldPackageParser.parse(entries))
+        }
+        assertNull(success(baseEntries()).temporal)
+    }
+
+    @Test
+    fun `시점 자료가 없는 패키지 왕복 - 기본 엔트리를 모두 읽는다`() {
         val entries = baseEntries()
         entries[WorldPackageEntries.NOVELS] = gson.toJson(listOf(Novel(id = 1, title = "1부", universeId = 7)))
         entries[WorldPackageEntries.CHARACTERS] = gson.toJson(listOf(Character(id = 11, name = "리안", novelId = 1)))
@@ -122,7 +170,7 @@ class WorldPackageParserTest {
         )
 
         val contents = success(entries)
-        assertEquals(WorldPackageEntries.CURRENT_SCHEMA_VERSION, contents.manifest.schemaVersion)
+        assertEquals(WorldPackageEntries.BASE_SCHEMA_VERSION, contents.manifest.schemaVersion)
         assertEquals("AX101", contents.duelAxes.single().code)
         assertEquals("CH11", contents.duelMatches.single().winnerCode)
         assertEquals("VD121", contents.duelVerdicts.single().code)

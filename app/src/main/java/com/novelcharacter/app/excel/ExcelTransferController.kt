@@ -404,8 +404,8 @@ class ExcelTransferController(private val fragment: Fragment) {
      *   **패스스루는 인자도 함께 지나야 한다**: 여기서 기본값으로 삼키면 부르는 쪽이 넘긴
      *   소유권이 조용히 사라지고, 임시 파일의 주인이 다시 아무도 없게 된다.
      */
-    fun importFromLocalFile(file: File, ownsFile: Boolean = false) {
-        importer.importFromLocalFile(file, ownsFile)
+    fun restoreFromLocalFile(file: File, ownsFile: Boolean = false) {
+        importer.restoreFromLocalFile(file, ownsFile)
     }
 
     /** SAF 저장 위치 선택 중 프로세스 재생성에 대비해 내보내기 산출물 경로를 보존한다. */

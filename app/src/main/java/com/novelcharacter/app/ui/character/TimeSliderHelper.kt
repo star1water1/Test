@@ -1,161 +1,198 @@
 package com.novelcharacter.app.ui.character
 
 import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.slider.Slider
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterFieldValue
+import com.novelcharacter.app.data.model.CharacterStateChange
+import com.novelcharacter.app.data.model.FieldDefinition
+import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.repository.CharacterAtYear
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordedCharacter
+import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.ui.common.applyRange
 import com.novelcharacter.app.util.SliderRange
-import com.novelcharacter.app.data.model.CharacterFieldValue
-import com.novelcharacter.app.data.model.FieldDefinition
-import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
-import com.novelcharacter.app.util.TimeStateResolver
+import com.novelcharacter.app.util.LegacyStateChangeTime
+import com.novelcharacter.app.util.loadCharacterThumbnail
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class TimeSliderHelper(
     private val binding: FragmentCharacterDetailBinding,
-    private val viewModel: CharacterViewModel,
     private val viewLifecycleOwner: LifecycleOwner,
-    private val characterId: Long,
     private val fieldRenderer: DynamicFieldRenderer,
-    private val getString: (Int, Any?) -> String,
-    private val isBindingAlive: () -> Boolean = { true }
+    initialState: ViewState
 ) {
-    var isTimeSliderExpanded = false
-    var isTimeViewActive = false
-    var currentSliderYear: Int? = null
-    var cachedFields: List<FieldDefinition> = emptyList()
-    var cachedValues: List<CharacterFieldValue> = emptyList()
-    var cachedPercentileData: Map<Long, DynamicFieldRenderer.PercentileInfo> = emptyMap()
-    var cachedCalculatedResults: Map<Long, String> = emptyMap()
+    data class ViewState(val year: Int? = null, val sliderExpanded: Boolean = false)
 
-    private val timeStateResolver = TimeStateResolver()
-    private var applyTimeViewJob: Job? = null
-    private var updateSliderJob: Job? = null
+    private data class Fields(
+        val character: Character,
+        val definitions: List<FieldDefinition>,
+        val values: List<CharacterFieldValue>,
+        val percentiles: Map<Long, DynamicFieldRenderer.PercentileInfo>,
+        val calculated: Map<Long, String>,
+        val supportsTimeView: Boolean
+    )
 
-    fun cancelJob() {
-        applyTimeViewJob?.cancel()
-        applyTimeViewJob = null
-        updateSliderJob?.cancel()
-        updateSliderJob = null
-    }
+    var state = initialState
+        private set
+    private var novel: Novel? = null
+    private var fields: Fields? = null
+    private var changes: List<CharacterStateChange>? = null
+    private var recorded: RecordedCharacter? = null
+    private var recordedYears: IntRange? = null
+    private var renderJob: Job? = null
+    private val context get() = binding.root.context
 
-    fun setup() {
+    fun setup(onChooseYear: (Int?) -> Unit, onOpenRecords: () -> Unit) {
         binding.timeSliderContainer.visibility = View.VISIBLE
-
+        binding.btnChooseTimeYear.setOnClickListener { onChooseYear(state.year ?: novel?.standardYear) }
+        binding.btnCharacterRecords.setOnClickListener { onOpenRecords() }
         binding.timeSliderHeader.setOnClickListener {
-            isTimeSliderExpanded = !isTimeSliderExpanded
-            if (isTimeSliderExpanded) {
-                binding.timeSliderContent.visibility = View.VISIBLE
-                binding.timeSliderToggleIcon.rotation = 180f
-                binding.btnResetTimeView.visibility = if (isTimeViewActive) View.VISIBLE else View.GONE
-            } else {
-                binding.timeSliderContent.visibility = View.GONE
-                binding.timeSliderToggleIcon.rotation = 0f
-                binding.btnResetTimeView.visibility = View.GONE
-            }
+            state = state.copy(sliderExpanded = !state.sliderExpanded)
+            renderControls(updateThumb = true)
         }
-
         binding.yearSlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) {
-                val year = value.toInt()
-                currentSliderYear = year
-                binding.yearLabel.text = getString(R.string.year_label_format, year)
-                isTimeViewActive = true
-                binding.btnResetTimeView.visibility = View.VISIBLE
-                binding.timeViewIndicator.visibility = View.VISIBLE
-                binding.timeViewIndicator.text = getString(R.string.time_view_indicator, year)
-                applyTimeView(year)
-            }
+            if (fromUser) selectYear(value.toInt(), updateThumb = false)
+        }
+        binding.btnResetTimeView.setOnClickListener { selectYear(null) }
+        render()
+    }
+
+    fun bindFields(
+        character: Character,
+        novel: Novel?,
+        definitions: List<FieldDefinition>,
+        values: List<CharacterFieldValue>,
+        percentiles: Map<Long, DynamicFieldRenderer.PercentileInfo> = emptyMap(),
+        calculated: Map<Long, String> = emptyMap(),
+        supportsTimeView: Boolean = true
+    ) {
+        this.novel = novel
+        fields = Fields(character, definitions, values, percentiles, calculated, supportsTimeView)
+        render()
+    }
+
+    fun bindChanges(records: List<CharacterStateChange>) {
+        changes = records
+        onHistoryChanged()
+    }
+
+    internal fun bindRecorded(records: RecordedCharacter) {
+        recorded = records
+        onHistoryChanged()
+    }
+
+    private fun onHistoryChanged() {
+        val years = changes.orEmpty().mapNotNull(LegacyStateChangeTime::timelineYear) + recorded?.years.orEmpty()
+        val min = years.minOrNull()
+        val max = years.maxOrNull()
+        recordedYears = if (min != null && max != null) min..max else null
+        if (state.year == null) renderControls(updateThumb = true) else render()
+    }
+
+    fun selectYear(year: Int?, updateThumb: Boolean = true) {
+        if (state.year == year || (year != null && fields?.supportsTimeView == false)) return
+        state = state.copy(year = year)
+        render(updateThumb)
+    }
+
+    private fun render(updateThumb: Boolean = true) {
+        renderJob?.cancel()
+        renderControls(updateThumb)
+        val snapshot = fields ?: return
+        val year = state.year
+        val indicator = binding.timeViewIndicator
+        indicator.visibility = if (!snapshot.supportsTimeView) View.VISIBLE else View.GONE
+        indicator.setText(R.string.character_time_scope_unavailable)
+        if (year == null || !snapshot.supportsTimeView) {
+            binding.dynamicFieldsContainer.visibility = View.VISIBLE
+            fieldRenderer.displayDynamicFields(snapshot.definitions, snapshot.values, snapshot.percentiles, snapshot.calculated)
+            return
         }
 
-        binding.yearSlider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: Slider) {}
-            override fun onStopTrackingTouch(slider: Slider) {
-                val year = slider.value.toInt()
-                applyTimeView(year)
+        binding.timeContextLabel.text = context.getString(R.string.character_time_scope_pending, year)
+        binding.dynamicFieldsContainer.visibility = View.INVISIBLE
+        val history = changes ?: return
+        val records = recorded ?: return
+        val standardYear = novel?.standardYear
+        renderJob = viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                CharacterAtYear.resolve(year, standardYear, snapshot.character, snapshot.definitions, snapshot.values, history, records)
             }
+            fieldRenderer.displayResolvedFields(snapshot.definitions, result.state,
+                result.notes.fields.mapValues { it.value.second }, identityRows(result))
+            binding.dynamicFieldsContainer.visibility = View.VISIBLE
+            binding.timeContextLabel.text = context.getString(
+                if (result.unreadRecords) R.string.character_time_scope_unread else R.string.character_time_scope, year)
+        }
+    }
+
+    /** 기록으로 정해진 이름·대표 이미지와, 정해지지 않은 사정. 기준 프로필의 것은 화면 위쪽에 이미 있다. */
+    private fun identityRows(then: CharacterAtYear): List<View> = buildList {
+        fun line(label: Int, value: String) = add(TextView(context).apply {
+            text = context.getString(R.string.character_time_row, context.getString(label), value)
+            textSize = 14f
         })
-
-        binding.btnResetTimeView.setOnClickListener {
-            resetTimeView()
-        }
-    }
-
-    fun resetTimeView() {
-        isTimeViewActive = false
-        currentSliderYear = null
-        binding.btnResetTimeView.visibility = View.GONE
-        binding.timeViewIndicator.visibility = View.GONE
-
-        if (cachedFields.isNotEmpty()) {
-            fieldRenderer.displayDynamicFields(cachedFields, cachedValues, cachedPercentileData, cachedCalculatedResults)
-        }
-    }
-
-    fun applyTimeView(year: Int) {
-        applyTimeViewJob?.cancel()
-        applyTimeViewJob = viewLifecycleOwner.lifecycleScope.launch {
-            if (cachedFields.isEmpty()) return@launch
-
-            val baseValues = mutableMapOf<String, String>()
-            for (value in cachedValues) {
-                val fieldDef = cachedFields.find { it.id == value.fieldDefinitionId }
-                if (fieldDef != null) {
-                    baseValues[fieldDef.key] = value.value
-                }
-            }
-
-            val allChanges = viewModel.getChangesByCharacterList(characterId)
-            if (!isBindingAlive()) return@launch
-
-            val resolvedState = timeStateResolver.resolveStateAtYear(
-                baseValues, allChanges, year, cachedFields
-            )
-
-            if (!isBindingAlive()) return@launch
-            fieldRenderer.displayResolvedFields(cachedFields, resolvedState)
-        }
-    }
-
-    fun updateSliderRange() {
-        // 동시 호출 시 이전 갱신을 취소해 슬라이더 범위가 뒤섞이지 않도록 함
-        updateSliderJob?.cancel()
-        updateSliderJob = viewLifecycleOwner.lifecycleScope.launch {
-            val changes = viewModel.getChangesByCharacterList(characterId)
-            if (!isBindingAlive()) return@launch
-            try {
-                // 시간축과 무관한 시스템 상태변경(year=0) 제외: __alive, __std_year_link 등
-                val timeRelevantChanges = changes.filter { it.year != 0 }
-                if (timeRelevantChanges.isEmpty()) {
-                    binding.yearSlider.isEnabled = false
-                    binding.minYearLabel.text = ""
-                    binding.maxYearLabel.text = ""
-                    return@launch
-                }
-
-                val years = timeRelevantChanges.map { it.year }
-                val minYear = years.minOrNull() ?: return@launch
-                val maxYear = years.maxOrNull() ?: return@launch
-
-                binding.yearSlider.isEnabled = true
-
-                // **범위·눈금·값은 한 벌로 나온다**(`SliderRange`) — 눈금만 폭에 따라 바꾸고
-                // 경계를 실측값 그대로 넣으면 `(끝 - 시작)`이 눈금의 배수가 아니게 되고,
-                // 그 어김은 **그리기 패스**에서 터져 이 `try/catch`가 원리적으로 못 잡는다
-                // (연도 폭 1,000년이 넘고 10의 배수가 아니면 화면이 열리자마자 죽었다).
-                val spec = SliderRange.of(minYear, maxYear, currentSliderYear)
-                binding.yearSlider.applyRange(spec)
-
-                // 라벨은 **실측 최소·최대**를 말한다 — 격자에 맞춘 경계가 아니라(사용자가 아는 수).
-                binding.minYearLabel.text = getString(R.string.slider_min_year, minYear)
-                binding.maxYearLabel.text = getString(R.string.slider_max_year, maxYear)
-                binding.yearLabel.text = getString(R.string.year_label_format, spec.value.toInt())
-            } catch (_: Exception) {
-                // Fragment view may have been destroyed during suspend
+        (then.name?.displayName ?: then.notes.name)?.let { line(R.string.character_name, it) }
+        when (val path = then.image) {
+            null -> then.notes.image?.takeIf { then.imageIsUndecided }?.let { line(R.string.temporal_subject_image, it) }
+            "" -> line(R.string.temporal_subject_image, context.getString(R.string.temporal_history_value_clear))
+            else -> {
+                line(R.string.temporal_subject_image, context.getString(R.string.character_time_image_recorded))
+                add(ImageView(context).apply {
+                    val size = (96 * resources.displayMetrics.density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(size, size)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    contentDescription = context.temporalImageLabel(path)
+                    loadCharacterThumbnail(path, viewLifecycleOwner.lifecycleScope, size)
+                })
             }
         }
+    }
+
+    private fun renderControls(updateThumb: Boolean) {
+        val supportsTimeView = fields?.supportsTimeView == true
+        val year = state.year
+        val expanded = supportsTimeView && state.sliderExpanded
+        binding.btnChooseTimeYear.isEnabled = supportsTimeView
+        binding.btnResetTimeView.visibility = if (year != null) View.VISIBLE else View.GONE
+        binding.timeSliderHeader.visibility = if (supportsTimeView) View.VISIBLE else View.GONE
+        binding.timeSliderContent.visibility = if (expanded) View.VISIBLE else View.GONE
+        binding.timeSliderTitle.setText(if (expanded) R.string.character_time_collapse_slider else R.string.character_time_expand_slider)
+        binding.timeSliderToggleIcon.rotation = if (expanded) 180f else 0f
+
+        if (fields != null && (year == null || !supportsTimeView)) {
+            val work = novel
+            binding.timeContextLabel.text = when {
+                work == null -> context.getString(R.string.character_time_baseline_unassigned)
+                work.standardYear == null -> context.getString(R.string.character_time_baseline_no_year)
+                else -> context.getString(R.string.character_time_baseline, work.standardYear)
+            }
+        }
+        if (!expanded) return
+
+        val range = recordedYears
+        binding.yearSlider.isEnabled = range != null
+        binding.yearSlider.visibility = if (range != null) View.VISIBLE else View.GONE
+        binding.yearRangeLabels.visibility = if (range != null) View.VISIBLE else View.GONE
+        if (range == null) {
+            binding.yearLabel.setText(R.string.character_time_no_records)
+            return
+        }
+        if (updateThumb) {
+            binding.yearSlider.applyRange(SliderRange.of(range.first, range.last, year ?: novel?.standardYear))
+        }
+        binding.minYearLabel.text = context.getString(R.string.slider_min_year, range.first)
+        binding.maxYearLabel.text = context.getString(R.string.slider_max_year, range.last)
+        // The thumb represents a grid position. A directly entered year may be outside the grid.
+        binding.yearLabel.text = context.getString(R.string.year_label_format, binding.yearSlider.value.toInt())
     }
 }

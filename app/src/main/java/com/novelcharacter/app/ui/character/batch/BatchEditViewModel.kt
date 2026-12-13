@@ -29,7 +29,9 @@ sealed class BatchOperationResult {
         val syncFailures: Int = 0,
         val move: UniverseMoveCounts = UniverseMoveCounts(),
         // 자연키 중복 등으로 건너뛴 건수(예: 일괄 상태변화에서 이미 같은 기록이 있는 캐릭터). 조용한 스킵을 고지하기 위함.
-        val skipped: Int = 0
+        val skipped: Int = 0,
+        /** 기록의 자동 반영을 따르던 항목에 직접 값을 넣어, 반영이 멈춘 캐릭터 수. */
+        val heldProfiles: Int = 0
     ) : BatchOperationResult()
     data class Error(val message: String) : BatchOperationResult()
 }
@@ -39,7 +41,8 @@ private data class BatchCounts(
     val affected: Int,
     val syncFailures: Int = 0,
     val move: UniverseMoveCounts = UniverseMoveCounts(),
-    val skipped: Int = 0
+    val skipped: Int = 0,
+    val heldProfiles: Int = 0
 )
 
 class BatchEditViewModel(application: Application) : AndroidViewModel(application) {
@@ -48,6 +51,7 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
     private val characterRepository = app.characterRepository
     private val novelRepository = app.novelRepository
     private val universeRepository = app.universeRepository
+    private val records = com.novelcharacter.app.data.repository.TemporalRecordRepository(app.database)
     private val semanticSyncHelper = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
 
     // ===== 선택 상태 =====
@@ -216,7 +220,7 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
 
         // 시맨틱 필드 동기화 (나이/출생연도/사망연도/생존여부 변경 시)
         val syncFailures = syncSemanticFields(fieldDef, scoped, universeByChar)
-        BatchCounts(scoped.size, syncFailures, skipped = skipped)
+        BatchCounts(scoped.size, syncFailures, skipped = skipped, heldProfiles = records.countHeldProfiles(scoped, fieldDefId))
     }
 
     fun clearFieldValue(fieldDefId: Long) = launchBatchOp("clearFieldValue") { ids ->
@@ -229,7 +233,7 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
 
         // 시맨틱 필드 동기화 (출생연도/사망연도 등 초기화 시 나이 등 재계산)
         val syncFailures = syncSemanticFields(fieldDef, scoped, universeByChar)
-        BatchCounts(scoped.size, syncFailures, skipped = skipped)
+        BatchCounts(scoped.size, syncFailures, skipped = skipped, heldProfiles = records.countHeldProfiles(scoped, fieldDefId))
     }
 
     /**
@@ -387,7 +391,7 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
                 val counts = block(ids)
                 // counts.move를 반드시 전달 — 누락하면 작품 변경(세계관 이동) 시 제거된 필드값·세력 소속이
                 // 기본값(0)으로 덮여 CharacterListFragment의 이동-제거 경고가 영원히 안 뜨고, 유실이 조용히 삼켜진다(변수 제어).
-                _operationResult.value = BatchOperationResult.Success(opName, counts.affected, counts.syncFailures, counts.move, counts.skipped)
+                _operationResult.value = BatchOperationResult.Success(opName, counts.affected, counts.syncFailures, counts.move, counts.skipped, counts.heldProfiles)
             } catch (e: Exception) {
                 Log.e(TAG, "Batch operation '$opName' failed", e)
                 _operationResult.value = BatchOperationResult.Error(

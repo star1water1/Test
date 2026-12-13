@@ -23,13 +23,15 @@ class TimeStateResolver {
      * @param stateChanges All state changes for this character up to the target year, sorted chronologically
      * @param targetYear The year to resolve state for
      * @param fieldDefinitions The field definitions for computing calculated fields
+     * @param decided Values settled by another source for [targetYear]; they win before anything is calculated from them
      * @return Map of fieldKey -> resolvedValue at the target year
      */
     fun resolveStateAtYear(
         baseValues: Map<String, String>,
         stateChanges: List<CharacterStateChange>,
         targetYear: Int,
-        fieldDefinitions: List<FieldDefinition>
+        fieldDefinitions: List<FieldDefinition>,
+        decided: Map<String, String> = emptyMap()
     ): Map<String, String> {
         val result = baseValues.toMutableMap()
 
@@ -49,6 +51,8 @@ class TimeStateResolver {
         for (key in SingletonStateChanges.KEYS) {
             SingletonStateChanges.pick(relevantChanges, key)?.let { result[key] = it.newValue }
         }
+
+        result.putAll(decided)
 
         // Calculate age from birth year (newValue holds the actual birth year)
         val birthChange = SingletonStateChanges.pick(relevantChanges, CharacterStateChange.KEY_BIRTH)
