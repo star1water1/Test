@@ -20,7 +20,6 @@ import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
-import com.novelcharacter.app.data.repository.TemporalRecordRepository.BackupConflict
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.BoundaryReference
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.CalendarSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository.ChangeDraft
@@ -701,7 +700,7 @@ class TemporalRecordRepositoryTest {
             assertEquals(Value.NoRecord, (restored.resolve(newTarget.copy(characterId = replacementId), periodEnd) as Result.Determined).value)
 
             restored.correct("change", 0, Content(Time.Occurrence("shift"), Value.Unknown))
-            failure<BackupConflict> { restored.restoreBackup(snapshot) }
+            failure<IllegalStateException> { restored.restoreBackup(snapshot) }
             assertEquals(Value.Unknown, (restored.resolve(newTarget, periodEnd) as Result.Determined).value)
         } finally {
             destination.close()

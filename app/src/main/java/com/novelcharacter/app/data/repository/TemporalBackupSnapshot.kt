@@ -47,6 +47,15 @@ data class TemporalBackupSnapshot(
         get() = calendars.isEmpty() && bases.isEmpty() && order.isEmpty() && records.isEmpty() &&
             novelCalendars.isNullOrEmpty() && eventReferences.isNullOrEmpty()
 
+    /** Everything a restore brings back on its own, so that two snapshots can be set side by side. */
+    internal fun rowsByKey(): Map<Pair<String, String>, Any> = buildMap {
+        calendars.forEach { put("calendar" to it.code, it) }
+        bases.forEach { put("basis" to it.code, it) }
+        order.forEach { put("order" to it.code, it) }
+        records.forEach { put("record" to it.fact.code, it) }
+        novelCalendars.orEmpty().forEach { put("novel" to it.novelCode, it) }
+    }
+
     /** Records about a name or image need a reader that knows them: an older one would treat them as field records. */
     val hasCharacterAspects: Boolean get() = records.any { it.fact.aspect != TemporalAspect.FIELD }
 
@@ -69,6 +78,42 @@ data class TemporalBackupSnapshot(
 
     /** A copy restored elsewhere differs in file locations only, which are not part of the recorded history. */
     internal fun withoutImageLocations(): TemporalBackupSnapshot = mapImages { "" }
+
+    /**
+     * These rows as they take the place of [stored]. One that says the same keeps its stored revision; one that differs
+     * gets a newer revision than either side, so an editor opened before notices. What the app has attached since stays
+     * attached, and an image the app has moved is kept where it is.
+     */
+    internal fun over(stored: TemporalBackupSnapshot, imageExists: (String) -> Boolean): TemporalBackupSnapshot {
+        fun <T> merged(rows: List<T>, known: List<T>, code: (T) -> String, revision: (T) -> Long, with: (T, Long) -> T): List<T> {
+            val byCode = known.associateBy(code)
+            return rows.map { row ->
+                val old = byCode[code(row)] ?: return@map row
+                if (with(row, revision(old)) == old) old else with(row, maxOf(revision(row), revision(old)) + 1)
+            }
+        }
+        val known = stored.records.associateBy { it.fact.code }
+        val attached = records.map { row ->
+            val old = known[row.fact.code] ?: return@map row
+            var fact = row.fact
+            if (!row.hasCharacterReference && old.hasCharacterReference) fact = fact.copy(characterCode = old.fact.characterCode)
+            val path = fact.rawText
+            val oldPath = old.fact.rawText
+            if (fact.aspect == TemporalAspect.IMAGE && path != null && oldPath != null && path != oldPath &&
+                !imageExists(path) && imageExists(oldPath)
+            ) fact = fact.copy(rawText = oldPath)
+            Record(fact, row.hasCharacterReference || old.hasCharacterReference, row.fieldReference ?: old.fieldReference)
+        }
+        return copy(
+            bases = merged(bases, stored.bases, { it.code }, { it.revision }, { row, revision -> row.copy(revision = revision) }),
+            order = merged(order, stored.order, { it.code }, { it.revision }, { row, revision -> row.copy(revision = revision) }),
+            records = merged(attached, stored.records, { it.fact.code }, { it.fact.revision },
+                { row, revision -> row.copy(fact = row.fact.copy(revision = revision)) }),
+            novelCalendars = novelCalendars?.let { rows ->
+                merged(rows, stored.novelCalendars.orEmpty(), { it.novelCode }, { it.revision }, { row, revision -> row.copy(revision = revision) })
+            }
+        )
+    }
 
     private fun mapImages(location: (String) -> String): TemporalBackupSnapshot = if (!hasCharacterAspects) this else
         copy(records = records.map { row ->

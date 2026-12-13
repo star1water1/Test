@@ -134,7 +134,6 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val basisRevision: Long
     ) : IllegalStateException()
     data class InvalidOrder(val result: TemporalFieldResolver.Result.Unsupported) : IllegalArgumentException()
-    class BackupConflict : IllegalStateException()
     /** The date belongs to an event. Moving the event or ending the link changes it. */
     class OwnedByEvent : IllegalStateException()
 
@@ -1517,8 +1516,8 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val events: Map<String, Long> = emptyMap()
     )
 
-    /** Whole-snapshot restore for an empty temporal store. An identical retry does not mutate the store. */
-    suspend fun restoreBackup(snapshot: TemporalBackupSnapshot) = db.withTransaction {
+    /** Whole-snapshot restore for an empty temporal store. An identical retry does not mutate it. See [TemporalRestore]. */
+    internal suspend fun restoreBackup(snapshot: TemporalBackupSnapshot) = db.withTransaction {
         val incoming = snapshot.copy(
             calendars = snapshot.calendars.sortedBy { it.code },
             bases = snapshot.bases.sortedBy { it.code },
@@ -1531,7 +1530,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         val current = readBackupSnapshot()
         val present = incoming.withoutImageLocations().sameHistory(current.withoutImageLocations())
         if (present && incoming.profileLinks.isNullOrEmpty()) return@withTransaction
-        if (!present && !current.isEmpty) throw BackupConflict()
+        check(present || current.isEmpty)
 
         val targets = snapshotTargets(incoming)
         if (!present) writeTemporalSnapshot(incoming, targets)
@@ -1556,7 +1555,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             }
     }
 
-    private suspend fun snapshotTargets(incoming: TemporalBackupSnapshot): SnapshotTargets {
+    internal suspend fun snapshotTargets(incoming: TemporalBackupSnapshot): SnapshotTargets {
         val characters = SqlInChunks.flat(
             (incoming.records.filter { it.hasCharacterReference }.map { it.fact.characterCode } +
                 incoming.profileLinks.orEmpty().map { it.characterCode }).distinct(),
@@ -1579,15 +1578,25 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
 
     private suspend fun writeTemporalSnapshot(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets) {
         snapshot.requireValid()
-        val bases = snapshot.bases.associateBy { it.code }
-        for (calendar in snapshot.calendars) dao.insertCalendar(calendar)
+        writeTimes(snapshot, targets, replacing = false)
+        writeFacts(snapshot, targets, replacing = false)
+    }
+
+    /** Calendars and occurrences. Only a merging restore may write over rows that are already there. */
+    internal suspend fun writeTimes(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets, replacing: Boolean) {
+        for (calendar in snapshot.calendars) if (replacing) dao.putCalendar(calendar) else dao.insertCalendar(calendar)
         val bindings = snapshot.novelCalendars.orEmpty()
         for (binding in bindings) {
             val novelId = requireNotNull(targets.novels[binding.novelCode])
             dao.putNovelCalendar(TemporalNovelCalendar(novelId, binding.calendarCode, binding.revision))
         }
-        for (basis in snapshot.bases) dao.insertBasis(basis)
-        for (link in snapshot.order) dao.insertOrder(link)
+        for (basis in snapshot.bases) if (replacing) dao.putBasis(basis) else dao.insertBasis(basis)
+    }
+
+    /** What stands on those times: stated orders, records and their links. */
+    internal suspend fun writeFacts(snapshot: TemporalBackupSnapshot, targets: SnapshotTargets, replacing: Boolean) {
+        val bases = snapshot.bases.associateBy { it.code }
+        for (link in snapshot.order) if (replacing) dao.putOrder(link) else dao.insertOrder(link)
         val checkedBases = hashSetOf<String>()
         for (link in snapshot.order) {
             if (link.withdrawn || link.earlierBasisCode in checkedBases) continue
@@ -1599,14 +1608,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         for ((record, hasCharacterReference, fieldReference) in snapshot.records) {
             val characterId = if (hasCharacterReference) requireNotNull(targets.characters[record.characterCode]) else null
             val fieldId = fieldReference?.let { requireNotNull(targets.fields[it]) }
-            dao.insertRecord(record.copy(characterId = characterId, fieldDefinitionId = fieldId))
+            val stored = record.copy(characterId = characterId, fieldDefinitionId = fieldId)
+            if (replacing) dao.putRecord(stored) else dao.insertRecord(stored)
         }
         for (reference in snapshot.eventReferences.orEmpty()) {
             val eventId = if (reference.attached) requireNotNull(targets.events[reference.eventCode]) else null
+            if (eventId == null && dao.eventReference(reference.recordCode) != null) continue
             dao.putEventReference(TemporalEventReference(reference.recordCode, eventId, reference.eventCode))
         }
         for (owned in snapshot.eventBases.orEmpty()) {
             val eventId = if (owned.attached) requireNotNull(targets.events[owned.eventCode]) else null
+            if (eventId == null && dao.eventBasis(owned.basisCode) != null) continue
             dao.putEventBasis(TemporalEventBasis(owned.basisCode, eventId, owned.eventCode))
         }
         writeProfileLinks(snapshot, targets)

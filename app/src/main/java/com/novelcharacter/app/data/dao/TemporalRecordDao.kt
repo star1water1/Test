@@ -424,6 +424,20 @@ abstract class TemporalRecordDao {
     @Insert abstract suspend fun insertRecord(record: TemporalAttributeRecord)
     @Update abstract suspend fun updateRecord(record: TemporalAttributeRecord)
 
+    // A chosen restore writes whole rows over the ones it replaces. Updating in place keeps what refers to them.
+    @Upsert abstract suspend fun putCalendar(calendar: TemporalCalendar)
+    @Upsert abstract suspend fun putBasis(basis: TemporalBasis)
+    @Upsert abstract suspend fun putOrder(link: TemporalOrderLink)
+    @Upsert abstract suspend fun putRecord(record: TemporalAttributeRecord)
+
+    @Query("DELETE FROM temporal_calendars WHERE code = :code")
+    abstract suspend fun deleteCalendar(code: String)
+
+    @Query("SELECT DISTINCT recordCode FROM temporal_trash_references")
+    abstract suspend fun trashedRecordCodes(): List<String>
+
+    @Query("DELETE FROM temporal_profile_links") abstract suspend fun deleteAllProfileLinks()
+
     @Query("DELETE FROM temporal_attribute_records") abstract suspend fun deleteAllRecords()
     @Query("DELETE FROM temporal_order_links") abstract suspend fun deleteAllOrderLinks()
     @Query("DELETE FROM temporal_bases") abstract suspend fun deleteAllBases()

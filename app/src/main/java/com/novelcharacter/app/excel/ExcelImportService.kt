@@ -37,6 +37,7 @@ import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
 import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
+import com.novelcharacter.app.data.repository.TemporalRestore
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.CalculatedCellEcho
 import com.novelcharacter.app.util.stringOr
@@ -398,13 +399,12 @@ class ExcelImportService(
     internal suspend fun analyzeTemporalBackup(workbook: Workbook): CategoryAnalysis? {
         val snapshot = readTemporalBackup(workbook) ?: return null
         val current = temporalRecords.backupSnapshot()
-        requireCompatibleBackup(snapshot, current)
-        val count = snapshot.records.size + snapshot.bases.size + snapshot.order.size + snapshot.calendars.size +
-            snapshot.novelCalendars.orEmpty().size
-        val present = if (current.isEmpty) 0 else count
+        val stored = current.rowsByKey()
+        val incoming = snapshot.over(current) { java.io.File(it).exists() }.rowsByKey()
+        val added = incoming.keys.count { it !in stored }
+        val unchanged = incoming.count { (key, row) -> stored[key] == row }
         return CategoryAnalysis(
-            "temporalBackup", "시점 기록과 시간 근거", count, count - present, 0, present, present,
-            deletedByOverwrite = false
+            "temporalBackup", "시점 기록과 시간 근거", incoming.size, added, incoming.size - added - unchanged, unchanged, stored.size
         )
     }
 
@@ -414,12 +414,6 @@ class ExcelImportService(
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             throw IllegalArgumentException("이 버전에서 시점 기록 백업을 읽을 수 없습니다.", failure)
-        }
-    }
-
-    private fun requireCompatibleBackup(snapshot: TemporalBackupSnapshot, current: TemporalBackupSnapshot) {
-        require(current.isEmpty || current.sameHistory(snapshot)) {
-            "현재 시점 기록과 다른 백업입니다. 빈 시점 저장소에서 복원해 주세요."
         }
     }
 
@@ -1129,13 +1123,8 @@ class ExcelImportService(
         // 전체를 단일 트랜잭션으로 감싸서 부분 커밋 방지
         // Room은 중첩 withTransaction을 savepoint로 처리하므로 phase별 격리 유지
         db.withTransaction {
-            if (temporalSnapshot != null) {
-                val current = temporalRecords.backupSnapshot()
-                requireCompatibleBackup(temporalSnapshot, current)
-                require(strategy != ImportStrategy.OVERWRITE || current.isEmpty) {
-                    "같은 시점 기록이 이미 저장되어 있습니다. 병합을 선택해 주세요."
-                }
-            }
+            // 백업이 시점 기록을 통째로 되돌리므로, 먼저 비워야 그 기록이 붙은 캐릭터·작품·사건도 교체된다.
+            if (temporalSnapshot != null && strategy == ImportStrategy.OVERWRITE) TemporalRestore(db).clear()
             // 덮어쓰기 전략: 선택된 카테고리의 기존 데이터를 먼저 삭제
             // CASCADE 안전 순서: 종속 데이터 → 상위 엔티티
             if (strategy == ImportStrategy.OVERWRITE) {
@@ -1802,7 +1791,7 @@ class ExcelImportService(
             reportUndecidedLifeEvents(result)
             if (temporalSnapshot != null) {
                 try {
-                    temporalRecords.restoreBackup(temporalSnapshot.withImagePaths(imagePathRemap))
+                    reportTemporalRestore(TemporalRestore(db).restore(temporalSnapshot.withImagePaths(imagePathRemap)), result)
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     throw IllegalStateException("시점 기록과 시간 근거를 복원하지 못했습니다. 백업의 참조를 확인해 주세요.", failure)
@@ -10570,6 +10559,15 @@ class ExcelImportService(
             "temporalRecords", TemporalRecordSheet.NAME, added + review.updatedRows + kept + skipped + review.conflicts.size,
             added, review.updatedRows, kept, existing, skipped, deletedByOverwrite = false, details = details
         ) to review
+    }
+
+    private fun reportTemporalRestore(outcome: TemporalRestore.Outcome, result: ImportResult) {
+        result.newTemporalRecords += outcome.added
+        result.updatedTemporalRecords += outcome.updated
+        result.unchangedRows += outcome.unchanged
+        if (outcome.released > 0) {
+            result.warnings.add("백업의 날짜와 맞지 않는 앞뒤 순서 ${outcome.released}건을 해제했습니다 — 백업 뒤 앱에서 추가한 순서입니다")
+        }
     }
 
     /** 시점 기록이 하나도 없는 앱에서 사용자가 파일의 기록 전부를 들이기로 했을 때만 온다. */
