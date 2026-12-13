@@ -22,7 +22,9 @@ data class PdfConfig(
     val includeProfiles: Boolean = true,
     val includeTimeline: Boolean = true,
     val includeNameBank: Boolean = false,
-    val includeFieldDefs: Boolean = true
+    val includeFieldDefs: Boolean = true,
+    /** 프로필을 읽을 해. null이면 기준 프로필이다. */
+    val profileYear: Int? = null
 )
 
 class PdfExporter(private val context: Context) {
@@ -62,8 +64,6 @@ class PdfExporter(private val context: Context) {
 
         val fieldDefs = app.universeRepository.getFieldsByUniverseList(config.universeId)
         val fieldValues = app.characterRepository.getValuesForCharacters(characterIds)
-        // 관계는 **양 끝 어느 쪽이든** 이 인물들에 닿는 것이다(아래 `relsByChar`가 두 끝을 모두 담는다).
-        val relationships = app.characterRepository.getRelationshipsTouching(characterIds)
         // 사건: 크로스레프 기반 필터링 (다대다)
         val novelCrossRefs = SqlInChunks.flat(novelIds) {
             db.timelineDao().getEventNovelCrossRefsByNovelIds(it)
@@ -89,6 +89,12 @@ class PdfExporter(private val context: Context) {
         val recordNotes = if (config.includeProfiles) com.novelcharacter.app.data.repository.TemporalRecordRepository(db)
             .readProfiles(characterIds).groupBy { it.target.characterId }
             .mapValues { com.novelcharacter.app.data.repository.ProfileRecordNotes.of(it.value) } else emptyMap()
+        val atYear = config.profileYear?.takeIf { config.includeProfiles }?.let { year ->
+            characters.associate { it.id to com.novelcharacter.app.data.repository.CharacterAtYear.load(db, it, fieldDefs, year) }
+        }
+        val relationshipsOf = if (!config.includeProfiles) emptyMap() else characters.associate {
+            it.id to com.novelcharacter.app.data.repository.SharedRelationship.load(db, it, config.profileYear)
+        }
 
         return buildString {
             append("""
@@ -159,18 +165,16 @@ class PdfExporter(private val context: Context) {
 
                 // Pre-build lookup maps to avoid O(n²) searches
                 val fieldValuesByChar = fieldValues.groupBy { it.characterId }
-                val charMap = characters.associateBy { it.id }
-                val relsByChar = mutableMapOf<Long, MutableList<com.novelcharacter.app.data.model.CharacterRelationship>>()
-                for (rel in relationships) {
-                    relsByChar.getOrPut(rel.characterId1) { mutableListOf() }.add(rel)
-                    relsByChar.getOrPut(rel.characterId2) { mutableListOf() }.add(rel)
-                }
+                val mark = com.novelcharacter.app.data.repository.ProfileRecordNotes.REFERENCE_MARK
 
-                for (char in characters) {
+                for (stored in characters) {
+                    val then = atYear?.get(stored.id)
+                    val char = then?.applyTo(stored) ?: stored
+                    val records = then?.notes ?: recordNotes[char.id]
+                    val references = records?.references
                     append("<div class='profile-card'>")
-                    append("<div class='profile-name'>${escHtml(char.name)}</div>")
-                    val records = recordNotes[char.id]
-                    records?.year?.let { append("<div class='profile-sub'>작품 기준연도 ${it}년</div>") }
+                    append("<div class='profile-name'>${escHtml(char.name)}${if (references?.name == true) mark else ""}</div>")
+                    records?.scope?.let { append("<div class='profile-sub'>${escHtml(it)}${if (references != null) " · * 기준 프로필 참고" else ""}</div>") }
                     records?.name?.let { append("<div class='profile-sub'>${escHtml(it)}</div>") }
                     if (char.firstName.isNotBlank() || char.lastName.isNotBlank()) {
                         val fullName = listOf(char.lastName, char.firstName).filter { it.isNotBlank() }.joinToString(" ")
@@ -178,7 +182,7 @@ class PdfExporter(private val context: Context) {
                     }
                     if (char.anotherName.isNotBlank()) {
                         val aliasHtml = char.aliases.joinToString(" ") { "<span class='alias-tag'>${escHtml(it)}</span>" }
-                        append("<div class='profile-sub'>$aliasHtml</div>")
+                        append("<div class='profile-sub'>$aliasHtml${if (references != null) mark else ""}</div>")
                     }
 
                     // Field values (ordered by field displayOrder)
@@ -206,17 +210,23 @@ class PdfExporter(private val context: Context) {
                             }.toMap()
                         }
                     }
+                    val thenValues = then?.fieldValues(char.id, fieldDefs)?.associateBy { it.fieldDefinitionId }
                     val orderedFieldValues = fieldDefs.mapNotNull { fd ->
-                        if (fd.fieldType == FieldType.CALCULATED) {
+                        // 값이 없어도 기록의 사정이 있으면 줄을 남긴다.
+                        val empty = CharacterFieldValue(characterId = char.id, fieldDefinitionId = fd.id, value = "")
+                            .takeIf { records != null && fd.id in records.fields }
+                        if (thenValues != null) {
+                            (thenValues[fd.id] ?: empty)?.let { fv -> fd to fv }
+                        } else if (fd.fieldType == FieldType.CALCULATED) {
                             calculatedResults[fd.id]?.let { v -> fd to CharacterFieldValue(characterId = char.id, fieldDefinitionId = fd.id, value = v) }
                         } else {
-                            charValueMap[fd.id]?.let { fv -> fd to fv }
+                            (charValueMap[fd.id] ?: empty)?.let { fv -> fd to fv }
                         }
-                    }.filter { it.second.value.isNotBlank() }
+                    }.filter { it.second.value.isNotBlank() || (records != null && it.first.id in records.fields) }
                     if (orderedFieldValues.isNotEmpty()) {
                         append("<table>")
                         for ((fd, fv) in orderedFieldValues) {
-                            append("<tr><td>${escHtml(fd.name)}</td><td>${escHtml(fv.value)}")
+                            append("<tr><td>${escHtml(fd.name)}</td><td>${if (fv.value.isBlank()) "-" else escHtml(fv.value) + records?.mark(fd.id).orEmpty()}")
                             records?.fields?.get(fd.id)?.let { (_, note) -> append("<div class='profile-sub'>${escHtml(note)}</div>") }
                             append("</td></tr>")
                         }
@@ -224,20 +234,18 @@ class PdfExporter(private val context: Context) {
                     }
 
                     // Relationships
-                    val charRels = relsByChar[char.id] ?: emptyList()
+                    val charRels = relationshipsOf[char.id].orEmpty()
                     if (charRels.isNotEmpty()) {
                         append("<p><b>관계:</b> ")
                         val relTexts = charRels.map { rel ->
-                            val otherId = if (rel.characterId1 == char.id) rel.characterId2 else rel.characterId1
-                            val otherName = charMap[otherId]?.name ?: "?"
-                            "$otherName(${rel.relationshipType})"
+                            "${rel.otherName}(${rel.type})${if (rel.isReference) mark else ""}"
                         }
                         append(relTexts.joinToString(", ") { escHtml(it) })
                         append("</p>")
                     }
 
                     if (char.memo.isNotBlank()) {
-                        append("<p><i>${escHtml(char.memo)}</i></p>")
+                        append("<p><i>${escHtml(char.memo)}</i>${if (references != null) mark else ""}</p>")
                     }
                     append("</div>")
                 }

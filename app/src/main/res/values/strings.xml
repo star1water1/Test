@@ -183,6 +183,10 @@
     <string name="character_time_baseline_no_year">기준 프로필 · 표준연도 미지정</string>
     <string name="character_time_baseline_unassigned">기준 프로필 · 작품 미지정</string>
     <string name="character_time_scope">%d년까지의 속성 · 이력 없는 값은 기준 프로필 참고</string>
+    <string name="character_time_scope_unread">%d년까지의 속성 · 작품에 달력이 없어 시점 기록은 반영하지 않았습니다.</string>
+    <string name="character_time_row">%1$s: %2$s</string>
+    <string name="character_time_image_recorded">기록된 이미지</string>
+    <string name="character_time_note">· %s</string>
     <string name="character_time_scope_pending">%d년까지의 속성 읽는 중</string>
     <string name="character_time_scope_unavailable">이 캐릭터의 속성 시점 보기를 지원하지 않습니다.</string>
     <string name="character_time_no_records">슬라이더에 표시할 연도 기록이 없습니다.</string>
@@ -1827,6 +1831,10 @@
 
     <!-- Share / Export -->
     <string name="share_character_card">캐릭터 카드 내보내기</string>
+    <string name="share_time_title">공유할 시점</string>
+    <string name="share_time_year">보고 있는 시점 · %d년까지</string>
+    <string name="share_time_baseline">기준 프로필</string>
+    <string name="share_time_unread">작품에 달력이 없어 시점 기록은 반영하지 않았습니다.</string>
     <string name="share_card_theme">카드 테마</string>
     <string name="share_card_theme_light">라이트</string>
     <string name="share_card_theme_dark">다크</string>

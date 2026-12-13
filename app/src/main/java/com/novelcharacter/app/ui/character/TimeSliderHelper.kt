@@ -1,18 +1,24 @@
 package com.novelcharacter.app.ui.character
 
 import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.novelcharacter.app.R
+import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.repository.CharacterAtYear
+import com.novelcharacter.app.data.repository.TemporalRecordRepository.RecordedCharacter
 import com.novelcharacter.app.databinding.FragmentCharacterDetailBinding
 import com.novelcharacter.app.ui.common.applyRange
 import com.novelcharacter.app.util.SliderRange
 import com.novelcharacter.app.util.LegacyStateChangeTime
-import com.novelcharacter.app.util.TimeStateResolver
+import com.novelcharacter.app.util.loadCharacterThumbnail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -27,6 +33,7 @@ class TimeSliderHelper(
     data class ViewState(val year: Int? = null, val sliderExpanded: Boolean = false)
 
     private data class Fields(
+        val character: Character,
         val definitions: List<FieldDefinition>,
         val values: List<CharacterFieldValue>,
         val percentiles: Map<Long, DynamicFieldRenderer.PercentileInfo>,
@@ -39,9 +46,9 @@ class TimeSliderHelper(
     private var novel: Novel? = null
     private var fields: Fields? = null
     private var changes: List<CharacterStateChange>? = null
+    private var recorded: RecordedCharacter? = null
     private var recordedYears: IntRange? = null
     private var renderJob: Job? = null
-    private val resolver = TimeStateResolver()
     private val context get() = binding.root.context
 
     fun setup(onChooseYear: (Int?) -> Unit, onOpenRecords: () -> Unit) {
@@ -60,6 +67,7 @@ class TimeSliderHelper(
     }
 
     fun bindFields(
+        character: Character,
         novel: Novel?,
         definitions: List<FieldDefinition>,
         values: List<CharacterFieldValue>,
@@ -68,13 +76,22 @@ class TimeSliderHelper(
         supportsTimeView: Boolean = true
     ) {
         this.novel = novel
-        fields = Fields(definitions, values, percentiles, calculated, supportsTimeView)
+        fields = Fields(character, definitions, values, percentiles, calculated, supportsTimeView)
         render()
     }
 
     fun bindChanges(records: List<CharacterStateChange>) {
         changes = records
-        val years = records.mapNotNull(LegacyStateChangeTime::timelineYear)
+        onHistoryChanged()
+    }
+
+    internal fun bindRecorded(records: RecordedCharacter) {
+        recorded = records
+        onHistoryChanged()
+    }
+
+    private fun onHistoryChanged() {
+        val years = changes.orEmpty().mapNotNull(LegacyStateChangeTime::timelineYear) + recorded?.years.orEmpty()
         val min = years.minOrNull()
         val max = years.maxOrNull()
         recordedYears = if (min != null && max != null) min..max else null
@@ -103,18 +120,41 @@ class TimeSliderHelper(
 
         binding.timeContextLabel.text = context.getString(R.string.character_time_scope_pending, year)
         binding.dynamicFieldsContainer.visibility = View.INVISIBLE
-        val records = changes ?: return
+        val history = changes ?: return
+        val records = recorded ?: return
+        val standardYear = novel?.standardYear
         renderJob = viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
-                val definitionsById = snapshot.definitions.associateBy { it.id }
-                val baseValues = snapshot.values.mapNotNull {
-                    definitionsById[it.fieldDefinitionId]?.key?.let { key -> key to it.value }
-                }.toMap()
-                resolver.resolveStateAtYear(baseValues, records, year, snapshot.definitions)
+                CharacterAtYear.resolve(year, standardYear, snapshot.character, snapshot.definitions, snapshot.values, history, records)
             }
-            fieldRenderer.displayResolvedFields(snapshot.definitions, result)
+            fieldRenderer.displayResolvedFields(snapshot.definitions, result.state,
+                result.notes.fields.mapValues { it.value.second }, identityRows(result))
             binding.dynamicFieldsContainer.visibility = View.VISIBLE
-            binding.timeContextLabel.text = context.getString(R.string.character_time_scope, year)
+            binding.timeContextLabel.text = context.getString(
+                if (result.unreadRecords) R.string.character_time_scope_unread else R.string.character_time_scope, year)
+        }
+    }
+
+    /** 기록으로 정해진 이름·대표 이미지와, 정해지지 않은 사정. 기준 프로필의 것은 화면 위쪽에 이미 있다. */
+    private fun identityRows(then: CharacterAtYear): List<View> = buildList {
+        fun line(label: Int, value: String) = add(TextView(context).apply {
+            text = context.getString(R.string.character_time_row, context.getString(label), value)
+            textSize = 14f
+        })
+        (then.name?.displayName ?: then.notes.name)?.let { line(R.string.character_name, it) }
+        when (val path = then.image) {
+            null -> then.notes.image?.takeIf { then.imageIsUndecided }?.let { line(R.string.temporal_subject_image, it) }
+            "" -> line(R.string.temporal_subject_image, context.getString(R.string.temporal_history_value_clear))
+            else -> {
+                line(R.string.temporal_subject_image, context.getString(R.string.character_time_image_recorded))
+                add(ImageView(context).apply {
+                    val size = (96 * resources.displayMetrics.density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(size, size)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    contentDescription = context.temporalImageLabel(path)
+                    loadCharacterThumbnail(path, viewLifecycleOwner.lifecycleScope, size)
+                })
+            }
         }
     }
 

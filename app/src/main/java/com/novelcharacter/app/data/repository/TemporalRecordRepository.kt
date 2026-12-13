@@ -1140,6 +1140,50 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
         readProfiles(records.map { it.target() }.distinct(), SqlInChunks.flat(characterIds.distinct(), query = dao::profileLinksFor))
     }
 
+    /**
+     * Every record of one character, read once: a slider then asks for any year without the database.
+     * Null when the character no longer exists.
+     */
+    suspend fun recordedCharacter(characterId: Long): RecordedCharacter? = db.withTransaction {
+        val (character, owner) = readChangeScope(characterId) ?: return@withTransaction null
+        val records = dao.characterRecords(characterId).filterNot { it.withdrawn }
+        if (records.isEmpty()) return@withTransaction RecordedCharacter(null, null, emptyMap())
+        val fields = SqlInChunks.flat(records.mapNotNull { it.fieldDefinitionId }.distinct(), query = db.fieldDefinitionDao()::getFieldsByIds)
+            .filter { it.isTemporalFieldIn(owner.universeId) }.associateBy { it.id }
+        val items = records.groupBy { record ->
+            when (record.aspect) {
+                TemporalAspect.FIELD -> fields[record.fieldDefinitionId]?.let(TemporalSubject::of)
+                TemporalAspect.NAME -> TemporalSubject.NAME
+                TemporalAspect.IMAGE -> TemporalSubject.IMAGE
+            }
+        }.mapNotNull { (subject, facts) -> subject?.let { it to facts } }.toMap()
+        RecordedCharacter(
+            Graph(dao.allBases().associateBy { it.code }, dao.allOrderLinks().filterNotTo(linkedSetOf()) { it.withdrawn }),
+            character.novelId?.let { dao.novelCalendar(it) }?.calendarCode, items
+        )
+    }
+
+    fun observeRecordedCharacter(characterId: Long) = db.invalidationTracker.createFlow(
+        "characters", "novels", "field_definitions", "temporal_attribute_records", "temporal_bases",
+        "temporal_calendars", "temporal_order_links", "temporal_novel_calendars"
+    ).map { recordedCharacter(characterId) }
+
+    /** Answers in the calendar of the character's own novel. */
+    class RecordedCharacter internal constructor(
+        private val graph: Graph?, private val calendar: String?, private val items: Map<TemporalSubject, List<TemporalAttributeRecord>>
+    ) {
+        /** There are records, but the novel has no calendar in which a year could be asked. */
+        val unread: Boolean = calendar == null && items.isNotEmpty()
+
+        val years: List<Int> = if (calendar == null) emptyList() else items.values.flatten()
+            .mapNotNull { record -> graph?.bases?.get(record.basisCode)?.takeIf { it.calendarCode == calendar }?.year }
+
+        fun at(year: Int): Map<TemporalSubject, TemporalFieldResolver.Result> {
+            if (calendar == null || graph == null) return emptyMap()
+            return items.mapValues { (subject, records) -> graph.resolve(Boundary.PeriodEnd(calendar, Date(year)), records, subject.valueKey()) }
+        }
+    }
+
     /** The recorded names of every character, read once: a slider then asks for any year without the database. */
     suspend fun recordedNames(): RecordedNames = db.withTransaction {
         val records = dao.activeNameRecords().groupBy { checkNotNull(it.characterId) }
