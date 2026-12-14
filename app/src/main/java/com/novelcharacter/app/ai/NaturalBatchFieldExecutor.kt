@@ -16,6 +16,9 @@ import com.novelcharacter.app.data.model.RequiredEnforcement
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.FieldValueLibraryRepository
 import com.novelcharacter.app.data.repository.FieldValueRules
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateGuard
+import com.novelcharacter.app.data.repository.LifeDateUnresolved
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.util.FieldValueTokenizer
@@ -64,9 +67,14 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
     private val factions = NaturalBatchFactionEdits(db)
     private val characterRepository = CharacterRepository(db, db.characterDao(), db.characterFieldValueDao(),
         db.characterStateChangeDao(), db.characterTagDao(), db.characterRelationshipDao(), db.nameBankDao())
-    private val sync = SemanticFieldSyncHelper(characterRepository,
-        UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao()),
-        NovelRepository(db, db.novelDao()))
+    private val universeRepository = UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao())
+    private val novelRepository = NovelRepository(db, db.novelDao())
+    private val sync = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
+    private val lifeDates = LifeDateGuard(db, characterRepository, universeRepository, novelRepository)
+
+    /** 이 화면은 제안을 한꺼번에 적용하므로 날짜마다 묻지 않는다. 어긋나는 제안만 저장하지 않고 까닭을 알린다. */
+    private suspend fun <T> writing(characterId: Long?, write: suspend () -> T): T =
+        lifeDates.run(listOfNotNull(characterId), LifeDateAnswers()) { write() }
 
     private data class Live(
         val characters: Map<Long, Character>,
@@ -179,13 +187,13 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
             factionResults[item.operation.id]?.let { return@map it }
             if (item.decision.status != Status.READY) return@map item.decision
             try {
-                db.withTransaction {
+                writing(item.targetId) {
                     val key = key(prepared.input, item.operation.id)
                     if (journal.operation(key) != null)
-                        return@withTransaction Decision(item.operation.id, Status.ALREADY_APPLIED)
+                        return@writing Decision(item.operation.id, Status.ALREADY_APPLIED)
                     val fresh = evaluate(prepared.input, item)
                     if (fresh.status != Status.READY || fresh.after != item.decision.after ||
-                        fresh.before != item.decision.before) return@withTransaction fresh
+                        fresh.before != item.decision.before) return@writing fresh
                     val characterId = requireNotNull(item.targetId)
                     if (item.relationship != null) {
                         val (changes, guard) = relationships.apply(item.relationship, key)
@@ -197,7 +205,7 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
                             fieldId = null, fieldUniverseId = null, fieldKey = "", fieldType = "", fieldConfig = "",
                             entityKind = NaturalBatchRelationshipEdits.ENTITY_KIND, guardJson = guard))
                         journal.insertChanges(changes)
-                        return@withTransaction fresh.copy(status = Status.APPLIED)
+                        return@writing fresh.copy(status = Status.APPLIED)
                     }
                     val fieldId = requireNotNull(item.fieldId)
                     val beforeValues = db.characterFieldValueDao().getValuesByCharacterList(characterId)
@@ -217,7 +225,7 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
                         db.fieldDefinitionDao().getGlobalFieldsList(FieldDefinition.ENTITY_CHARACTER)
                     else db.fieldDefinitionDao().getFieldsByUniverseList(universeId, FieldDefinition.ENTITY_CHARACTER)
                     sync.syncFieldToStateChange(characterId, fields,
-                        db.characterFieldValueDao().getValuesByCharacterList(characterId), setOf(fieldId))
+                        db.characterFieldValueDao().getValuesByCharacterList(characterId), setOf(fieldId), editedFieldId = fieldId)
                     val afterValues = db.characterFieldValueDao().getValuesByCharacterList(characterId)
                     val afterStates = db.characterStateChangeDao().getChangesByCharacterList(characterId)
                     val changes = rowChanges(key, beforeValues, afterValues, beforeStates, afterStates)
@@ -238,6 +246,8 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: LifeDateUnresolved) {
+                Decision(item.operation.id, Status.FAILED, LIFE_DATE_REASON)
             } catch (e: Exception) {
                 Decision(item.operation.id, Status.FAILED, e.message ?: "Database write failed")
             }
@@ -257,37 +267,37 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
         val changedFields = mutableSetOf<Long>()
         val result = operations.map { operation ->
             try {
-                db.withTransaction {
+                writing(operation.characterId) {
                     val current = journal.operation(operation.operationKey)
-                        ?: return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT, "Execution record missing")
-                    if (current.undone) return@withTransaction Decision(operation.operationId, Status.ALREADY_UNDONE)
+                        ?: return@writing Decision(operation.operationId, Status.UNDO_CONFLICT, "Execution record missing")
+                    if (current.undone) return@writing Decision(operation.operationId, Status.ALREADY_UNDONE)
                     if (current.entityKind == NaturalBatchFactionEdits.ENTITY_KIND) {
                         if (!factions.undo(current, journal.changes(operation.operationKey)))
-                            return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT,
+                            return@writing Decision(operation.operationId, Status.UNDO_CONFLICT,
                                 "소속·세력 설정·상대 인물·자동 관계 또는 변화 이력이 이후 바뀌었습니다")
                         journal.markUndone(operation.operationKey)
-                        return@withTransaction Decision(operation.operationId, Status.UNDONE)
+                        return@writing Decision(operation.operationId, Status.UNDONE)
                     }
                     if (current.entityKind == NaturalBatchRelationshipEdits.ENTITY_KIND) {
                         if (!relationships.undo(current, journal.changes(operation.operationKey)))
-                            return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT,
+                            return@writing Decision(operation.operationId, Status.UNDO_CONFLICT,
                                 "관계·양쪽 인물·변화 이력 또는 연결 사건이 이후 바뀌었습니다")
                         journal.markUndone(operation.operationKey)
-                        return@withTransaction Decision(operation.operationId, Status.UNDONE)
+                        return@writing Decision(operation.operationId, Status.UNDONE)
                     }
                     if (current.entityKind != "field" || current.fieldId == null)
-                        return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT, "알 수 없는 실행 기록입니다")
+                        return@writing Decision(operation.operationId, Status.UNDO_CONFLICT, "알 수 없는 실행 기록입니다")
                     val character = db.characterDao().getCharacterById(current.characterId)
                     val field = db.fieldDefinitionDao().getFieldById(current.fieldId)
                     if (character == null || character.novelId != current.characterNovelId ||
                         field == null || field.universeId != current.fieldUniverseId || field.key != current.fieldKey ||
                         field.type != current.fieldType || field.config != current.fieldConfig)
-                        return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT,
+                        return@writing Decision(operation.operationId, Status.UNDO_CONFLICT,
                             "Character scope or field definition changed")
                     val changes = journal.changes(operation.operationKey)
                     if (changes.any { !matchesAfter(it) } ||
                         changes.any { !canRestore(it) })
-                        return@withTransaction Decision(operation.operationId, Status.UNDO_CONFLICT,
+                        return@writing Decision(operation.operationId, Status.UNDO_CONFLICT,
                             "A changed row or its owner no longer matches the applied result")
                     changes.asReversed().forEach { restore(it) }
                     journal.markUndone(operation.operationKey)
@@ -299,6 +309,8 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: LifeDateUnresolved) {
+                Decision(operation.operationId, Status.UNDO_CONFLICT, LIFE_DATE_REASON)
             } catch (e: Exception) {
                 Decision(operation.operationId, Status.UNDO_CONFLICT, e.message ?: "Undo failed")
             }
@@ -505,6 +517,8 @@ class NaturalBatchFieldExecutor(private val db: AppDatabase) {
     private companion object {
         const val FIELD = "field"
         const val STATE = "state"
+        const val LIFE_DATE_REASON =
+            "이 인물의 탄생·사망 사건과 날짜가 달라져 바꾸지 않았습니다. 캐릭터 편집 화면에서 고치면 사건을 함께 옮길지 고를 수 있습니다"
         val FIELD_KINDS = setOf(NaturalBatchPlan.Kind.SET_FIELD_VALUE,
             NaturalBatchPlan.Kind.ADD_FIELD_VALUE, NaturalBatchPlan.Kind.REMOVE_FIELD_VALUE,
             NaturalBatchPlan.Kind.CLEAR_FIELD_VALUE)

@@ -24,6 +24,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.novelcharacter.app.R
 import com.novelcharacter.app.ui.common.applyRange
 import com.novelcharacter.app.ui.common.novelPickerLabels
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import com.novelcharacter.app.util.SliderRange
 import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.data.model.Character
@@ -786,6 +787,7 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
         }
 
         // 데이터 처리 결과 알림 (사건 저장/수정/삭제 성공·실패 즉시 통보 + 작업 이력 기록)
+        showLifeDateQuestions(viewModel.lifeDates)
         viewModel.result.observe(viewLifecycleOwner) { result ->
             result?.let {
                 notifyResult(it)
@@ -985,7 +987,6 @@ class TimelineFragment : Fragment(), EventEditDialogFragment.Host {
             .setMessage(getString(R.string.standard_year_confirm, novel.title, year))
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 viewModel.setNovelStandardYear(novel.id, year)
-                Toast.makeText(requireContext(), getString(R.string.standard_year_set_done, novel.title, year), Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()

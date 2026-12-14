@@ -14,9 +14,14 @@ import com.novelcharacter.app.data.repository.CharacterFormGates
 import com.novelcharacter.app.data.repository.CharacterFormSaver
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.FactionRepository
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateChoice
+import com.novelcharacter.app.data.repository.LifeDateQuestion
+import com.novelcharacter.app.data.repository.LifeDateUnresolved
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.RelationshipRules
 import com.novelcharacter.app.data.repository.UniverseRepository
+import com.novelcharacter.app.ui.common.LifeDateText
 import com.novelcharacter.app.util.FormMerge
 import com.novelcharacter.app.util.MultiValueInput
 import com.novelcharacter.app.util.stringOr
@@ -46,6 +51,7 @@ class BridgeData(
     private val formFields: CharacterFormFields,
     private val formSaver: CharacterFormSaver,
     private val filesDir: File?,
+    private val lifeDateText: LifeDateText,
     private val gson: Gson = Gson()
 ) {
     private val merger = CharacterFormMerger(characters, novels, universes, formFields)
@@ -267,6 +273,9 @@ class BridgeData(
         /** 나이–출생연도가 어긋났다. 사용자가 해결을 고르면 다시 보낸다. */
         data class AgeConflict(val conflict: AgeLinkageConflict) : SaveOutcome()
 
+        /** 저장하면 출생·사망 날짜가 사건과 달라진다. 질문마다 고르면 다시 보낸다. */
+        data class LifeDates(val questions: List<LifeDateQuestion>, val text: LifeDateText) : SaveOutcome()
+
         /** restricted 라이브러리에 없는 토큰이 있다. */
         data class Restricted(val violations: List<Pair<FieldDefinition, List<String>>>) : SaveOutcome()
 
@@ -283,7 +292,8 @@ class BridgeData(
      *   "tags":"쉼표로 적은 한 줄", "memo":"…", "novelId": 12|null,
      *   "fields": { "<필드정의id>": "날 글자" | ["파트1","파트2"] },
      *   "base": 폼을 열 때 받은 그대로, "shown": 폼을 그린 직후의 본문,
-     *   "resolve": { "restricted":"add", "items":[{"key","phone","pc","use":"pc"|"phone"}] } }
+     *   "resolve": { "restricted":"add", "items":[{"key","phone","pc","use":"pc"|"phone"}],
+     *                "lifeDates":{ "<질문 key>":"MOVE_EVENT"|"RELEASE"|"KEEP_DATE" } } }
      * ```
      *
      * `resolve`는 **사용자가 고른 해결**이다. 없으면 관문이 그대로 선다 — 기본값으로
@@ -326,8 +336,7 @@ class BridgeData(
         val violations = gates.findRestrictedViolations(values)
         if (violations.isNotEmpty()) {
             if (resolve?.stringOr("restricted").orEmpty() != "add") return SaveOutcome.Restricted(violations)
-            // '추가하고 저장' — 앱 다이얼로그와 같은 교정 경로다.
-            gates.addRestrictedValuesToLibrary(violations)
+            // '추가하고 저장' — 앱 다이얼로그와 같은 교정 경로다. 등재는 아래 저장과 한 트랜잭션에서 한다.
         }
 
         // ── 관문 ②: 나이–출생연도 ──
@@ -343,7 +352,8 @@ class BridgeData(
             }
         }
 
-        val saved = formSaver.save(
+        // ── 관문 ④: 탄생·사망 사건과 달라지는 날짜 ── 저장을 해 본 뒤에야 알 수 있어 저장기가 판정한다.
+        val saved = try { formSaver.save(
             character = plan.character,
             values = values,
             tags = plan.tags,
@@ -351,8 +361,14 @@ class BridgeData(
             updating = true,
             crossUniverseId = plan.crossUniverseId,
             leavingUniverse = plan.leavingUniverse,
-            beforeWrite = { merger.requireUnchanged(stored) }
-        )
+            answers = LifeDateAnswers(lifeDateChoices(resolve?.optJSONObject("lifeDates"))),
+            beforeWrite = {
+                merger.requireUnchanged(stored)
+                if (violations.isNotEmpty()) gates.addRestrictedValuesToLibrary(violations)
+            }
+        ) } catch (e: LifeDateUnresolved) {
+            return SaveOutcome.LifeDates(e.questions, lifeDateText)
+        }
         val colors = submitted.filter { (id, value) -> value is BridgeForm.Submitted.SlotColors && id in plan.writtenFields }
             .entries.associate { (id, _) -> id.toString() to plan.writtenFields.getValue(id) }
 
@@ -426,6 +442,11 @@ class BridgeData(
         is BridgeForm.Submitted.Parts -> raw.joinToString("-")
         is BridgeForm.Submitted.SlotColors -> raw
     }
+
+    private fun lifeDateChoices(picked: JSONObject?): Map<String, LifeDateChoice> =
+        picked?.keys()?.asSequence()?.mapNotNull { key ->
+            LifeDateChoice.entries.firstOrNull { it.name == picked.stringOr(key) }?.let { key to it }
+        }?.toMap().orEmpty()
 
     private fun answersOf(array: JSONArray?): List<FormMerge.Answer> = (0 until (array?.length() ?: 0)).mapNotNull { index ->
         array?.optJSONObject(index)?.let {

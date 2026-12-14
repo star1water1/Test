@@ -1,6 +1,7 @@
 package com.novelcharacter.app.pcbridge
 
 import com.novelcharacter.app.data.repository.AgeLinkageConflict
+import com.novelcharacter.app.data.repository.LifeDateChoice
 import com.novelcharacter.app.data.repository.RelationshipRules
 import java.io.File
 import org.json.JSONArray
@@ -195,6 +196,22 @@ internal object BridgeHandler {
                 arr.put(JSONObject().put("field", fd.name).put("tokens", t))
             }
             json(409, JSONObject().put("gate", "restricted").put("violations", arr))
+        }
+
+        is BridgeData.SaveOutcome.LifeDates -> {
+            val arr = JSONArray()
+            for (question in outcome.questions) {
+                val choices = JSONArray()
+                for (choice in LifeDateChoice.entries) {
+                    choices.put(JSONObject().put("value", choice.name)
+                        .put("title", outcome.text.title(question, choice))
+                        .put("effect", outcome.text.effect(question, choice))
+                        .put("enabled", choice != LifeDateChoice.MOVE_EVENT || question.moveBlocked == null))
+                }
+                arr.put(JSONObject().put("key", question.key).put("people", outcome.text.people(question))
+                    .put("events", outcome.text.events(question)).put("choices", choices))
+            }
+            json(409, JSONObject().put("gate", BridgeForm.GATE_LIFE_DATES).put("questions", arr))
         }
 
         is BridgeData.SaveOutcome.AgeConflict ->

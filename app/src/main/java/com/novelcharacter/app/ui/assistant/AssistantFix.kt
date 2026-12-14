@@ -1,5 +1,6 @@
 package com.novelcharacter.app.ui.assistant
 
+import com.novelcharacter.app.ui.common.LifeDateCancelled
 import com.novelcharacter.app.ui.common.novelPickerLabels
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -44,7 +45,11 @@ fun Fragment.runAgeFix(cvm: CharacterViewModel, characterId: Long, onDone: () ->
                     onDone()
                     return@launch
                 }
-                cvm.resolveAgeLinkage(characterId, live, choice)
+                try {
+                    cvm.resolveAgeLinkage(characterId, live, choice)
+                } catch (_: LifeDateCancelled) {
+                    return@launch
+                }
                 if (!isAdded) return@launch
                 notifySuccess(getString(R.string.assistant_age_fixed))
                 onDone()

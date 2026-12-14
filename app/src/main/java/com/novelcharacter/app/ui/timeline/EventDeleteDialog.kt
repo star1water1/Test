@@ -23,6 +23,9 @@ internal object LifeInfoText {
 
     fun date(context: Context, event: TimelineEvent): String = date(context, event.year, event.month, event.day)
 
+    fun date(context: Context, date: com.novelcharacter.app.data.repository.LifeDate): String =
+        date(context, date.year.takeIf { it != 0 }, date.month, date.day)
+
     private fun date(context: Context, year: Int?, month: Int?, day: Int?): String = listOfNotNull(
         year?.let { if (it < 0) "BC ${-it}년" else "${it}년" }, month?.let { "${it}월" }, day?.let { "${it}일" }
     ).joinToString(" ").ifEmpty { context.getString(R.string.life_info_date_unknown) }

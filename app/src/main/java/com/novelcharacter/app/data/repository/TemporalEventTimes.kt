@@ -57,6 +57,13 @@ internal class TemporalEventTimes(private val db: AppDatabase) {
 
     suspend fun liveRecords(eventId: Long): Int = dao.eventBasisOf(eventId)?.let { live(setOf(it.basisCode)).size } ?: 0
 
+    /** Live records that move with these events, counted per character. */
+    suspend fun liveRecordsByCharacter(eventIds: Collection<Long>): Map<Long, Int> {
+        val wanted = eventIds.toSet()
+        val codes = dao.allEventBases().filter { it.eventId in wanted }.mapTo(hashSetOf()) { it.basisCode }
+        return live(codes).groupingBy { requireNotNull(it.characterId) }.eachCount()
+    }
+
     /**
      * Makes everything recorded on [source] happen at [event]. The first such basis becomes the event's own; later ones
      * are merged into it with their stated orders, so all that happened then shares one before and one after.

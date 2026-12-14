@@ -35,7 +35,9 @@ class TimelineEventWriter(
         val novelIds: List<Long> = emptyList(),
         val fieldSubmission: EventFieldValueMerge.Submission? = null,
         /** 기록된 날짜가 사건과 달라도 사건 날짜로 맞추기로 한 인물. */
-        val adoptDates: Set<Long> = emptySet()
+        val adoptDates: Set<Long> = emptySet(),
+        /** 날짜와 파생 값을 이미 새 날짜로 적은 인물 — 이 저장이 다시 쓰지 않는다. */
+        val settled: Set<Long> = emptySet()
     )
 
     /** 같은 범위의 다른 사건을 함께 옮긴다. 범위는 편집 전 사건의 작품, 없으면 세계관이다. */
@@ -83,8 +85,22 @@ class TimelineEventWriter(
     }
 
     suspend fun save(draft: Draft, shift: Shift? = null): Saved = db.withTransaction {
+        write(draft, shift).copy(movedRecords = times.follow())
+    }
+
+    /**
+     * 여러 사건을 한 번에 저장한다. 앞뒤 순서는 **모두 옮긴 뒤의 날짜로** 견준다 — 하나씩 옮기면 함께
+     * 움직여 순서가 그대로인 사건들이 도중의 날짜 때문에 거부된다.
+     */
+    suspend fun saveTogether(drafts: List<Draft>): List<Saved> = db.withTransaction {
+        val saved = drafts.map { write(it, null) }
+        times.follow()
+        saved
+    }
+
+    private suspend fun write(draft: Draft, shift: Shift?): Saved {
         val (before, refs) = stored(draft.event.id)
-        val follows = followsOf(before, refs, draft).toMutableList()
+        val follows = followsOf(before, refs, draft).filterTo(mutableListOf()) { it.characterId !in draft.settled }
         val eventId = if (draft.event.id == 0L) timeline.insert(draft.event) else {
             timeline.update(draft.event)
             draft.event.id
@@ -99,7 +115,7 @@ class TimelineEventWriter(
         } ?: 0
         if (shift != null && before != null) follows += moveOthers(shifted(eventId, before.year, shift))
         val kept = applyDates(follows, draft.adoptDates)
-        Saved(eventId, preserved, kept, infoLeftBehind(before, refs, draft), times.follow())
+        return Saved(eventId, preserved, kept, infoLeftBehind(before, refs, draft))
     }
 
     /**
@@ -111,6 +127,12 @@ class TimelineEventWriter(
         val others = shift?.let { shifted(before.id, before.year, it) }.orEmpty().map { it.second }
         times.blocked(others + draft.event)
     }
+
+    /** 이 사건들이 함께 이 날짜로 옮겨질 때 앞뒤 순서와 어긋나는 사건. */
+    suspend fun orderConflicts(moved: List<TimelineEvent>): List<TimelineEvent> = times.blocked(moved)
+
+    /** '이 사건 때 발생'으로 적어 사건을 따라 움직이는 시점 기록의 수를 인물별로 센다. */
+    suspend fun datedRecordsByCharacter(eventIds: Collection<Long>): Map<Long, Int> = times.liveRecordsByCharacter(eventIds)
 
     /** 사건을 지워도 그 날짜로 남는 시점 기록의 수. */
     suspend fun datedRecords(eventId: Long): Int = times.liveRecords(eventId)
@@ -231,12 +253,7 @@ class TimelineEventWriter(
         return recordedDates(released).count { it.value[key] != null }
     }
 
-    private suspend fun recordedDates(characterIds: Collection<Long>): Map<Long, Map<String, CharacterStateChange>> =
-        SqlInChunks.flat(characterIds.distinct()) { changes.getChangesByCharacterIds(it) }.groupBy { it.characterId }
-            .mapValues { (_, rows) ->
-                listOf(CharacterStateChange.KEY_BIRTH, CharacterStateChange.KEY_DEATH)
-                    .mapNotNull { SingletonStateChanges.pick(rows, it) }.associateBy { it.fieldKey }
-            }
+    private suspend fun recordedDates(characterIds: Collection<Long>) = db.recordedLifeDates(characterIds)
 
     private suspend fun names(characterIds: Collection<Long>): Map<Long, String> =
         SqlInChunks.flat(characterIds.distinct()) { db.characterDao().getCharactersByIds(it) }.associate { it.id to it.name }
@@ -248,3 +265,13 @@ class TimelineEventWriter(
         return characters.associate { it.id to it.novelId?.let(novels::get)?.universeId }
     }
 }
+
+/** 인물마다 적힌 출생·사망 날짜. 같은 키가 여럿이면 정본([SingletonStateChanges.pick])만 낸다. */
+internal suspend fun AppDatabase.recordedLifeDates(
+    characterIds: Collection<Long>
+): Map<Long, Map<String, CharacterStateChange>> =
+    SqlInChunks.flat(characterIds.distinct()) { characterStateChangeDao().getChangesByCharacterIds(it) }.groupBy { it.characterId }
+        .mapValues { (_, rows) ->
+            listOf(CharacterStateChange.KEY_BIRTH, CharacterStateChange.KEY_DEATH)
+                .mapNotNull { SingletonStateChanges.pick(rows, it) }.associateBy { it.fieldKey }
+        }

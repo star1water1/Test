@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.database.AppDatabase
 import com.novelcharacter.app.data.model.Character
+import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
@@ -12,6 +13,10 @@ import com.novelcharacter.app.data.model.TemporalCalendar
 import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
 import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateChoice
+import com.novelcharacter.app.data.repository.LifeDateQuestion
+import com.novelcharacter.app.data.repository.LifeDateUnresolved
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository
 import com.novelcharacter.app.data.repository.TemporalEventReferenceRepository.EventSelection
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
@@ -29,7 +34,6 @@ import org.apache.poi.ss.usermodel.Sheet
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -71,11 +75,12 @@ class EventSubjectExcelTest {
         (fall().getCell(column) ?: fall().createCell(column)).setCellValue(value)
     }
 
-    private suspend fun import(target: AppDatabase, book: XSSFWorkbook, strategy: ImportStrategy = ImportStrategy.MERGE): ImportResult {
+    private suspend fun import(target: AppDatabase, book: XSSFWorkbook, strategy: ImportStrategy = ImportStrategy.MERGE,
+        answers: LifeDateAnswers = LifeDateAnswers()): ImportResult {
         val file = java.io.File.createTempFile("event-subjects", ".xlsx", context.cacheDir)
         try {
             file.outputStream().use { book.write(it) }
-            return StreamingImportWorkbook(file).use { ExcelImportService(target, context).importAll(it, strategy = strategy) }
+            return StreamingImportWorkbook(file).use { ExcelImportService(target, context).importAll(it, strategy = strategy, lifeDates = answers) }
         } finally { file.delete() }
     }
 
@@ -105,7 +110,17 @@ class EventSubjectExcelTest {
         val result = import(db, exported { it.put("연도", "1310"); it.put(EventSubjectColumn.HEADER, "Victim") })
         assertTrue(result.errors.toString(), result.errors.isEmpty())
         assertEquals(mapOf("Victim" to true, "Witness" to false), subjects())
-        assertNull(deathYears()["Witness"])
+        // 이력 시트의 옛 날짜는 고친 것이 아니므로 당사자는 묻지 않고 사건을 따른다.
+        assertEquals(1310 to mapOf("Victim" to 1310), fallYear() to deathYears())
+    }
+
+    @Test fun aYearFieldTheFileLeftAloneFollowsTheEventToo() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 21, universeId = 1, key = "died", name = "Died", type = "NUMBER",
+            config = """{"semanticRole":"death_year"}"""))
+        db.characterFieldValueDao().insert(CharacterFieldValue(characterId = 1, fieldDefinitionId = 21, value = "1300"))
+        import(db, exported { it.put("연도", "1310") })
+        assertEquals(1310 to mapOf("Victim" to 1310), fallYear() to deathYears())
+        assertEquals("1310", db.characterFieldValueDao().getValue(1, 21)?.value)
     }
 
     @Test fun aFileWithoutTheColumnKeepsWhatWasDecided() = runBlocking {
@@ -167,17 +182,122 @@ class EventSubjectExcelTest {
         assertEquals(mapOf("Victim" to 1305), deathYears())
     }
 
-    @Test fun aDateTheFileStatesItselfIsKeptAndTheDifferenceReported() = runBlocking {
+    /** The event stays at 1300 because of a stated order, while the file also writes 1320 as the record's own year. */
+    @Test fun aDateTheFileStatesItselfWaitsForAnAnswer() = runBlocking {
         keepFallBefore1310()
         val book = exported { it.put("연도", "1320") }
-        val sheet = book.getSheet("캐릭터 상태변화")
+        book.deathRecordSays("1320")
+        val question = asked { import(db, book) }.questions.single()
+        assertEquals(1300 to mapOf("Victim" to 1300), fallYear() to deathYears())
+        assertEquals(listOf("Victim") to LifeDateQuestion.Blocked.ORDER, question.people.map { it.name } to question.moveBlocked)
+
+        import(db, book, answers = LifeDateAnswers(mapOf(question.key to LifeDateChoice.RELEASE)))
+        assertEquals(1300 to mapOf("Victim" to 1320), fallYear() to deathYears())
+        assertEquals(false, subjects()["Victim"])
+    }
+
+    private suspend fun asked(write: suspend () -> Unit): LifeDateUnresolved =
+        try { write(); null } catch (e: LifeDateUnresolved) { e } ?: throw AssertionError("imported without asking")
+
+    private fun XSSFWorkbook.deathRecordSays(year: String) {
+        val sheet = getSheet("캐릭터 상태변화")
         val rows = (0..sheet.lastRowNum).mapNotNull(sheet::getRow)
         val header = rows.first { row -> row.any { it.toString() == "필드키" } }
         val death = rows.first { row -> row.any { it.toString() == "__death" } }
-        for (name in listOf("연도", "새 값")) death.getCell(header.first { it.toString() == name }.columnIndex).setCellValue("1320")
-        val result = import(db, book)
-        assertEquals(1300, fallYear())
-        assertEquals(mapOf("Victim" to 1320), deathYears())
-        assertTrue(result.warnings.toString(), result.warnings.any { "Victim" in it && "1300" in it && "1320" in it })
+        for (name in listOf("연도", "새 값")) death.getCell(header.first { it.toString() == name }.columnIndex).setCellValue(year)
+    }
+
+    @Test fun anUnansweredFileChangesNothingAtAll() = runBlocking {
+        val book = exported().also { it.deathRecordSays("1310") }
+        book.getSheet("사건 연표").let { it.put("사건 설명", "Great Fall") }
+        val ask = asked { import(db, book) }
+        assertEquals("Fall" to 1300, checkNotNull(db.timelineDao().getEventById(5)).let { it.description to it.year })
+        assertEquals(mapOf("Victim" to 1300), deathYears())
+
+        import(db, book, answers = LifeDateAnswers(ask.questions.associate { it.key to LifeDateChoice.MOVE_EVENT }))
+        assertEquals("Great Fall" to 1310, checkNotNull(db.timelineDao().getEventById(5)).let { it.description to it.year })
+        assertEquals(mapOf("Victim" to 1310), deathYears())
+    }
+
+    @Test fun keepingLeavesTheFileDateOut() = runBlocking {
+        val book = exported().also { it.deathRecordSays("1310") }
+        val ask = asked { import(db, book) }
+        val result = import(db, book, answers = LifeDateAnswers(ask.questions.associate { it.key to LifeDateChoice.KEEP_DATE }))
+        assertEquals(1300 to mapOf("Victim" to 1300), fallYear() to deathYears())
+        assertTrue(result.warnings.toString(), result.warnings.none { "Victim" in it && "1310" in it })
+    }
+
+    @Test fun anEmptyAppTakesTheFileAndReportsTheDifference() = runBlocking {
+        val book = exported().also { it.deathRecordSays("1310") }
+        val other = empty()
+        try {
+            val result = import(other, book)
+            assertEquals(mapOf("Victim" to 1310), deathYears(other))
+            assertTrue(result.warnings.toString(), result.warnings.any { "Victim" in it && "1300" in it && "1310" in it })
+        } finally { other.close() }
+    }
+
+    /** 나이 칸과 출생연도 칸이 다 있는 세계관. 파일은 안 고친 짝의 옛 값도 함께 싣고 온다. */
+    private suspend fun born() {
+        db.novelDao().update(checkNotNull(db.novelDao().getNovelById(10)).copy(standardYear = 1283))
+        for ((id, role, value) in listOf(Triple(31L, "birth_year", "1144"), Triple(32L, "age", "139"))) {
+            db.fieldDefinitionDao().insert(FieldDefinition(id = id, universeId = 1, key = role, name = role, type = "NUMBER",
+                config = """{"semanticRole":"$role"}"""))
+            db.characterFieldValueDao().insert(CharacterFieldValue(characterId = 2, fieldDefinitionId = id, value = value))
+        }
+        db.characterStateChangeDao().insert(CharacterStateChange(characterId = 2, year = 1144, fieldKey = "__birth", newValue = "1144", code = "birth-record"))
+        db.timelineDao().insert(TimelineEvent(id = 6, year = 1144, description = "Born", eventType = TimelineEvent.TYPE_BIRTH, universeId = 1, code = "born"))
+        db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(6, 2, true))
+    }
+
+    private fun XSSFWorkbook.cell(sheet: String, row: String, column: String, value: String) {
+        val rows = getSheet(sheet).let { s -> (0..s.lastRowNum).mapNotNull(s::getRow) }
+        val header = rows.first { r -> r.any { it.toString() == column } }
+        rows.first { r -> r.any { it.toString() == row } }.getCell(header.first { it.toString() == column }.columnIndex).setCellValue(value)
+    }
+
+    /** 출생연도 칸, 나이 칸, 출생 이력, 탄생 사건의 해. */
+    private suspend fun life() = listOf(
+        db.characterFieldValueDao().getValue(2, 31)?.value, db.characterFieldValueDao().getValue(2, 32)?.value,
+        db.characterStateChangeDao().getChangesByField(2, "__birth").single().year.toString(), checkNotNull(db.timelineDao().getEventById(6)).year.toString())
+
+    private suspend fun settled(choice: LifeDateChoice, edit: XSSFWorkbook.() -> Unit): List<String?> {
+        born()
+        val book = exported().apply(edit)
+        val ask = asked { import(db, book) }
+        assertEquals(listOf("1144", "139", "1144", "1144"), life())
+        import(db, book, answers = LifeDateAnswers(ask.questions.associate { it.key to choice }))
+        return life()
+    }
+
+    @Test fun anUntouchedFileWithAgesChangesNothing() = runBlocking {
+        born()
+        import(db, exported())
+        assertEquals(listOf("1144", "139", "1144", "1144"), life())
+    }
+
+    @Test fun anEditedBirthYearLeadsTheAgeLeftInTheFile() = runBlocking {
+        assertEquals(listOf("1150", "133", "1150", "1150"), settled(LifeDateChoice.MOVE_EVENT) { cell("World", "Witness", "birth_year", "1150") })
+    }
+
+    @Test fun anEditedAgeLeadsTheBirthYearLeftInTheFile() = runBlocking {
+        assertEquals(listOf("1153", "130", "1153", "1153"), settled(LifeDateChoice.MOVE_EVENT) { cell("World", "Witness", "age", "130") })
+    }
+
+    @Test fun anEditedStandardYearIsAskedAboutLikeInTheApp() = runBlocking {
+        assertEquals(listOf("1145", "139", "1145", "1145"), settled(LifeDateChoice.MOVE_EVENT) { cell("작품", "Book", "표준연도", "1284") })
+    }
+
+    @Test fun keepingTheBirthYearUnderANewStandardYearCorrectsTheAge() = runBlocking {
+        assertEquals(listOf("1144", "140", "1144", "1144"), settled(LifeDateChoice.KEEP_DATE) { cell("작품", "Book", "표준연도", "1284") })
+        assertEquals("none", db.characterStateChangeDao().getChangesByField(2, "__std_year_link").single().newValue)
+    }
+
+    /** 어느 쪽이 맞는지 파일이 말하지 않으므로 둘 다 적힌 대로 두고, 정합성 검사가 어긋남을 보여준다. */
+    @Test fun anAgeAndABirthYearThatDisagreeAreBothKept() = runBlocking {
+        assertEquals(listOf("1150", "100", "1150", "1144"), settled(LifeDateChoice.RELEASE) {
+            cell("World", "Witness", "birth_year", "1150")
+            cell("World", "Witness", "age", "100")
+        })
     }
 }

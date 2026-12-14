@@ -102,7 +102,8 @@ class PcBridgeService : Service() {
                 formSaver = CharacterFormSaver(
                     app.database, app.characterRepository, app.universeRepository, app.novelRepository
                 ),
-                filesDir = applicationContext.filesDir
+                filesDir = applicationContext.filesDir,
+                lifeDateText = com.novelcharacter.app.ui.common.LifeDateText(this@PcBridgeService)
             )
 
             val started = BridgeServer(

@@ -43,6 +43,9 @@ object BridgeForm {
     /** 양쪽에서 다르게 고친 항목이 있다는 응답의 `gate` 값. 웹이 이 이름으로 선택 화면을 연다. */
     const val GATE_CONFLICT = "conflict"
 
+    /** 출생·사망 날짜가 사건과 달라지는 저장. 웹의 판정 글자와 같아야 한다. */
+    const val GATE_LIFE_DATES = "lifeDates"
+
     /** 알 수 없는 타입을 웹에 알리는 이름. [FieldType]에는 없는 글자라 충돌하지 않는다. */
     const val TYPE_UNKNOWN = "UNKNOWN"
 

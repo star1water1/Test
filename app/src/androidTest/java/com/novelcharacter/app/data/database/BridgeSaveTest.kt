@@ -6,9 +6,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.novelcharacter.app.data.model.Character
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.CharacterTag
+import com.novelcharacter.app.data.model.EventParticipant
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.FieldType
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
 import com.novelcharacter.app.data.repository.CharacterFormFields
 import com.novelcharacter.app.data.repository.CharacterFormGates
@@ -17,10 +19,13 @@ import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.DefaultFieldTemplateRepository
 import com.novelcharacter.app.data.repository.FactionRepository
 import com.novelcharacter.app.data.repository.FieldValueLibraryRepository
+import com.novelcharacter.app.data.repository.LifeDateChoice
 import com.novelcharacter.app.data.repository.NovelRepository
+import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.UniverseRepository
 import com.novelcharacter.app.pcbridge.BridgeData
 import com.novelcharacter.app.pcbridge.BridgeData.SaveOutcome
+import com.novelcharacter.app.ui.common.LifeDateText
 import com.novelcharacter.app.util.FormMerge.Conflict
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -48,7 +53,8 @@ class BridgeSaveTest {
         bridge = BridgeData(characters, novels, universes, FactionRepository(db),
             CharacterFormGates(db, characters, universes, novels, FieldValueLibraryRepository(db)),
             CharacterFormFields(universes, DefaultFieldTemplateRepository(db)),
-            CharacterFormSaver(db, characters, universes, novels), null)
+            CharacterFormSaver(db, characters, universes, novels), null,
+            LifeDateText(InstrumentationRegistry.getInstrumentation().targetContext))
         db.universeDao().insert(Universe(id = 1, name = "World", code = "world"))
         db.universeDao().insert(Universe(id = 2, name = "Other", code = "other"))
         db.novelDao().insert(Novel(id = 10, title = "Book", universeId = 1, code = "book"))
@@ -169,6 +175,34 @@ class BridgeSaveTest {
         saved(form.save(answers(asked) { "phone" }))
         assertEquals(mapOf(30L to "gold"), values())
         assertEquals(11L, character().novelId)
+    }
+
+    @Test fun aBirthYearThatLeavesItsEventWaitsForAChoice() = runBlocking {
+        db.fieldDefinitionDao().insert(FieldDefinition(id = 23, universeId = 1, key = "birth", name = "birth",
+            type = FieldType.NUMBER.name, config = """{"semanticRole":"birth_year"}"""))
+        val characters = CharacterRepository(db, db.characterDao(), db.characterFieldValueDao(),
+            db.characterStateChangeDao(), db.characterTagDao(), db.characterRelationshipDao(), db.nameBankDao())
+        val event = TimelineEventWriter(db, characters, UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao()),
+            NovelRepository(db, db.novelDao())).save(TimelineEventWriter.Draft(
+            TimelineEvent(year = 1144, description = "Born", eventType = TimelineEvent.TYPE_BIRTH, universeId = 1, code = "born"),
+            listOf(EventParticipant(hero, true)), listOf(10))).eventId
+        suspend fun eventYear() = checkNotNull(db.timelineDao().getEventById(event)).year
+        assertEquals("1144", values()[23])
+
+        val form = open().type(23, "1145").type(22, "knight")
+        val asked = form.save() as SaveOutcome.LifeDates
+        assertEquals(listOf("1144", null), listOf(values()[23], values()[22]))
+        val question = asked.questions.single()
+        val key = question.key
+        assertTrue(asked.text.people(question), "1145" in asked.text.people(question))
+
+        // 모르는 답은 고르지 않은 것과 같다.
+        assertTrue(form.save(JSONObject().put("lifeDates", JSONObject().put(key, "WHATEVER"))) is SaveOutcome.LifeDates)
+        assertEquals(1144, eventYear())
+
+        saved(form.save(JSONObject().put("lifeDates", JSONObject().put(key, LifeDateChoice.MOVE_EVENT.name))))
+        assertEquals(listOf("1145", "knight"), listOf(values()[23], values()[22]))
+        assertEquals(1145, eventYear())
     }
 
     @Test fun aFormWithoutItsOpeningStateIsRefused() = runBlocking {

@@ -393,9 +393,14 @@ class CharacterSaveCoordinator(
                 } else Toast.makeText(appContext, R.string.saved_successfully, Toast.LENGTH_SHORT).show()
                 host.onSaved(receipt.characterId)
             }, onFailure = {
-                if (it is CharacterFormMerger.ChangedMeanwhile) planAgain() else {
-                    showSaveFailed()
-                    abortSave()
+                when (it) {
+                    is CharacterFormMerger.ChangedMeanwhile -> planAgain()
+                    // 사건과 달라지는 날짜를 고르다 닫았다. 저장하지 않은 채 폼으로 돌아간다.
+                    is com.novelcharacter.app.ui.common.LifeDateCancelled -> abortSave()
+                    else -> {
+                        showSaveFailed()
+                        abortSave()
+                    }
                 }
             })
         }
@@ -465,7 +470,9 @@ class CharacterSaveCoordinator(
         val move: ScopeMove,
         /** 판정이 읽은 저장 상태 — 쓰는 순간에도 이대로여야 한다. 폼과 견주지 않는 저장이면 null이다. */
         val stored: CharacterFormMerger.Stored? = null,
-        val keptElsewhere: Int = 0
+        val keptElsewhere: Int = 0,
+        /** 나이와 출생연도를 둘 다 지키기로 해 함께 바꿀 표준연도. */
+        val yearChange: com.novelcharacter.app.data.repository.CharacterFormSaver.YearChange? = null
     ) {
         val targetId: Long get() = if (updating) character.id else -1L
     }
@@ -609,7 +616,7 @@ class CharacterSaveCoordinator(
         // Freeze every form input before leaving the view lifetime. File effects follow commit.
         viewModel.startFormSave {
             val saved = viewModel.persistForm(character, fieldValues, plan.tags, plan.coveredIds, updating,
-                crossUniv, plan.move.leavingUniverse, colorNames, ownerColors,
+                crossUniv, plan.move.leavingUniverse, colorNames, ownerColors, deathLinked, plan.yearChange,
                 beforeWrite = { plan.stored?.let { viewModel.formMerger.requireUnchanged(it) } })
             val deleted = withContext(Dispatchers.IO) {
                 resyncAutoLink()
@@ -618,9 +625,6 @@ class CharacterSaveCoordinator(
                 applyPendingImageDeletes(pendingDeletes)
             }
             syncNameBankLink(saved.id, character.name, nameBankEntryId)
-            // 사망 이력 연동 토글 — **저장 뒤에** 반영한다(신규 캐릭터는 그 전까지 id가 없다.
-            // 같은 근거로 이름은행 링크도 여기 있다). 값이 그대로면 아무것도 하지 않는다.
-            viewModel.applyDeathWhileAliveLink(saved.id, deathLinked)
             CharacterViewModel.FormSaveReceipt(saved.id, deleted, saved.preserved, saved.keptGlobal, plan.keptElsewhere)
         }
     }
@@ -739,7 +743,7 @@ class CharacterSaveCoordinator(
                 fragment.viewLifecycleOwner.lifecycleScope.launch {
                     try {
                         val fieldValues = plan.values.toMutableList()
-                        var stored = plan.stored
+                        var yearChange: com.novelcharacter.app.data.repository.CharacterFormSaver.YearChange? = null
 
                         when (selected) {
                             0 -> {
@@ -763,18 +767,14 @@ class CharacterSaveCoordinator(
                                 if (idx >= 0) fieldValues[idx] = newVal else fieldValues.add(newVal)
                             }
                             2 -> {
-                                // 기준연도 변경 (둘 다 유지) + 다른 캐릭터 일괄 재계산
-                                viewModel.applyStandardYearChange(
-                                    conflict.novelId,
-                                    conflict.currentStdYear,
-                                    conflict.suggestedStdYear
+                                // 기준연도 변경 (둘 다 유지) — 다른 캐릭터의 재계산까지 이 저장과 한 번에 쓴다.
+                                yearChange = com.novelcharacter.app.data.repository.CharacterFormSaver.YearChange(
+                                    conflict.novelId, conflict.suggestedStdYear
                                 )
-                                // 방금의 재계산은 이 저장이 시킨 것이다 — 다른 곳에서 바뀐 것으로 읽지 않는다.
-                                stored = stored?.let { viewModel.formMerger.read(it.character.id) }
                             }
                         }
 
-                        executeSave(plan.copy(values = fieldValues, stored = stored))
+                        executeSave(plan.copy(values = fieldValues, yearChange = yearChange))
                     } catch (e: Exception) {
                         onSaveThrew(e)
                     }
