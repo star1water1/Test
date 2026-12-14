@@ -20,6 +20,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.databinding.FragmentAssistantBinding
 import com.novelcharacter.app.databinding.ItemAssistantInsightBinding
 import com.novelcharacter.app.ui.character.CharacterViewModel
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import com.novelcharacter.app.util.navigateSafe
 import com.novelcharacter.app.util.notifySuccess
 import com.novelcharacter.app.util.notifyWithAction
@@ -54,6 +55,7 @@ class AssistantFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        showLifeDateQuestions(characterViewModel.lifeDates)
 
         binding.insightRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.insightRecyclerView.adapter = adapter

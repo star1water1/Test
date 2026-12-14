@@ -6,7 +6,6 @@ import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.repository.CharacterRepository
 import com.novelcharacter.app.data.repository.UniverseRepository
-import org.json.JSONObject
 
 /**
  * Novel의 standardYear가 변경되었을 때,
@@ -23,10 +22,15 @@ class StandardYearSyncHelper(
     /**
      * Novel의 standardYear가 변경되었을 때 호출.
      * 해당 작품의 모든 캐릭터에 대해 연동 규칙에 따라 birthYear 또는 age를 재계산.
+     *
+     * 출생연도가 탄생 사건과 어긋나는지는 보지 않는다 — 부르는 쪽은
+     * [com.novelcharacter.app.data.repository.StandardYearChange]와 엑셀 가져오기다.
+     *
+     * @param except 나이·출생연도가 따로 정해져 있어 다시 셈하지 않을 인물.
      */
-    suspend fun onStandardYearChanged(novel: Novel, oldStdYear: Int?, newStdYear: Int?) {
-        if (newStdYear == null) return
-        val characters = characterRepository.getCharactersByNovelList(novel.id)
+    suspend fun recalculate(novel: Novel, except: Set<Long> = emptySet()) {
+        val newStdYear = novel.standardYear ?: return
+        val characters = characterRepository.getCharactersByNovelList(novel.id).filter { it.id !in except }
         // **세계관 없는 작품도 돈다** — 그 캐스트는 전역 구역의 필드를 쓴다(B-119 확장).
         // 종전 `novel.universeId ?: return`은 그런 작품의 표준연도 변경을 통째로 무시해,
         // 나이·출생연도 연동이 그 작품에서만 죽어 있었다(단일 소스는 아래 한 자리다).
@@ -34,14 +38,11 @@ class StandardYearSyncHelper(
 
         val ageField = fields.find { SemanticRole.fromConfig(it.config) == SemanticRole.AGE }
         val birthYearField = fields.find { SemanticRole.fromConfig(it.config) == SemanticRole.BIRTH_YEAR }
-        if (ageField == null && birthYearField == null) return
+        val deathAgeField = fields.find { SemanticRole.fromConfig(it.config) == SemanticRole.DEATH_AGE }
+        if (ageField == null) return
 
         // 연동 규칙 확인 (세계관 레벨 설정, age 필드의 config에 저장)
-        val linkageRule = ageField?.let {
-            try {
-                JSONObject(it.config).stringOr("linkageRule", StandardYearLink.RULE_AGE_ANCHOR)
-            } catch (_: Exception) { StandardYearLink.RULE_AGE_ANCHOR }
-        } ?: StandardYearLink.RULE_AGE_ANCHOR
+        val linkageRule = StandardYearLink.ruleOf(ageField.config)
 
         // **캐릭터마다 묻지 않는다.** 종전에는 이 루프가 인원마다 이력 한 번(연동 판정)과
         // 값 한 번을 물었고, 아래 `upsert*`가 다시 한 번씩 더 물어 **한 사람에 네 질의**였다.
@@ -58,33 +59,29 @@ class StandardYearSyncHelper(
             if (StandardYearLink.isUnlinkedIn(changes)) continue
             val values = valuesById[character.id].orEmpty()
 
-            val birthYearVal = birthYearField?.let { field ->
-                values.find { it.fieldDefinitionId == field.id }?.value?.toIntOrNull()
+            // 출생연도 칸이 없는 세계관은 출생 이력이 그 값을 든다.
+            val birthYearVal = if (birthYearField != null) {
+                values.find { it.fieldDefinitionId == birthYearField.id }?.value?.trim()?.toIntOrNull()
+            } else {
+                SingletonStateChanges.pick(changes, CharacterStateChange.KEY_BIRTH)?.year?.takeIf { it != 0 }
             }
-            val ageVal = ageField?.let { field ->
-                values.find { it.fieldDefinitionId == field.id }?.value?.toIntOrNull()
-            }
+            val ageVal = values.find { it.fieldDefinitionId == ageField.id }?.value?.trim()?.toIntOrNull()
 
-            when (linkageRule) {
-                StandardYearLink.RULE_AGE_ANCHOR -> {
-                    // age 유지, birthYear 재계산
-                    if (ageVal != null && birthYearField != null) {
-                        val newBirthYear = newStdYear - ageVal
-                        upsertFieldValue(character.id, birthYearField.id, newBirthYear.toString(), values)
-                        upsertStateChange(
-                            character.id, CharacterStateChange.KEY_BIRTH, newBirthYear, null, null, changes
-                        )
-                    }
+            if (ageVal != null && linkageRule == StandardYearLink.RULE_AGE_ANCHOR) {
+                // age 유지, birthYear 재계산
+                val newBirthYear = newStdYear - ageVal
+                if (birthYearField != null) {
+                    upsertFieldValue(character.id, birthYearField.id, newBirthYear.toString(), values)
                 }
-                StandardYearLink.RULE_BIRTH_ANCHOR -> {
-                    // birthYear 유지, age 재계산
-                    if (birthYearVal != null && ageField != null) {
-                        val newAge = newStdYear - birthYearVal
-                        upsertFieldValue(
-                            character.id, ageField.id, if (newAge >= 0) newAge.toString() else "", values
-                        )
-                    }
+                upsertStateChange(character.id, CharacterStateChange.KEY_BIRTH, newBirthYear, null, null, changes)
+                val deathYear = SingletonStateChanges.pick(changes, CharacterStateChange.KEY_DEATH)?.year
+                if (deathAgeField != null) SemanticDeathAge.ageAt(newBirthYear, deathYear)?.let {
+                    upsertFieldValue(character.id, deathAgeField.id, it.toString(), values)
                 }
+            } else if (birthYearVal != null) {
+                // birthYear 유지, age 재계산 — 지킬 나이가 아직 없는 인물도 이 길로 나이를 얻는다.
+                val newAge = newStdYear - birthYearVal
+                upsertFieldValue(character.id, ageField.id, if (newAge >= 0) newAge.toString() else "", values)
             }
         }
     }
@@ -151,7 +148,7 @@ class StandardYearSyncHelper(
         day: Int?,
         changes: List<CharacterStateChange>
     ) {
-        val existing = changes.find { it.fieldKey == fieldKey }
+        val existing = SingletonStateChanges.pick(changes, fieldKey)
         if (existing != null) {
             val effectiveYear = if (year != 0) year else existing.year
             characterRepository.updateStateChange(

@@ -136,6 +136,7 @@ header select { width:auto; min-width:220px; max-width:420px; }
 .notice h3 { margin:0 0 6px; font-size:14px; }
 .notice ul { margin:6px 0 8px 18px; padding:0; }
 .notice .pick { border:1px solid var(--warn); border-radius:6px; margin:8px 0; padding:6px 10px; }
+.notice .pick legend, .notice .pick .desc { white-space:pre-line; }
 .notice .pick label { display:flex; gap:8px; align-items:baseline; padding:4px 0; cursor:pointer; }
 .notice .pick .side { flex:none; min-width:3.5em; font-weight:600; }
 .notice .pick .val { white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -600,12 +601,45 @@ function conflictBox(items) {
   return n;
 }
 
+// 출생·사망 날짜가 사건과 달라지는 저장. 처음에는 아무것도 골라져 있지 않고, 모두 골라야 저장할 수 있다.
+function lifeDateBox(questions) {
+  var picks = {};
+  var n = noticeBox('이 인물의 날짜는 탄생·사망 사건이 정합니다. 이대로 저장하면 둘이 달라지므로 어떻게 할지 골라 주십시오.', [
+    { label:'고른 대로 저장', primary:true, run:function () {
+        state.resolve.lifeDates = picks; submit(false); } },
+    { label:'돌아가기', run:function () { n.remove(); } }
+  ]);
+  var save = n.querySelector('.primary');
+  save.disabled = true;
+  questions.forEach(function (q, i) {
+    var set = el('fieldset', { class:'pick' });
+    set.appendChild(el('legend', null, q.people));
+    set.appendChild(el('p', { class:'desc' }, q.events));
+    q.choices.forEach(function (c) {
+      var row = el('label');
+      var r = el('input', { type:'radio', name:'life_' + i });
+      r.disabled = !c.enabled;
+      r.addEventListener('change', function () {
+        picks[q.key] = c.value;
+        save.disabled = questions.some(function (x) { return !picks[x.key]; });
+      });
+      row.appendChild(r);
+      row.appendChild(el('span', { class:'val' }, c.title + '\n' + c.effect));
+      set.appendChild(row);
+    });
+    n.insertBefore(set, n.lastChild);
+  });
+  return n;
+}
+
 function showGate(body) {
   var box = document.getElementById('editor');
   var n;
   clearGate();
   if (body.gate === 'conflict') {
     n = conflictBox(body.items);
+  } else if (body.gate === 'lifeDates') {
+    n = lifeDateBox(body.questions);
   } else if (body.gate === 'restricted') {
     var list = el('ul');
     (body.violations || []).forEach(function (v) {

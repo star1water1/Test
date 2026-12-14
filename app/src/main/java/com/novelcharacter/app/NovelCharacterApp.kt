@@ -634,6 +634,9 @@ class NovelCharacterApp : Application() {
                     val helper = com.novelcharacter.app.util.SemanticFieldSyncHelper(
                         characterRepository, universeRepository, novelRepository
                     )
+                    val guard = com.novelcharacter.app.data.repository.LifeDateGuard(
+                        database, characterRepository, universeRepository, novelRepository
+                    )
                     // 값은 **한 번에** 뜬다 — 무소속이 수백일 수 있고, 캐릭터마다 물으면
                     // 그 수만큼 질의가 늘어난다(받쳐주는 확장성). 통로는 저장소 공통이다.
                     val valuesById = characterRepository.getValuesForCharacters(ids)
@@ -641,7 +644,15 @@ class NovelCharacterApp : Application() {
                     for (id in ids) {
                         val values = valuesById[id].orEmpty()
                         if (values.isEmpty()) continue
-                        helper.syncFieldToStateChange(id, null, values)
+                        try {
+                            guard.run(listOf(id), com.novelcharacter.app.data.repository.LifeDateAnswers()) {
+                                helper.syncFieldToStateChange(id, null, values)
+                            }
+                        } catch (_: com.novelcharacter.app.data.repository.LifeDateUnresolved) {
+                            // 값이 말하는 날짜가 탄생·사망 사건과 다르다. 어느 쪽이 맞는지는 여기서 정하지 않는다 —
+                            // 그 인물을 다시 저장할 때 화면이 묻는다.
+                            android.util.Log.i("NovelCharacterApp", "Semantic backfill left character $id as it was")
+                        }
                     }
                 }
                 prefs.edit().putBoolean("unclassified_semantic_backfilled", true).apply()

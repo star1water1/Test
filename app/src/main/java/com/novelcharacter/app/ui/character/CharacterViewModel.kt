@@ -5,8 +5,11 @@ import com.novelcharacter.app.ai.FieldSuggestionReviewState
 import com.novelcharacter.app.ai.NarrativeReviewState
 import com.novelcharacter.app.ai.NarrativeFieldAiWriter
 import com.novelcharacter.app.ai.CharacterFieldAiSuggester
+import com.novelcharacter.app.ui.common.LifeDateCancelled
+import com.novelcharacter.app.ui.common.LifeDatePrompt
 import com.novelcharacter.app.ui.common.ReviewSlot
 import com.novelcharacter.app.ui.common.ReviewLiveData
+import com.novelcharacter.app.ui.common.inViewModelScope
 import androidx.lifecycle.*
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
@@ -15,6 +18,9 @@ import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
 import com.novelcharacter.app.util.toastAndLogResult
 import com.novelcharacter.app.data.repository.CharacterRepository
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateGuard
+import com.novelcharacter.app.data.repository.StandardYearChange
 import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.NameBankLinkOutcome
@@ -60,7 +66,6 @@ import com.novelcharacter.app.data.model.BirthdayCharacterItem
 import com.novelcharacter.app.util.BirthdayHelper
 import com.novelcharacter.app.ui.timeline.EventSaveNotice
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
-import com.novelcharacter.app.util.StandardYearSyncHelper
 import android.util.Log
 import androidx.room.InvalidationTracker
 import androidx.room.withTransaction
@@ -147,6 +152,12 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     /** 사건의 저장·이동·삭제 — 연표와 캐릭터 화면이 같은 클래스를 쓴다. */
     private val eventWriter = TimelineEventWriter(app.database, characterRepository, universeRepository, novelRepository)
 
+    private val lifeDateGuard = LifeDateGuard(app.database, characterRepository, universeRepository, novelRepository)
+    private val standardYears = StandardYearChange(app.database, characterRepository, universeRepository, novelRepository)
+
+    /** 폼·이력·교정이 바꾸는 출생·사망 날짜가 사건과 어긋날 때의 질문. */
+    val lifeDates = LifeDatePrompt()
+
     val allCharacters: LiveData<List<Character>> = characterRepository.allCharacters
     val allNovels: LiveData<List<Novel>> = novelRepository.allNovels
 
@@ -190,8 +201,12 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         coveredIds: Set<Long>, updating: Boolean, crossUniverseId: Long?, leavingUniverse: Boolean,
         colorNames: Map<Long, Map<String, String>> = emptyMap(),
         ownerColors: List<com.novelcharacter.app.util.color.OwnerColorEdits.Edit> = emptyList(),
-        beforeWrite: suspend () -> Unit = {}) =
-        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors, beforeWrite)
+        deathLinked: Boolean? = null,
+        yearChange: com.novelcharacter.app.data.repository.CharacterFormSaver.YearChange? = null,
+        beforeWrite: suspend () -> Unit = {}) = lifeDates.resolving { answers ->
+        formSaver.save(character, values, tags, coveredIds, updating, crossUniverseId, leavingUniverse, colorNames, ownerColors,
+            answers, deathLinked, yearChange, beforeWrite)
+    }
 
     /** AI에 함께 전할 시점 기록의 사정. null은 조회 실패다 — '없음'과 가른다. */
     internal suspend fun getRecordNotes(characterId: Long): com.novelcharacter.app.data.repository.ProfileRecordNotes? = try {
@@ -2213,33 +2228,6 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         fields: List<com.novelcharacter.app.data.model.FieldDefinition>
     ): Boolean = semanticSyncHelper.isDeathWhileAliveLinked(characterId, fields)
 
-    /**
-     * 폼이 그린 토글을 **저장 뒤에** 반영한다 (요청 ③④).
-     *
-     * **저장 뒤인 근거는 [CharacterSaveCoordinator.syncNameBankLink]와 같다** — 신규 캐릭터는
-     * 그 전까지 id가 없어 걸 자리가 없다. 그래서 값·본체가 들어간 다음 토글을 적고, 켬이면
-     * 동기화를 한 번 더 돌려 그 자리에서 이력이 서게 한다.
-     *
-     * **값이 그대로면 아무것도 하지 않는다** — 흔한 경로가 그쪽이고(토글을 건드리지 않은
-     * 저장), 그때 동기화를 또 돌리면 모든 저장이 질의를 두 벌 친다.
-     *
-     * @param linked 폼의 토글 값. `null`이면 토글이 없었다(사망연도 필드가 폼에 없거나 설정이 끔).
-     */
-    suspend fun applyDeathWhileAliveLink(characterId: Long, linked: Boolean?) {
-        if (linked == null || characterId <= 0) return
-        val universeId = getUniverseIdForCharacter(characterId)
-        val fields = universeRepository.getFieldsForCharacterScope(universeId)
-        if (semanticSyncHelper.isDeathWhileAliveLinked(characterId, fields) == linked) return
-        semanticSyncHelper.setDeathWhileAliveLinked(characterId, linked)
-        if (linked) {
-            // 켬은 **다음 동기화가** 이력을 세운다 — 여기서 그 한 번을 돌린다.
-            // (끔은 [SemanticFieldSyncHelper.setDeathWhileAliveLinked]가 이미 자동 등록분을 거뒀다.)
-            semanticSyncHelper.syncFieldToStateChange(
-                characterId, fields, characterRepository.getValuesByCharacterList(characterId)
-            )
-        }
-    }
-
     /** restricted 필드의 허용 값 미리보기 (다이얼로그 안내용) */
     suspend fun allowedValuesPreview(fieldDefId: Long, limit: Int = 10): List<String> =
         app.database.fieldValueEntryDao().getByField(fieldDefId).map { it.value }.take(limit)
@@ -2254,71 +2242,6 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         fieldDefIds: Collection<Long>
     ): Map<Long, List<com.novelcharacter.app.data.model.FieldValueEntry>> =
         app.fieldValueLibraryRepository.suggestionsForFields(fieldDefIds)
-
-    suspend fun saveAllFieldValues(characterId: Long, values: List<CharacterFieldValue>) {
-        characterRepository.saveAllFieldValues(characterId, values)
-        // **무소속도 동기화한다** — `null`은 전역 구역이라는 뜻이다(B-119 확장).
-        // 종전의 `if (universeId != null)` 가드가 무소속 캐릭터를 통째로 빼고 있었다.
-        semanticSyncHelper.syncFieldToStateChange(
-            characterId, getUniverseIdForCharacter(characterId), values
-        )
-    }
-
-    /** @return 폼이 커버하지 않아 보존된 필드값 개수 (N2 — 호출부가 고지에 쓴다) */
-    suspend fun updateCharacterWithFields(
-        character: Character,
-        values: List<CharacterFieldValue>,
-        coveredFieldDefinitionIds: Set<Long>? = null
-    ): Int {
-        val preserved = characterRepository.updateCharacterWithFields(
-            character, values, coveredFieldDefinitionIds
-        )
-        // **폼이 그린 칸의 범위를 함께 넘긴다** — 그 안에서 빈 채로 돌아온 시맨틱 필드는
-        // *사용자가 비운 것*이다(값 저장 규약이 이미 그렇게 읽는다). 안 넘기면 생일을
-        // 지워도 `__birth`가 남아 알림·홈 배너·위젯이 계속 울린다.
-        //
-        // **무소속(`universeId == null`)도 지난다** — 전역 구역의 필드로 돈다. 종전 가드가
-        // 그 캐릭터들을 빼고 있어, 무소속에서는 생일을 *적어도* `__birth`가 안 생기고
-        // *지워도* 남았다(양쪽 다 이 한 자리에 걸려 있었다).
-        semanticSyncHelper.syncFieldToStateChange(
-            character.id, getUniverseIdForCharacter(character.id), values,
-            clearableFieldIds = coveredFieldDefinitionIds
-        )
-        return preserved
-    }
-
-    /**
-     * 세계관을 떠나 무소속이 되는 저장 (B-128 반대 방향).
-     *
-     * 세력 소속·스냅샷을 건드리지 않는 것이 [updateCharacterAcrossUniverse]와 다른 점이다 —
-     * 이탈은 이동이 아니고, 확정이 정한 것은 값의 처분뿐이다.
-     *
-     * **시맨틱 동기화는 이탈 뒤에도 돈다 — 무소속에는 전역 구역이 있다**(B-119 확장).
-     * 종전 주석은 *"세계관 스코프가 있어야 성립하므로 부르지 않는다"*였는데, 그 전제가 낡았다.
-     * 이탈은 값을 전역 필드로 **이관하므로**(`GlobalScopeFieldMove`), 이관 뒤의 값이 곧
-     * 이 캐릭터의 현재 사실이고 파생 이력은 그 값에서 나와야 한다.
-     *
-     * ⚠️ **여기서는 *비움*을 판정하지 않는다**(`clearableFieldIds`를 넘기지 않는다). 폼이 그린
-     * 칸의 id는 **떠나기 전 세계관의 것**이고 값은 방금 전역 필드로 옮겨 갔으므로, 그대로
-     * 넘기면 [SemanticClearPlan]이 교집합을 못 찾아 아무 판정도 못 한다 — 넘기는 시늉만 된다.
-     * 그래서 이 경로는 **세우기만 한다.** 남은 자리: 이탈 저장에서 생일을 함께 비우면 `__birth`가
-     * 남는다(형제 [updateCharacterWithFields]는 그것을 막는다). 옮긴 id를 저장소가 돌려주면
-     * 그때 닫을 수 있다.
-     *
-     * @return 이어 준 수 · 보관한 수 · 폼 밖이라 보존된 수 — 호출부가 고지에 쓴다.
-     */
-    suspend fun updateCharacterLeavingUniverse(
-        character: Character,
-        values: List<CharacterFieldValue>,
-        coveredFieldDefinitionIds: Set<Long>?
-    ): com.novelcharacter.app.data.repository.CharacterRepository.LeaveUniverseResult {
-        val result =
-            characterRepository.updateCharacterLeavingUniverse(character, values, coveredFieldDefinitionIds)
-        // 이관된 **최종 값**으로 돈다 — 넘겨받은 `values`는 옛 세계관 필드를 가리킨다.
-        val stored = characterRepository.getValuesByCharacterList(character.id)
-        semanticSyncHelper.syncFieldToStateChange(character.id, null, stored)
-        return result
-    }
 
     private suspend fun getUniverseIdForCharacter(characterId: Long): Long? {
         val character = characterRepository.getCharacterById(characterId) ?: return null
@@ -2337,21 +2260,6 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun countCrossUniverseLoss(characterId: Long, newUniverseId: Long) =
         characterRepository.countCrossUniverseLoss(characterId, newUniverseId)
 
-    /**
-     * 편집화면에서 다른 세계관으로 이동 저장. 같은 이름 필드는 이관, 대응 없는 값·세력은 스냅샷(되돌리기) 후 제거.
-     * 저장된 최종 값으로 시맨틱 필드 동기화까지 정규 경로로 수행한다.
-     */
-    suspend fun updateCharacterAcrossUniverse(
-        character: Character,
-        values: List<CharacterFieldValue>,
-        newUniverseId: Long
-    ): com.novelcharacter.app.data.repository.UniverseMoveCounts {
-        val counts = characterRepository.updateCharacterAcrossUniverse(character, values, newUniverseId)
-        val stored = characterRepository.getValuesByCharacterList(character.id)
-        semanticSyncHelper.syncFieldToStateChange(character.id, newUniverseId, stored)
-        return counts
-    }
-
     // ===== 나이-출생연도 불일치 감지 =====
 
     /**
@@ -2366,18 +2274,6 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         fieldValues: List<CharacterFieldValue>
     ): AgeLinkageConflict? = formGates.detectAgeLinkageConflict(novelId, characterId, fieldValues)
 
-    /**
-     * 기준연도 변경 옵션 선택 시: novel.standardYear 업데이트 + 다른 캐릭터 일괄 재계산.
-     */
-    suspend fun applyStandardYearChange(novelId: Long, oldStdYear: Int, newStdYear: Int) {
-        val novel = novelRepository.getNovelById(novelId) ?: return
-        val updatedNovel = novel.copy(standardYear = newStdYear)
-        novelRepository.updateNovel(updatedNovel)
-        standardYearSyncHelper.onStandardYearChanged(updatedNovel, oldStdYear, newStdYear)
-    }
-
-    private val standardYearSyncHelper = StandardYearSyncHelper(characterRepository, universeRepository)
-
     // ===== 어시스턴트 교정(Phase A2) — 저장된 캐릭터를 정규 경로로 그 자리에서 고친다 =====
 
     /** 나이-출생연도 교정 선택지(편집화면 다이얼로그의 라디오 순서와 동일: 0/1/2). */
@@ -2391,30 +2287,32 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
         formGates.detectAgeLinkageConflictForCharacter(characterId)
 
     /**
-     * 모순을 사용자가 고른 방식으로 교정한다. 편집화면과 동일 규칙을 정규 메서드로만 반영:
-     * 출생/나이 변경은 [saveAllFieldValues](내부에서 semanticSync 실행), 기준연도 변경은
-     * [applyStandardYearChange](작품 전체 재계산). 직접 sync를 손대지 않아 편집 경로와 로직이 일치한다.
+     * 모순을 사용자가 고른 방식으로 교정한다. 출생·나이는 값과 이력을 함께 고치고, 기준연도는 작품 편집과 같은
+     * 명령([StandardYearChange])으로 바꾼다. 어느 쪽이든 탄생 사건과 어긋나면 답을 받은 뒤에 저장한다.
+     *
+     * 뷰모델 수명에서 돈다 — 화면이 다시 만들어져도 묻던 것과 쓰던 것이 끊기지 않는다.
      */
-    suspend fun resolveAgeLinkage(characterId: Long, conflict: AgeLinkageConflict, choice: AgeResolution) {
-        // 단일 트랜잭션 — 필드 저장/시맨틱 동기화, 기준연도 변경 시 작품 전체 재계산이 원자적으로 커밋된다.
-        // 어시스턴트 교정이 프래그먼트 스코프에서 실행돼 중간 취소돼도 부분 적용으로 캐스트가 어긋나지 않게(P1-B).
-        app.database.withTransaction {
+    suspend fun resolveAgeLinkage(characterId: Long, conflict: AgeLinkageConflict, choice: AgeResolution) = inViewModelScope {
+        lifeDates.resolving { answers ->
             when (choice) {
-                AgeResolution.BIRTH_YEAR -> {
-                    val values = characterRepository.getValuesByCharacterList(characterId).toMutableList()
-                    upsertFieldValueInList(values, characterId, conflict.birthYearFieldId, conflict.suggestedBirthYear.toString())
-                    saveAllFieldValues(characterId, values)
-                }
-                AgeResolution.AGE -> {
-                    val values = characterRepository.getValuesByCharacterList(characterId).toMutableList()
-                    upsertFieldValueInList(values, characterId, conflict.ageFieldId, conflict.expectedAge.toString())
-                    saveAllFieldValues(characterId, values)
-                }
-                AgeResolution.STANDARD_YEAR -> {
-                    applyStandardYearChange(conflict.novelId, conflict.currentStdYear, conflict.suggestedStdYear)
-                }
+                AgeResolution.BIRTH_YEAR ->
+                    fixLifeValue(characterId, conflict.birthYearFieldId, conflict.suggestedBirthYear, answers)
+                AgeResolution.AGE -> fixLifeValue(characterId, conflict.ageFieldId, conflict.expectedAge, answers)
+                AgeResolution.STANDARD_YEAR -> novelRepository.getNovelById(conflict.novelId)?.let { novel ->
+                    standardYears.save(novel.copy(standardYear = conflict.suggestedStdYear), answers) {}
+                } ?: Unit
             }
         }
+    }
+
+    private suspend fun fixLifeValue(characterId: Long, fieldId: Long, value: Int, answers: LifeDateAnswers) {
+        lifeDateGuard.run(listOf(characterId), answers) {
+            val values = characterRepository.getValuesByCharacterList(characterId).toMutableList()
+            upsertFieldValueInList(values, characterId, fieldId, value.toString())
+            characterRepository.saveAllFieldValues(characterId, values, runPostCommit = false)
+            transactionSync().syncFieldToStateChange(characterId, getUniverseIdForCharacter(characterId), values)
+        }
+        characterRepository.finishFormSave(characterId, pruneMoveBackup = false)
     }
 
     private fun upsertFieldValueInList(
@@ -2470,37 +2368,43 @@ class CharacterViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun getChangesByCharacterList(characterId: Long): List<CharacterStateChange> =
         characterRepository.getChangesByCharacterList(characterId)
 
-    fun insertStateChange(change: CharacterStateChange) = viewModelScope.launch {
-        try {
-            characterRepository.insertStateChange(change)
-            syncStateChangeToField(change)
-            reportResult(_result, OpResult.success(OpResult.CAT_CHARACTER,
-                app.getString(R.string.result_state_change_added)))
-        } catch (e: Exception) {
-            Log.e("CharacterViewModel", "Failed to insert state change", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_CHARACTER,
-                app.getString(R.string.result_state_change_add_failed), e.message))
-        }
-    }
+    fun insertStateChange(change: CharacterStateChange) = saveStateChange(
+        change, R.string.result_state_change_added, R.string.result_state_change_add_failed
+    ) { characterRepository.insertStateChange(change) }
 
-    fun updateStateChange(change: CharacterStateChange) = viewModelScope.launch {
-        try {
-            characterRepository.updateStateChange(change)
-            syncStateChangeToField(change)
-            reportResult(_result, OpResult.success(OpResult.CAT_CHARACTER,
-                app.getString(R.string.result_state_change_updated)))
-        } catch (e: Exception) {
-            Log.e("CharacterViewModel", "Failed to update state change", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_CHARACTER,
-                app.getString(R.string.result_state_change_update_failed), e.message))
+    fun updateStateChange(change: CharacterStateChange) = saveStateChange(
+        change, R.string.result_state_change_updated, R.string.result_state_change_update_failed
+    ) { characterRepository.updateStateChange(change) }
+
+    /** 이력과 거기서 나오는 필드값을 함께 저장한다. 출생·사망 이력은 사건 날짜와도 견준다. */
+    private fun saveStateChange(change: CharacterStateChange, done: Int, failed: Int, write: suspend () -> Unit) =
+        viewModelScope.launch {
+            try {
+                lifeDates.resolving { answers ->
+                    lifeDateGuard.run(listOf(change.characterId), answers) {
+                        write()
+                        syncStateChangeToField(change)
+                    }
+                }
+                reportResult(_result, OpResult.success(OpResult.CAT_CHARACTER, app.getString(done)))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: LifeDateCancelled) {
+                // 고르지 않고 닫았다 — 바뀐 것이 없다.
+            } catch (e: Exception) {
+                Log.e("CharacterViewModel", "Failed to save state change", e)
+                reportResult(_result, OpResult.failure(OpResult.CAT_CHARACTER, app.getString(failed), e.message))
+            }
         }
-    }
 
     private suspend fun syncStateChangeToField(change: CharacterStateChange) {
         if (change.fieldKey != CharacterStateChange.KEY_BIRTH && change.fieldKey != CharacterStateChange.KEY_DEATH) return
         val universeId = getUniverseIdForCharacter(change.characterId) ?: return
-        semanticSyncHelper.syncStateChangeToField(change.characterId, universeId, change)
+        transactionSync().syncStateChangeToField(change.characterId, universeId, change)
     }
+
+    /** 트랜잭션 안에서 쓰는 인스턴스. 화면과 나눠 쓰면 잠금을 쥔 쪽이 서로의 트랜잭션을 기다린다. */
+    private fun transactionSync() = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
 
     fun deleteStateChange(change: CharacterStateChange) = viewModelScope.launch {
         try {

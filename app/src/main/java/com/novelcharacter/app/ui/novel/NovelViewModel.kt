@@ -11,12 +11,17 @@ import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.R
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.repository.NovelFieldValueMerge
+import com.novelcharacter.app.data.repository.StandardYearChange
 import com.novelcharacter.app.data.model.RecentActivity
-import com.novelcharacter.app.util.StandardYearSyncHelper
+import com.novelcharacter.app.ui.common.LifeDateCancelled
+import com.novelcharacter.app.ui.common.LifeDatePrompt
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.UnassignedFilter
 import com.novelcharacter.app.util.reportResult
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 class NovelViewModel(application: Application) : AndroidViewModel(application) {
@@ -27,7 +32,10 @@ class NovelViewModel(application: Application) : AndroidViewModel(application) {
     private val universeRepository = app.universeRepository
     private val characterRepository = app.characterRepository
     private val recentActivityDao = app.recentActivityDao
-    private val standardYearSyncHelper = StandardYearSyncHelper(characterRepository, universeRepository)
+    private val standardYears = StandardYearChange(db, characterRepository, universeRepository, novelRepository)
+
+    /** 표준연도가 옮긴 출생연도와 탄생 사건이 어긋날 때의 질문. */
+    val lifeDates = LifeDatePrompt()
     val allNovels: LiveData<List<Novel>> = novelRepository.allNovels
 
     // 데이터 처리 결과 알림 채널 (변수 제어: 모든 의미있는 조작 결과 통보)
@@ -83,28 +91,41 @@ class NovelViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 작품과 필드값을 저장한다. 표준연도가 달라졌으면 캐스트의 나이·출생연도도 같은 저장에서 다시 맞춘다.
+     *
+     * @return 저장됐으면 true. 편집 창은 이것을 기다렸다가 닫는다 — 어긋난 날짜를 고르다 그만두거나 저장에
+     *   실패했을 때 적던 것이 창과 함께 사라지지 않게 한다.
+     */
     fun updateNovel(
         novel: Novel,
         fieldSubmission: NovelFieldValueMerge.Submission? = null
-    ) = viewModelScope.launch {
+    ): Deferred<Boolean> = viewModelScope.async {
         try {
-            var preservedFieldValues = 0
-            db.withTransaction {
-                novelRepository.updateNovel(novel)
-                if (fieldSubmission != null) {
-                    preservedFieldValues =
-                        NovelFieldValueMerge.saveWithinCover(db.novelFieldValueDao(), novel.id, fieldSubmission)
+            suspend fun saveFields(): Int = fieldSubmission?.let {
+                NovelFieldValueMerge.saveWithinCover(db.novelFieldValueDao(), novel.id, it)
+            } ?: 0
+            val preservedFieldValues = if (novelRepository.getNovelById(novel.id)?.standardYear == novel.standardYear) {
+                db.withTransaction {
+                    novelRepository.updateNovel(novel)
+                    saveFields()
                 }
-            }
+            } else lifeDates.resolving { answers -> standardYears.save(novel, answers) { saveFields() } }
             if (fieldSubmission != null) app.fieldValueLibraryRepository.harvestForNovel(novel.id)
             reportResult(_result, OpResult.success(OpResult.CAT_NOVEL,
                 app.getString(R.string.result_novel_updated, novel.title)))
             // 폼이 렌더하지 못해 보존된 값은 '존재를 알 수 없는 데이터'가 되지 않게 알린다(원칙 04)
             notifyPreservedNovelFieldValues(preservedFieldValues)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: LifeDateCancelled) {
+            false
         } catch (e: Exception) {
             Log.e("NovelViewModel", "Failed to update novel", e)
             reportResult(_result, OpResult.failure(OpResult.CAT_NOVEL,
                 app.getString(R.string.result_novel_update_failed), e.message))
+            false
         }
     }
 
@@ -321,17 +342,6 @@ class NovelViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun getCharactersWithImages(novelId: Long): List<com.novelcharacter.app.data.model.Character> {
         return characterRepository.getCharactersByNovelList(novelId).filter { char ->
             char.imagePaths.isNotBlank() && char.imagePaths != "[]"
-        }
-    }
-
-    fun onStandardYearChanged(novel: Novel, oldStdYear: Int?, newStdYear: Int?) = viewModelScope.launch {
-        try {
-            standardYearSyncHelper.onStandardYearChanged(novel, oldStdYear, newStdYear)
-            // 성공은 작품 저장 알림에 포함 — 실패만 별도 통보 (캐릭터 나이 파급 실패 방지)
-        } catch (e: Exception) {
-            Log.e("NovelViewModel", "Failed to sync standard year change", e)
-            reportResult(_result, OpResult.failure(OpResult.CAT_NOVEL,
-                app.getString(R.string.result_novel_stdyear_sync_failed), e.message))
         }
     }
 

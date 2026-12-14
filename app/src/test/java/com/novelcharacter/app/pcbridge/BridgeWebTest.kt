@@ -146,6 +146,7 @@ class BridgeWebTest {
     @Test
     fun conflictGateAndFieldPrefix_matchTheServer() {
         assertTrue(BridgeWeb.JS.contains("body.gate === '" + BridgeForm.GATE_CONFLICT + "'"))
+        assertTrue(BridgeWeb.JS.contains("body.gate === '" + BridgeForm.GATE_LIFE_DATES + "'"))
         assertTrue(BridgeWeb.JS.contains("key.indexOf('" + FormMerge.KEY_FIELD + "') === 0"))
         assertTrue(BridgeWeb.JS.contains("key.slice(" + FormMerge.KEY_FIELD.length + ")"))
     }

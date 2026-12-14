@@ -24,6 +24,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.catch
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
 import com.novelcharacter.app.data.repository.TimelineFact
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import com.novelcharacter.app.ui.timeline.EventDetailSheet
 import androidx.lifecycle.lifecycleScope
 import androidx.core.os.bundleOf
@@ -143,6 +144,7 @@ class CharacterDetailFragment : Fragment(), com.novelcharacter.app.ui.timeline.E
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        showLifeDateQuestions(viewModel.lifeDates)
 
         characterId = arguments?.getLong("characterId", -1L) ?: -1L
         appDir = requireContext().filesDir

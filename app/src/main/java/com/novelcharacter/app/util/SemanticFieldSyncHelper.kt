@@ -55,14 +55,18 @@ class SemanticFieldSyncHelper(
      * 창에서 `semanticRole`을 고친 직후 같은 ViewModel로 저장하는 경로가 실재한다 —
      * 무효화를 놓치면 역할 연동이 조용히 옛 정의로 돈다(변수 제어). 루프가 만들어 넘기는
      * 표는 그 노출이 원리적으로 없다.
+     *
+     * @param editedFieldId 이 쓰기가 나이와 출생연도 중 한 칸만 고쳤다면 그 칸. 둘이 표준연도와 맞지 않을 때
+     *   짝을 이 칸에 맞춘다. 없으면 어느 쪽이 맞는지 알 수 없으므로 둘 다 적힌 대로 둔다.
      */
     suspend fun syncFieldToStateChange(
         characterId: Long,
         fields: List<FieldDefinition>,
         values: List<CharacterFieldValue>,
-        clearableFieldIds: Set<Long>? = null
+        clearableFieldIds: Set<Long>? = null,
+        editedFieldId: Long? = null
     ) = syncMutex.withLock {
-        applyFieldsToStateChange(characterId, fields, values, clearableFieldIds)
+        applyFieldsToStateChange(characterId, fields, values, clearableFieldIds, editedFieldId)
     }
 
     /**
@@ -81,7 +85,8 @@ class SemanticFieldSyncHelper(
         characterId: Long,
         fields: List<FieldDefinition>,
         values: List<CharacterFieldValue>,
-        clearableFieldIds: Set<Long>?
+        clearableFieldIds: Set<Long>?,
+        editedFieldId: Long? = null
     ) {
         val fieldMap = fields.associateBy { it.id }
         // **명시가 파생을 이긴다 — 그 판단은 루프 전에 한 번 접는다**([SemanticAlivePrecedence]).
@@ -138,16 +143,24 @@ class SemanticFieldSyncHelper(
         // 어긋남은 [ConsistencyChecker.DeathAgeMismatch]가 말한다).
         val deathAgeDerivation = SemanticDeathAge.derivation(fields, values)
 
+        // **나이 ↔ 출생연도도 같은 이유로 미리 접는다.** 둘이 어긋난 채 두 갈래를 다 지나면 서로의 옛 값으로
+        // 되써서, 고친 값이 사라지거나 두 값이 뒤바뀐다. 이번에 고친 칸을 알면 그 칸만 따르고, 모르면 둘 다
+        // 둔다(어긋남은 [ConsistencyChecker]가 말한다).
+        val ageAndBirthDiffer = ageAndBirthDiffer(characterId, fields, values)
+        val ageLeads = ageAndBirthDiffer && editedFieldId != null && editedFieldId == findFieldByRole(fields, SemanticRole.AGE)?.id
+        val birthLeads = ageAndBirthDiffer && editedFieldId != null && editedFieldId == findFieldByRole(fields, SemanticRole.BIRTH_YEAR)?.id
+
         for (value in values) {
             val field = fieldMap[value.fieldDefinitionId] ?: continue
             val role = SemanticRole.fromConfig(field.config) ?: continue
 
             when (role) {
                 SemanticRole.BIRTH_YEAR -> {
+                    if (ageLeads) continue
                     val year = value.value.trim().toIntOrNull() ?: continue
                     upsertStateChange(characterId, CharacterStateChange.KEY_BIRTH, year, null, null)
                     // standardYear가 있고 연동 활성이면 age 필드도 갱신
-                    syncBirthYearToAge(characterId, year, fields)
+                    if (!ageAndBirthDiffer || birthLeads) syncBirthYearToAge(characterId, year, fields)
                 }
                 SemanticRole.BIRTH_DATE -> {
                     val parts = BirthDateFormat.parse(value.value) ?: continue
@@ -247,6 +260,7 @@ class SemanticFieldSyncHelper(
                     // "사망"·"불명"은 사망연도를 건드리지 않는다(연도 불명 사망을 허용한다).
                 }
                 SemanticRole.AGE -> {
+                    if (ageAndBirthDiffer && !ageLeads) continue
                     // 나이 → 출생연도 역산: birthYear = standardYear - age
                     val age = value.value.trim().toIntOrNull() ?: continue
                     val novel = getNovelForCharacter(characterId) ?: continue
@@ -642,6 +656,19 @@ class SemanticFieldSyncHelper(
     /**
      * 출생연도 변경 시, standardYear가 있고 연동 활성이면 age 필드를 자동 갱신.
      */
+    /** 연동 중인 인물의 나이와 출생연도가 둘 다 적혀 있는데 작품의 표준연도로 셈하면 맞지 않는가. */
+    private suspend fun ageAndBirthDiffer(
+        characterId: Long, fields: List<FieldDefinition>, values: List<CharacterFieldValue>
+    ): Boolean {
+        fun year(role: SemanticRole) = findFieldByRole(fields, role)?.let { field ->
+            values.find { it.fieldDefinitionId == field.id }?.value?.trim()?.toIntOrNull()
+        }
+        val age = year(SemanticRole.AGE) ?: return false
+        val birth = year(SemanticRole.BIRTH_YEAR) ?: return false
+        val standard = getNovelForCharacter(characterId)?.standardYear ?: return false
+        return standard - birth != age && standardYearSyncHelper.isLinked(characterId)
+    }
+
     private suspend fun syncBirthYearToAge(characterId: Long, birthYear: Int, fields: List<FieldDefinition>) {
         val novel = getNovelForCharacter(characterId) ?: return
         val stdYear = novel.standardYear ?: return
