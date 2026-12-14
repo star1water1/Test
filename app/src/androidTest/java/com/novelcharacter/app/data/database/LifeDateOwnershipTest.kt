@@ -349,6 +349,20 @@ class LifeDateOwnershipTest {
         assertEquals(1284 to 1144, standardYear() to eventYear())
     }
 
+    /** 쌍둥이에게는 원래 날짜가 다른 탄생 사건이 하나 더 있다. 날짜를 정하지 않던 그 사건은 끌려가지 않는다. */
+    @Test fun aFollowersEventThatAlreadyDifferedStaysWhereItIs() = runBlocking {
+        val twin = person("Twin")
+        unlink(twin)
+        twins(twin)
+        val legend = born("Legend", twin, year = 1200)
+        db.characterStateChangeDao().getChangesByField(twin, "__birth").single()
+            .let { characters.updateStateChange(it.copy(year = 1144, newValue = "1144")) }
+        val ask = asked { changeYear(1284) }
+        assertEquals(listOf("Born"), ask.questions.single().events.map { it.title })
+        changeYear(1284, ask.all(LifeDateChoice.MOVE_EVENT))
+        assertEquals(listOf(1145, 1145, 1200), listOf(eventYear(), recorded(twin), eventYear(legend)))
+    }
+
     @Test fun anEarlierAnswerDoesNotApplyToANewQuestion() = runBlocking {
         val answers = asked { changeYear(1284) }.all(LifeDateChoice.MOVE_EVENT)
         asked { changeYear(1290, answers) }

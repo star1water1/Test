@@ -243,7 +243,13 @@ class LifeDateGuard(
                         dates[ref.characterId]?.get(key)?.let { LifeEventDates.agrees(it, reached.getValue(ref.eventId)) } == true
                 }.map { it.characterId }
                 followers += moving
-                val following = SqlInChunks.flat(moving.distinct()) { timeline.getSubjectRefsOf(it) }.map { it.eventId }
+                // 그 당사자의 날짜와 원래 다르던 사건은 날짜를 정하지 않으므로 끌고 가지 않는다(설계 7.5).
+                val others = SqlInChunks.flat(moving.distinct()) { timeline.getSubjectRefsOf(it) }
+                val otherEvents = eventsOf(others.map { it.eventId })
+                val following = others.filter { ref ->
+                    val event = otherEvents[ref.eventId]
+                    event != null && dates[ref.characterId]?.get(key)?.let { LifeEventDates.agrees(it, event) } == true
+                }.map { it.eventId }
                 val sameChange = left.filter { it.characterId in changedPeople }.map { it.eventId }
                 next = (following + sameChange).filterTo(HashSet()) { it !in found }
             }
