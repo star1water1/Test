@@ -18,7 +18,6 @@ import com.novelcharacter.app.util.FieldValueResolver
 import com.novelcharacter.app.util.FieldValueTokenizer
 import com.novelcharacter.app.util.GsonTypes
 import com.novelcharacter.app.util.UnassignedHistoryScope
-import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.util.SqlInChunks
 import com.novelcharacter.app.util.color.ColorWordLinks
 import kotlinx.coroutines.CoroutineScope
@@ -39,9 +38,10 @@ import com.novelcharacter.app.util.stringOr
  *   (무효화 폭풍 방지). 갱신 지점: 라이브러리 화면 진입·엑셀 임포트 후·유지보수 잡.
  * - rename/merge/delete 전파는 SQL 정확일치가 아니라 로드→토큰화(trim)→치환→재조합으로
  *   수행한다 — 미trim 잔여 데이터("서울 ")도 함께 정규화하며 그 건수를 보고한다.
- * - 전파는 character_field_values·event_field_values·novel_field_values에 더해
- *   character_state_changes(이력)와
- *   필드 config의 값 리터럴(SELECT options/GRADE grades/시맨틱 aliveValue·deadValue)까지 포함한다.
+ * - 값이 저장된 자리(캐릭터·사건·작품 값, 상태변화 이력, 시점 기록)는 [FieldValuePlaces]만 나열한다 —
+ *   여기서 값 표를 직접 훑지 않는다. 전파는 필드 config의 값 리터럴(SELECT options/GRADE grades/시맨틱
+ *   aliveValue·deadValue)까지 포함한다.
+ * - 미리보기와 실행은 같은 [TokenPlan]을 만든다 — 말한 것과 하는 일이 갈리지 않는다.
  * - deleteEntry(alsoClearData)는 파괴 전 영향 캐릭터를 휴지통에 스냅샷한다.
  */
 class FieldValueLibraryRepository(private val db: AppDatabase) {
@@ -51,7 +51,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     private val charValueDao get() = db.characterFieldValueDao()
     private val eventValueDao get() = db.eventFieldValueDao()
     private val novelValueDao get() = db.novelFieldValueDao()
-    private val stateChangeDao get() = db.characterStateChangeDao()
+    private val places = FieldValuePlaces(db)
 
     // ===== 조회 =====
 
@@ -274,10 +274,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     suspend fun harvestField(fieldDefId: Long) = safely("harvestField") {
         val fd = fieldDao.getFieldById(fieldDefId) ?: return@safely
         if (!FieldValueTokenizer.supportsLibrary(fd)) return@safely
-        val tokens = linkedSetOf<String>()
-        charValueDao.getValuesByFieldDef(fd.id).forEach { tokens.addAll(FieldValueTokenizer.tokenize(fd, it.value)) }
-        eventValueDao.getValuesByFieldDef(fd.id).forEach { tokens.addAll(FieldValueTokenizer.tokenize(fd, it.value)) }
-        novelValueDao.getValuesByFieldDef(fd.id).forEach { tokens.addAll(FieldValueTokenizer.tokenize(fd, it.value)) }
+        val tokens = places.current(listOf(fd.id)).flatMapTo(linkedSetOf()) { FieldValueTokenizer.tokenize(fd, it.text) }
         insertNewTokens(mapOf(fd.id to tokens))
         scheduleRecount(listOf(fd.id))
     }
@@ -294,7 +291,8 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
      *
      * ## 수확의 모집단 — **현재 값 세 표뿐이다** (B-60 · 확정 20번 ㄱ1)
      *
-     * 캐릭터·사건·작품의 **현재** 필드값만 읽는다. **상태변화 이력은 읽지 않는다.**
+     * 캐릭터·사건·작품의 **현재** 필드값만 읽는다([FieldValuePlace.current]). **상태변화 이력과 시점 기록은
+     * 읽지 않는다** — 기록을 따르는 프로필은 그 값이 프로필에 놓이므로 현재 값으로 세어진다.
      *
      * 종전에는 이력도 토큰화해 엔트리를 만들었는데, 집계([recountUsageForFieldsOrThrow])는
      * 처음부터 현재 값 세 표만 셌다 — **수확과 집계가 서로 다른 모집단을 본 것이다.**
@@ -308,8 +306,8 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
      * **대가를 적어 둔다:** 이력에만 있던 값은 이제 카탈로그에 자동으로 오르지 않으므로
      * 자동완성 후보에서도 빠진다. 그것이 이 확정이 고른 쪽이다 — 카탈로그는 *쓰이는 값*의
      * 목록이고, 이력의 값이 필요하면 사용자가 직접 등재한다(자율성 우선). **이력 자체는
-     * 아무것도 잃지 않는다** — 전파(rename/merge/delete)는 `character_state_changes`를
-     * 그대로 대상에 넣으므로 표기를 바꾸면 이력도 함께 따라간다.
+     * 아무것도 잃지 않는다** — 전파(rename/merge/delete)는 이력과 시점 기록을 대상에 넣으므로
+     * 표기를 바꾸면 함께 따라간다.
      */
     suspend fun harvestUniversesOrThrow(universeIds: Set<Long>?) {
         val defs = fieldDao.getAllFieldsAllTypes()
@@ -319,17 +317,9 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         val defsById = defs.associateBy { it.id }
         val tokensByField = HashMap<Long, MutableSet<String>>()
 
-        for (v in charValueDao.getAllValuesList()) {
-            val fd = defsById[v.fieldDefinitionId] ?: continue
-            tokensByField.getOrPut(fd.id) { linkedSetOf() }.addAll(FieldValueTokenizer.tokenize(fd, v.value))
-        }
-        for (v in eventValueDao.getAllValuesList()) {
-            val fd = defsById[v.fieldDefinitionId] ?: continue
-            tokensByField.getOrPut(fd.id) { linkedSetOf() }.addAll(FieldValueTokenizer.tokenize(fd, v.value))
-        }
-        for (v in novelValueDao.getAllValuesList()) {
-            val fd = defsById[v.fieldDefinitionId] ?: continue
-            tokensByField.getOrPut(fd.id) { linkedSetOf() }.addAll(FieldValueTokenizer.tokenize(fd, v.value))
+        for (value in places.current(defsById.keys)) {
+            val fd = defsById.getValue(value.fieldId)
+            tokensByField.getOrPut(fd.id) { linkedSetOf() }.addAll(FieldValueTokenizer.tokenize(fd, value.text))
         }
         insertNewTokens(tokensByField)
         // 수확 범위 **전체**를 예약한다(토큰이 새로 생긴 필드만이 아니다) — 임포트·복원은
@@ -439,23 +429,13 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
 
         val defsById = SqlInChunks.flat(targetIds) { fieldDao.getFieldsByIds(it) }
             .associateBy { it.id }
-        val charValuesByField = SqlInChunks.flat(targetIds) { charValueDao.getValuesByFieldDefs(it) }
-            .groupBy { it.fieldDefinitionId }
-        val eventValuesByField = SqlInChunks.flat(targetIds) { eventValueDao.getValuesByFieldDefs(it) }
-            .groupBy { it.fieldDefinitionId }
-        // 종류가 셋이므로 세 표를 모두 센다 — 한 표를 빠뜨리면 그 종류의 usageCount가 영원히
-        // 0이고 '미사용 정리'가 살아 있는 값을 지우자고 권한다(R-29 · B-60과 같은 부류).
-        val novelValuesByField = SqlInChunks.flat(targetIds) { novelValueDao.getValuesByFieldDefs(it) }
-            .groupBy { it.fieldDefinitionId }
+        val valuesByField = places.current(targetIds).groupBy({ it.fieldId }, { it.text })
 
         val changed = mutableListOf<FieldValueEntry>()
         for (fieldId in targetIds) {
             val fd = defsById[fieldId] ?: continue
             val entries = entriesByField[fieldId] ?: continue
-            val raw = charValuesByField[fieldId].orEmpty().map { it.value } +
-                eventValuesByField[fieldId].orEmpty().map { it.value } +
-                novelValuesByField[fieldId].orEmpty().map { it.value }
-            changed.addAll(recountedEntries(fd, entries, raw))
+            changed.addAll(recountedEntries(fd, entries, valuesByField[fieldId].orEmpty()))
         }
         // 이 자리만 성격이 다르다 — `updateAll`은 `@Update`라 **IN 절이 아니라 문장 묶음**이고,
         // 나누는 이유도 바인드 변수가 아니라 한 번에 실리는 문장 수다. 그럼에도 같은 통로를
@@ -558,7 +538,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         val rewrites = planColorSlotRewrites(old, updated, preview) ?: return false
         // 짝은 값을 다시 쓰기 **전에** 계획한다 — 보이던 키가 바꾸기 전 값에서 나와야 한다(4-1).
         val swap = planColorOverrideSlotSwap(old, preview.edits)
-        if (!applyColorSlotRewrites(old, rewrites)) return false
+        if (!applyColorSlotRewrites(old, rewrites, preview.edits)) return false
         return swap == null || applyColorOverrideSwap(swap)
     }
 
@@ -586,12 +566,10 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         if (charPairs.isEmpty() && eventPairs.isEmpty() && novelPairs.isEmpty()) return null
 
         val remainsFor: Set<Long> = if (charPairs.isEmpty()) emptySet() else
-            scanStateChanges(field).untouched
-                .filter { change ->
-                    com.novelcharacter.app.util.color.ColorValue.parseList(change.newValue, mode)
-                        .any { com.novelcharacter.app.data.model.ColorOverrideKeys.slot(it.slot) in oldSlots }
-                }
-                .mapTo(HashSet()) { it.characterId }
+            places.all(field).unattributedCharacters { text ->
+                com.novelcharacter.app.util.color.ColorValue.parseList(text, mode)
+                    .any { com.novelcharacter.app.data.model.ColorOverrideKeys.slot(it.slot) in oldSlots }
+            }.toSet()
         val now = System.currentTimeMillis()
 
         suspend fun <R : com.novelcharacter.app.data.model.ColorOverrideRow> planOwners(
@@ -715,13 +693,13 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         var detached = 0
         val affected = sortedMapOf<String, String>()
         val rewrites = ArrayList<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>()
-        visitColorValueRows(field) { key, _, value, _ ->
-            val result = edits.apply(value)
+        for (value in places.all(field).values) {
+            val result = edits.apply(value.text)
             renamed += result.renamedCount
             detached += result.detachedCount
-            if (result.renamedCount != 0 || result.detachedCount != 0) affected[key] = value
-            if (result.value != value) {
-                rewrites.add(com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite(key, value, result.value))
+            if (result.renamedCount != 0 || result.detachedCount != 0) affected[value.key] = value.text
+            if (result.value != value.text) {
+                rewrites.add(com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite(value.key, value.text, result.value))
             }
         }
         // Keep the preview small enough for FragmentResult even when it affects a large world.
@@ -732,58 +710,43 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         return ColorSlotImpact(renamed, detached, android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP), rewrites)
     }
 
-    /** Verify every target inside the caller's transaction before touching any row. */
+    /**
+     * Verify every target inside the caller's transaction before touching any row.
+     *
+     * @param edits the rename behind [rewrites]. Copies of a value take their own character's rewritten text first and
+     *   otherwise the same rename; a backup written before the rename was kept with it passes null.
+     */
     internal suspend fun applyColorSlotRewrites(
-        field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
+        field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>,
+        edits: com.novelcharacter.app.util.color.ColorSlotEdits?
     ): Boolean {
-        val writes = prepareColorSlotRewrites(field, rewrites) ?: return false
-        for (write in writes) write()
+        val targets = colorSlotTargets(field, rewrites) ?: return false
+        for ((value, after) in targets) value.write(after)
+        val written = targets.mapNotNull { (value, after) -> value.characterId?.let { (it to value.text) to after } }.toMap()
+        places.follow(field.id, operations = true) { characterId, text ->
+            written[characterId to text] ?: edits?.apply(text)?.value
+        }
         return true
     }
 
     internal suspend fun canApplyColorSlotRewrites(
         field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
-    ): Boolean = prepareColorSlotRewrites(field, rewrites) != null
+    ): Boolean = colorSlotTargets(field, rewrites) != null
 
-    private suspend fun prepareColorSlotRewrites(
+    /** 하나라도 사라졌거나 그 뒤에 고쳐졌으면 null — 이후 편집을 조용히 덮지 않는다. */
+    private suspend fun colorSlotTargets(
         field: FieldDefinition, rewrites: List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>
-    ): List<suspend () -> Unit>? {
+    ): List<Pair<StoredFieldValue, String>>? {
         if (rewrites.isEmpty()) return emptyList()
         val pending = rewrites.associateBy { it.rowKey }
         if (pending.size != rewrites.size) return null
-        val writes = ArrayList<suspend () -> Unit>(pending.size)
-        visitColorValueRows(field) { key, legacyKey, value, save ->
-            val rewrite = pending[key] ?: pending[legacyKey] ?: return@visitColorValueRows
-            if (value == rewrite.before) writes.add { save(rewrite.after) }
-        }
-        return writes.takeIf { it.size == pending.size }
+        return places.all(field).values.mapNotNull { value ->
+            (pending[value.key] ?: pending[value.legacyKey])?.takeIf { it.before == value.text }?.let { value to it.after }
+        }.takeIf { it.size == pending.size }
     }
 
     /**
-     * 키는 값 행의 id가 아니라 "주인"이다. 캐릭터 저장(replaceAllByCharacter)은 값 행을 지우고 새 id로 다시 넣으므로
-     * 행 id를 키로 삼으면 이름 바꾸기 백업이 영영 복원 불가(STALE_COLOR_SLOT_VALUES)가 된다. 필드는 호출마다 하나이고
-     * (주인, 필드)는 유일 색인이라 주인 id만으로 한 행이 정해진다. 덮어쓰기 전 "before 값 일치" 검사는 그대로 둔다.
-     * 두 번째 키(행 id)는 옛 백업을 읽기 위한 것이다. 이력 행은 저장 때 다시 넣지 않으므로 id가 곧 주인이다.
-     */
-    private suspend fun visitColorValueRows(
-        field: FieldDefinition, visit: suspend (String, String, String, suspend (String) -> Unit) -> Unit
-    ) {
-        for (row in charValueDao.getValuesByFieldDef(field.id)) {
-            visit("character-of/${row.characterId}", "character/${row.id}", row.value) { charValueDao.update(row.copy(value = it)) }
-        }
-        for (row in novelValueDao.getValuesByFieldDef(field.id)) {
-            visit("novel-of/${row.novelId}", "novel/${row.id}", row.value) { novelValueDao.update(row.copy(value = it)) }
-        }
-        for (row in eventValueDao.getValuesByFieldDef(field.id)) {
-            visit("event-of/${row.eventId}", "event/${row.id}", row.value) { eventValueDao.update(row.copy(value = it)) }
-        }
-        for (row in scanStateChanges(field).changes) {
-            visit("history/${row.id}", "history/${row.id}", row.newValue) { stateChangeDao.update(row.copy(newValue = it)) }
-        }
-    }
-
-    /**
-     * **자동 색 기억 채우기** — 저장된 색상 값 전부(값 목록·캐릭터·작품·사건·이력)를 훑어, 사전이 답하는 말을
+     * **자동 색 기억 채우기** — 저장된 색상 값 전부(값 목록·캐릭터·작품·사건·이력·시점 기록)를 훑어, 사전이 답하는 말을
      * 기억하게 한다(설계 `docs/color_name_memory_design_2026-12.md` 3장). 화면에 한 번도 그리지 않은 말도
      * 업데이트로 사전이 바뀌기 **전에** 기억해 두기 위함이다. 앱을 켤 때와 가져오기 뒤에 돈다.
      *
@@ -805,7 +768,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 }
             }
             for (entry in entries) ask(entry.value)
-            visitColorValueRows(field) { _, _, value, _ -> ask(value) }
+            for (value in places.all(field).values) ask(value.text)
         }
     }
 
@@ -865,50 +828,42 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             val charOwned = ownedKeys(db.characterColorOverrideDao().getByField(field.id))
             val novelOwned = ownedKeys(db.novelColorOverrideDao().getByField(field.id))
             val eventOwned = ownedKeys(db.eventColorOverrideDao().getByField(field.id))
-            fun rewrite(
-                raw: String, key: String, characterId: Long? = null, history: Boolean = false,
-                owned: Set<Triple<Long, String, String>> = emptySet(), ownerId: Long? = null
-            ): String? {
+            // 이력과 시점 기록은 캐릭터의 짝을 쓴다(11장 ①).
+            fun owned(place: FieldValuePlace) = when (place) {
+                FieldValuePlace.NOVEL -> novelOwned
+                FieldValuePlace.EVENT -> eventOwned
+                FieldValuePlace.CHARACTER, FieldValuePlace.HISTORY, FieldValuePlace.RECORD -> charOwned
+            }
+            /** 바뀐 글과, 이름 대신 들어간 색 코드들. 바뀔 것이 없으면 null. */
+            fun frozen(raw: String, ownerId: Long, owned: Set<Triple<Long, String, String>>): Pair<String, List<String>>? {
                 val parts = com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)
+                val codes = ArrayList<String>()
                 val mapped = parts.map { part ->
-                    if (ownerId != null) {
-                        val slot = if (mode == com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS) {
-                            com.novelcharacter.app.data.model.ColorOverrideKeys.slot(part.slot)
-                        } else ""
-                        val word = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(part.raw)
-                        if (Triple(ownerId, slot, word) in owned) return@map part
-                    }
+                    val slot = if (mode == com.novelcharacter.app.data.model.ColorFieldConfig.Mode.SLOTS) {
+                        com.novelcharacter.app.data.model.ColorOverrideKeys.slot(part.slot)
+                    } else ""
+                    val word = com.novelcharacter.app.data.model.ColorOverrideKeys.wordKey(part.raw)
+                    if (Triple(ownerId, slot, word) in owned) return@map part
                     val rgb = replacement(part.raw) ?: return@map part
-                    total++
-                    characterId?.let(characterIds::add)
                     val code = com.novelcharacter.app.util.color.ColorValue.format(rgb)
-                    if (apply && !history) replacementsByField.getOrPut(field.id) { linkedSetOf() }.add(code)
+                    codes.add(code)
                     part.copy(raw = code)
                 }
-                if (parts == mapped) return null
-                val next = com.novelcharacter.app.util.color.ColorValue.joinList(mapped, mode)
-                signature.add(field.id.toString() + " " + key + " " + raw.length + " " + raw + next)
-                return next
+                return if (codes.isEmpty()) null
+                else com.novelcharacter.app.util.color.ColorValue.joinList(mapped, mode) to codes
             }
-            for (row in charValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "character " + row.id, row.characterId, owned = charOwned, ownerId = row.characterId)
-                if (apply && next != null) charValueDao.update(row.copy(value = next))
+            for (value in places.all(field).values) {
+                val (next, codes) = frozen(value.text, value.ownerId, owned(value.place)) ?: continue
+                total += codes.size
+                value.characterId?.let(characterIds::add)
+                signature.add(field.id.toString() + " " + value.key + " " + value.text.length + " " + value.text + next)
+                if (apply) {
+                    if (value.place.current) replacementsByField.getOrPut(field.id) { linkedSetOf() }.addAll(codes)
+                    value.write(next)
+                }
             }
-            for (row in novelValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "novel " + row.id, owned = novelOwned, ownerId = row.novelId)
-                if (apply && next != null) novelValueDao.update(row.copy(value = next))
-            }
-            for (row in eventValueDao.getValuesByFieldDef(field.id)) {
-                val next = rewrite(row.value, "event " + row.id, owned = eventOwned, ownerId = row.eventId)
-                if (apply && next != null) eventValueDao.update(row.copy(value = next))
-            }
-            for (row in scanStateChanges(field).changes) {
-                // 이력은 캐릭터의 짝을 쓴다(11장 ①).
-                val next = rewrite(
-                    row.newValue, "history " + row.id, row.characterId, history = true,
-                    owned = charOwned, ownerId = row.characterId
-                )
-                if (apply && next != null) stateChangeDao.update(row.copy(newValue = next))
+            if (apply) {
+                places.follow(field.id, operations = true) { characterId, text -> frozen(text, characterId, charOwned)?.first }
             }
         }
         if (replacementsByField.isNotEmpty()) {
@@ -1034,16 +989,12 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     }
 
     data class PropagationReport(
-        val characterValues: Int = 0,
-        val eventValues: Int = 0,
-        val stateChanges: Int = 0,
+        /** 자리마다 바뀌는 값의 수. 시점 기록에는 철회해 둔 기록도 든다 — 다시 살리면 새 표기로 돌아온다. */
+        val counts: Map<FieldValuePlace, Int> = emptyMap(),
         /** 토큰은 같지만 공백 배치가 표준화된 행 수 (별도 고지용) */
         val whitespaceNormalized: Int = 0,
         val configUpdated: Boolean = false,
-        val affectedCharacterIds: List<Long> = emptyList(),
         val snapshottedCharacters: Int = 0,
-        /** 작품 필드값 행 수 (확-3) — 종류가 늘면 합계에도 함께 들어와야 한다 */
-        val novelValues: Int = 0,
         /**
          * **가리지 못해 손대지 않은 미분류 캐릭터** (B-13 · [UnassignedHistoryScope]).
          *
@@ -1052,17 +1003,22 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
          * [total]에 넣지 않는 것이 요점이다: 그 수는 *바뀐 것*을 세는 칸이고 이쪽은 *안 바꾼 것*이다.
          *
          * **수가 아니라 id를 든다** — AI 정리는 병합 여럿의 보고를 누적하는데, 한 캐릭터가
-         * 두 값을 들고 있으면 수를 더하는 순간 같은 사람을 두 번 센다
-         * ([affectedCharacterIds]가 `distinct()`를 쓰는 것과 같은 이유다).
+         * 두 값을 들고 있으면 수를 더하는 순간 같은 사람을 두 번 센다.
          */
         val unattributedHistoryCharacterIds: List<Long> = emptyList(),
         /**
          * 새 말 키에 이미 짝이 있어 **하나만 남긴** 주인의 색 수(설계 4-2). 진 짝은 캐릭터면 편집 직전 백업에 담긴다.
          * [total]에 넣지 않는다 — 값 행이 아니다.
          */
-        val colorOverridesCollapsed: Int = 0
+        val colorOverridesCollapsed: Int = 0,
+        /** 값을 지운 뒤 **남은 기록의 값으로 바뀌는** 프로필 — 지우기가 빈 값으로 끝나지 않는 자리다. */
+        val recalculatedProfiles: List<RecalculatedProfile> = emptyList(),
+        /** 확인창이 보여 준 대상과 변환의 지문 — 실행이 같은 것을 하는지 저장 직전에 견준다. */
+        val signature: String? = null
     ) {
-        val total: Int get() = characterValues + eventValues + stateChanges + novelValues
+        val total: Int get() = counts.values.sum()
+
+        fun count(place: FieldValuePlace): Int = counts[place] ?: 0
 
         /** 고지에 쓰는 수 — 세는 법이 한 자리에만 있어야 화면마다 다른 답이 나오지 않는다(R-51). */
         val unattributedHistoryCharacters: Int get() = unattributedHistoryCharacterIds.size
@@ -1073,6 +1029,11 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         // *여기도 고쳐야 한다*는 것을 아무도 모른다. AI 정리처럼 실제로 누적하는
         // 자리는 자기가 무엇을 세는지 알고 모은다(`AiOrganizeSheet` — id는 집합으로).
     }
+
+    data class RecalculatedProfile(val characterName: String, val before: String, val after: String)
+
+    /** 확인창을 연 뒤에 대상이 달라졌다 — 동의한 것과 다른 일을 하지 않는다. */
+    class StalePropagation : IllegalStateException()
 
     sealed class RenameResult {
         data class Renamed(val report: PropagationReport, val entry: FieldValueEntry) : RenameResult()
@@ -1086,7 +1047,8 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         fd: FieldDefinition,
         entry: FieldValueEntry,
         newValue: String,
-        keepOldAsAlias: Boolean
+        keepOldAsAlias: Boolean,
+        reviewed: PropagationReport? = null
     ): RenameResult {
         val newToken = newValue.trim()
         if (newToken.isEmpty()) return RenameResult.BlankValue
@@ -1101,9 +1063,10 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         var backedUp = 0
         val report = db.withTransaction {
             // 짝은 값을 다시 쓰기 **전에** 옮긴다 — 보이던 키·진 짝의 백업이 바뀌기 전 상태를 봐야 한다.
-            val colors = moveColorOverrides(fd, setOf(entry.value), newToken, trash)
+            val plan = planTokens(fd, setOf(entry.value), newToken, reviewed)
+            val colors = moveColorOverrides(fd, setOf(entry.value), newToken, trash, plan)
             backedUp = colors.snapshottedCharacters
-            val propagation = rewriteTokens(fd, matchTokens = setOf(entry.value), replacement = newToken)
+            val propagation = apply(plan)
                 .copy(colorOverridesCollapsed = colors.collapsed, snapshottedCharacters = colors.snapshottedCharacters)
             val configChanged = rewriteConfigLiterals(fd, mapOf(entry.value to newToken))
             val newAliases = (entry.aliases() + if (keepOldAsAlias) listOf(entry.value) else emptyList())
@@ -1128,7 +1091,8 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         fd: FieldDefinition,
         targetId: Long,
         sourceIds: List<Long>,
-        keepSourceAsAlias: Boolean = true
+        keepSourceAsAlias: Boolean = true,
+        reviewed: PropagationReport? = null
     ): MergeOutcome? {
         val all = entryDao.getByField(fd.id).associateBy { it.id }
         val target = all[targetId] ?: return null
@@ -1145,9 +1109,10 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         val trash = TrashRepository(db, com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP)
         var backedUp = 0
         val report = db.withTransaction {
-            val colors = moveColorOverrides(fd, matchTokens, target.value, trash)
+            val plan = planTokens(fd, matchTokens, target.value, reviewed)
+            val colors = moveColorOverrides(fd, matchTokens, target.value, trash, plan)
             backedUp = colors.snapshottedCharacters
-            val propagation = rewriteTokens(fd, matchTokens, replacement = target.value)
+            val propagation = apply(plan)
                 .copy(colorOverridesCollapsed = colors.collapsed, snapshottedCharacters = colors.snapshottedCharacters)
             val configChanged = rewriteConfigLiterals(fd, matchTokens.associateWith { target.value })
 
@@ -1182,10 +1147,13 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     /**
      * 엔트리 삭제.
      * [alsoClearData]=false: 카탈로그 항목만 삭제(캐릭터 값 유지 — 재수확 시 다시 나타남).
-     * [alsoClearData]=true: 캐릭터·사건 값과 상태변화 이력에서도 해당 토큰 제거.
+     * [alsoClearData]=true: 값이 저장된 모든 자리에서 해당 토큰 제거. 값 전체가 사라지는 시점 기록은 철회한다 —
+     *   '비움'을 대신 적지 않으므로 기록을 따르는 프로필은 남은 기록의 값이 된다.
      *   파괴 전 영향 캐릭터를 휴지통에 스냅샷한다 (되돌리기 가능).
      */
-    suspend fun deleteEntry(fd: FieldDefinition, entry: FieldValueEntry, alsoClearData: Boolean): PropagationReport {
+    suspend fun deleteEntry(
+        fd: FieldDefinition, entry: FieldValueEntry, alsoClearData: Boolean, reviewed: PropagationReport? = null
+    ): PropagationReport {
         if (!alsoClearData) {
             entryDao.delete(entry)
             return PropagationReport()
@@ -1196,23 +1164,25 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         // **편집 직전 백업**이다 — 캐릭터는 지워지지 않고 필드값만 고쳐 쓰인다(B-2).
         val trash = TrashRepository(db, com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP)
         val report = db.withTransaction {
-            // 파괴 전 스냅샷 — CharacterRepository.deleteCharacter 선례 (IN 절 상한은 통로가 지킨다)
-            val affected = collectAffectedCharacterIds(fd, matchTokens)
+            val plan = planTokens(fd, matchTokens, null, reviewed)
+            // 파괴 전 스냅샷 — 백업 대상은 실제로 고칠 자리에서 나온다. 따로 세면 이력이나 기록에만 값이 있는
+            // 캐릭터가 백업 없이 잃는다(R-4).
             var snapshotted = 0
-            SqlInChunks.each(affected) { chunk ->
+            SqlInChunks.each(plan.changes.mapNotNull { it.value.characterId }.distinct()) { chunk ->
                 for (character in db.characterDao().getCharactersByIds(chunk)) {
-                    // 이 경로가 파괴하는 것은 필드값과 상태변화뿐이다(rewriteTokens) —
+                    // 이 경로가 파괴하는 것은 필드값·상태변화·시점 기록뿐이다 —
                     // 캐릭터 행·태그·세력 소속은 손대지 않으므로 되돌리기 범위에 넣지 않는다.
                     trash.snapshotCharacter(
                         character,
                         parseImagePathList(character.imagePaths),
                         kind = com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP,
-                        revertScope = RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE
+                        revertScope = RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE,
+                        temporal = plan.temporalOf(character.id)
                     )
                     snapshotted++
                 }
             }
-            val propagation = rewriteTokens(fd, matchTokens, replacement = null)
+            val propagation = apply(plan)
             entryDao.delete(entry)
             propagation.copy(snapshottedCharacters = snapshotted)
         }
@@ -1220,33 +1190,36 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         return report
     }
 
-    /** 전파 없이 영향 규모만 산출 — 확인 다이얼로그·AI 정리 드라이런용 */
-    suspend fun previewPropagation(fd: FieldDefinition, tokens: Set<String>): PropagationReport {
-        var charRows = 0
-        var eventRows = 0
-        var stateRows = 0
-        var novelRows = 0
-        val affected = mutableListOf<Long>()
-        for (row in charValueDao.getValuesByFieldDef(fd.id)) {
-            if (FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens }) {
-                charRows++; affected.add(row.characterId)
+    /**
+     * 전파 없이 영향 규모만 산출 — 확인 다이얼로그·AI 정리 드라이런용. 실행과 같은 계획을 만들어 보고만 돌려준다.
+     *
+     * @param replacement 바꿔 넣을 값. null이면 지우기다.
+     */
+    suspend fun previewPropagation(fd: FieldDefinition, tokens: Set<String>, replacement: String?): PropagationReport =
+        db.withTransaction { planTokens(fd, tokens, replacement).report }
+
+    private suspend fun recalculatedProfiles(
+        followed: Collection<com.novelcharacter.app.data.model.TemporalProfileLink>,
+        scan: FieldValuePlaces.Scan, changes: List<TokenChange>, rewrite: (String) -> Rewritten?
+    ): List<RecalculatedProfile> {
+        val touched = changes.mapNotNullTo(HashSet()) { it.value.characterId }
+        val links = followed.filter { it.characterId in touched }
+        if (links.isEmpty()) return emptyList()
+        val records = changes.mapNotNull { change -> change.value.record?.let { it.code to change.after } }.toMap()
+        val profiles = scan.values.filter { it.place == FieldValuePlace.CHARACTER }.associate { it.ownerId to it.text }
+        val readings = TemporalRecordRepository(db).followingAfter(links, { record ->
+            when (val after = records[record.code]) {
+                null -> record
+                "" -> record.copy(withdrawn = true)
+                else -> record.copy(rawText = after)
             }
-        }
-        for (row in eventValueDao.getValuesByFieldDef(fd.id)) {
-            if (FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens }) eventRows++
-        }
-        for (row in novelValueDao.getValuesByFieldDef(fd.id)) {
-            if (FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens }) novelRows++
-        }
-        val stateScan = scanStateChanges(fd)
-        for (change in stateScan.changes) {
-            if (FieldValueTokenizer.tokenize(fd, change.newValue).any { it in tokens }) stateRows++
-        }
-        return PropagationReport(
-            charRows, eventRows, stateRows,
-            affectedCharacterIds = affected.distinct(), novelValues = novelRows,
-            unattributedHistoryCharacterIds = stateScan.untouchedCharacters(fd, tokens)
-        )
+        }) { text -> rewrite(text)?.text ?: text }
+        val names = SqlInChunks.flat(touched) { db.characterDao().getCharactersByIds(it) }.associate { it.id to it.displayName }
+        return readings.mapNotNull { reading ->
+            val after = reading.recorded?.takeUnless { reading.held || reading.matches } ?: return@mapNotNull null
+            val id = reading.target.characterId
+            RecalculatedProfile(names[id].orEmpty(), profiles[id].orEmpty(), after)
+        }.sortedWith(compareBy({ it.characterName }, { it.before }, { it.after }))
     }
 
     data class UsageDrilldown(
@@ -1254,25 +1227,24 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         val events: List<TimelineEvent>,
         val stateChangeCount: Int,
         /** 이 값을 쓰는 작품 (확-3) — 종류가 늘면 사용처 목록도 함께 늘어야 한다 */
-        val novels: List<com.novelcharacter.app.data.model.Novel> = emptyList()
+        val novels: List<com.novelcharacter.app.data.model.Novel> = emptyList(),
+        /** 이 값을 말하는 시점 기록 — 철회한 것은 지금 말하는 바가 아니므로 세지 않는다. */
+        val recordCount: Int = 0
     )
 
     /** 값 사용처 — 원칙 04: 숨은 데이터 없음 */
     suspend fun usageDrilldown(fd: FieldDefinition, entry: FieldValueEntry): UsageDrilldown {
         val tokens = setOf(entry.value) + entry.aliases()
-        val charIds = collectAffectedCharacterIds(fd, tokens)
-        val eventIds = eventValueDao.getValuesByFieldDef(fd.id)
-            .filter { row -> FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens } }
-            .map { it.eventId }.distinct()
-        val stateCount = scanStateChanges(fd).changes
-            .count { change -> FieldValueTokenizer.tokenize(fd, change.newValue).any { it in tokens } }
-        val novelIds = novelValueDao.getValuesByFieldDef(fd.id)
-            .filter { row -> FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens } }
-            .map { it.novelId }.distinct()
-        val characters = SqlInChunks.flat(charIds) { db.characterDao().getCharactersByIds(it) }
-        val events = eventIds.mapNotNull { db.timelineDao().getEventById(it) }
-        val novels = SqlInChunks.flat(novelIds) { db.novelDao().getNovelsByIds(it) }
-        return UsageDrilldown(characters, events, stateCount, novels)
+        val uses = places.all(fd).values
+            .filter { value -> !value.withdrawn && FieldValueTokenizer.tokenize(fd, value.text).any { it in tokens } }
+        fun owners(place: FieldValuePlace) = uses.filter { it.place == place }.map { it.ownerId }.distinct()
+        return UsageDrilldown(
+            characters = SqlInChunks.flat(uses.mapNotNull { it.characterId }.distinct()) { db.characterDao().getCharactersByIds(it) },
+            events = owners(FieldValuePlace.EVENT).mapNotNull { db.timelineDao().getEventById(it) },
+            stateChangeCount = uses.count { it.place == FieldValuePlace.HISTORY },
+            novels = SqlInChunks.flat(owners(FieldValuePlace.NOVEL)) { db.novelDao().getNovelsByIds(it) },
+            recordCount = uses.count { it.place == FieldValuePlace.RECORD }
+        )
     }
 
     // ===== 시드 (valueLabels/valueCategories → 라이브러리 이관) =====
@@ -1393,7 +1365,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
     /**
      * 이름 바꾸기·병합에서 주인의 색(짝)을 새 말로 옮긴다 — 설계 4-2·4-3. 트랜잭션 안에서, 값 다시 쓰기 **전에** 부를 것.
      *
-     * - 옮기는 짝 = 말 키가 [matchTokens]에 든 짝(쉬는 짝 포함). 같음은 [rewriteTokens]와 같다(trim, 대소문자 가림).
+     * - 옮기는 짝 = 말 키가 [matchTokens]에 든 짝(쉬는 짝 포함). 같음은 [tokenRewriter]와 같다(trim, 대소문자 가림).
      * - 다시 쓰기가 건드리지 않는 이력(가리지 못한 미분류 캐릭터의 이력)에 옛 말이 남는 캐릭터는 옮기지 않고 복사한다.
      * - 겹치면 보이는 짝이 이기고, 둘 다 보이면 대상 말의 짝([ColorOverrideMoves]).
      * - 진 짝이 있는 캐릭터는 바꾸기 전에 편집 직전 백업을 남긴다(값·이력 갈래 — 되돌리면 짝도 돌아온다).
@@ -1403,7 +1375,8 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
         fd: FieldDefinition,
         matchTokens: Set<String>,
         replacement: String,
-        trash: TrashRepository
+        trash: TrashRepository,
+        plan: TokenPlan
     ): ColorMoveResult {
         if (fd.fieldType != com.novelcharacter.app.data.model.FieldType.COLOR) return ColorMoveResult(0, 0)
         val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
@@ -1415,12 +1388,9 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
 
         // 옛 말이 남는 캐릭터 — 다시 쓰기가 손대지 않는 이력에 그 말이 든 캐릭터.
         val remainsFor: Set<Long> = if (charPairs.isEmpty()) emptySet() else
-            scanStateChanges(fd).untouched
-                .filter { change ->
-                    com.novelcharacter.app.util.color.ColorValue.parseList(change.newValue, mode)
-                        .any { it.raw.trim() in matchTokens }
-                }
-                .mapTo(HashSet()) { it.characterId }
+            plan.scan.unattributedCharacters { text ->
+                com.novelcharacter.app.util.color.ColorValue.parseList(text, mode).any { it.raw.trim() in matchTokens }
+            }.toSet()
 
         fun move(visible: Set<ColorOverrideMoves.Key>, remains: Boolean) =
             ColorOverrideMoves.Move.word(words, replacement, visible, remains)
@@ -1434,24 +1404,25 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             val dao = db.characterColorOverrideDao()
             for (ownerId in owners) {
                 val visible = ColorOverrideMoves.visibleKeys(charValueDao.getValue(ownerId, fd.id)?.value, mode)
-                val plan = ColorOverrideMoves.plan(
+                val moves = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, ownerId in remainsFor)
                 ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
-                if (plan.isEmpty) continue
-                if (plan.losers.isNotEmpty()) {
+                if (moves.isEmpty) continue
+                if (moves.losers.isNotEmpty()) {
                     db.characterDao().getCharacterById(ownerId)?.let { character ->
                         trash.snapshotCharacter(
                             character, parseImagePathList(character.imagePaths),
                             kind = com.novelcharacter.app.data.model.TrashSnapshot.KIND_EDIT_BACKUP,
-                            revertScope = RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE
+                            revertScope = RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE,
+                            temporal = plan.temporalOf(ownerId)
                         )
                         snapshotted++
                     }
-                    collapsed += plan.losers.size
+                    collapsed += moves.losers.size
                 }
-                for (r in plan.deletes) dao.delete(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)
-                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+                for (r in moves.deletes) dao.delete(r.characterId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (moves.inserts.isNotEmpty()) dao.upsertAll(moves.inserts)
             }
         }
         if (eventPairs.isNotEmpty()) {
@@ -1460,14 +1431,14 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 val visible = ColorOverrideMoves.visibleKeys(
                     eventValueDao.getValue(ownerId, fd.id)?.value, mode
                 )
-                val plan = ColorOverrideMoves.plan(
+                val moves = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, false)
                 ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
-                if (plan.isEmpty) continue
-                collapsed += plan.losers.size
-                for (r in plan.deletes) dao.delete(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)
-                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+                if (moves.isEmpty) continue
+                collapsed += moves.losers.size
+                for (r in moves.deletes) dao.delete(r.eventId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (moves.inserts.isNotEmpty()) dao.upsertAll(moves.inserts)
             }
         }
         if (novelPairs.isNotEmpty()) {
@@ -1476,115 +1447,103 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
                 val visible = ColorOverrideMoves.visibleKeys(
                     novelValueDao.getValue(ownerId, fd.id)?.value, mode
                 )
-                val plan = ColorOverrideMoves.plan(
+                val moves = ColorOverrideMoves.plan(
                     dao.getByOwner(ownerId).filter { it.fieldDefinitionId == fd.id },
                     move(visible, false)
                 ) { r, k -> r.copy(id = 0, slot = k.slot, wordKey = k.wordKey, word = newWord, updatedAt = System.currentTimeMillis()) }
-                if (plan.isEmpty) continue
-                collapsed += plan.losers.size
-                for (r in plan.deletes) dao.delete(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)
-                if (plan.inserts.isNotEmpty()) dao.upsertAll(plan.inserts)
+                if (moves.isEmpty) continue
+                collapsed += moves.losers.size
+                for (r in moves.deletes) dao.delete(r.novelId, r.fieldDefinitionId, r.slot, r.wordKey)
+                if (moves.inserts.isNotEmpty()) dao.upsertAll(moves.inserts)
             }
         }
         return ColorMoveResult(collapsed, snapshotted)
     }
 
-    /** 토큰 치환 전파. [replacement]=null이면 토큰 제거(빈 행은 삭제). 트랜잭션 안에서 호출할 것. */
-    private suspend fun rewriteTokens(
-        fd: FieldDefinition,
-        matchTokens: Set<String>,
-        replacement: String?
-    ): PropagationReport {
-        var charRows = 0
-        var eventRows = 0
-        var stateRows = 0
-        var novelRows = 0
-        var whitespaceOnly = 0
-        val affected = mutableListOf<Long>()
+    private class Rewritten(val text: String, val respaced: Boolean)
 
-        val colorMode = if (fd.fieldType == com.novelcharacter.app.data.model.FieldType.COLOR) {
-            com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
-        } else null
+    private class TokenChange(val value: StoredFieldValue, val after: String, val respaced: Boolean)
 
-        fun rewrite(raw: String): Pair<String, Boolean>? {
-            if (colorMode != null) {
-                val tokens = com.novelcharacter.app.util.color.ColorValue.parseList(raw, colorMode)
-                if (tokens.none { it.raw.trim() in matchTokens }) return null
+    /** 한 번의 값 정리가 **어디의 무엇을 어떻게** 바꾸는가. 미리보기·백업 대상·실행이 이것 하나를 읽는다. */
+    private class TokenPlan(
+        val field: FieldDefinition,
+        val replacement: String?,
+        val scan: FieldValuePlaces.Scan,
+        val changes: List<TokenChange>,
+        private val followed: Map<Long, com.novelcharacter.app.data.model.TemporalProfileLink>,
+        val report: PropagationReport,
+        val rewrite: (String) -> Rewritten?
+    ) {
+        /** 이 정리가 바꾸기 **전**의 시점 기록 — 휴지통의 편집 직전 백업에 담는다. */
+        fun temporalOf(characterId: Long) = TrashRepository.TemporalEdit(
+            changes.filter { it.value.characterId == characterId }.mapNotNull { it.value.record },
+            listOfNotNull(followed[characterId])
+        )
+    }
+
+    /**
+     * 토큰 치환 계획. [replacement]=null이면 토큰 제거. 트랜잭션 안에서 호출할 것.
+     *
+     * @throws StalePropagation [reviewed]가 보여 준 것과 지금의 대상·변환이 다르다.
+     */
+    private suspend fun planTokens(
+        fd: FieldDefinition, matchTokens: Set<String>, replacement: String?, reviewed: PropagationReport? = null
+    ): TokenPlan {
+        val rewrite = tokenRewriter(fd, matchTokens, replacement)
+        val scan = places.all(fd)
+        val changes = scan.values
+            // 철회한 기록은 이미 말하지 않는 사실이다. 새 표기는 따라가지만, 지울 값은 없다.
+            .filterNot { replacement == null && it.withdrawn }
+            .mapNotNull { value ->
+                rewrite(value.text)?.takeIf { it.text != value.text }?.let { TokenChange(value, it.text, it.respaced) }
+            }
+        val followed = places.followedProfiles(fd.id).associateBy { it.characterId }
+        // 지운 뒤의 프로필은 이 토큰과 무관한 기록·기준연도에도 달렸다. 실행도 같은 계산을 해서 견준다.
+        val recalculated = if (replacement == null) recalculatedProfiles(followed.values, scan, changes, rewrite) else emptyList()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        fun sign(vararg parts: String) =
+            parts.forEach { digest.update("${it.length}:$it".toByteArray(Charsets.UTF_8)) }
+        for (change in changes.sortedBy { it.value.key }) sign(change.value.key, change.value.text, change.after)
+        for (profile in recalculated) sign(profile.characterName, profile.before, profile.after)
+        val report = PropagationReport(
+            counts = changes.groupingBy { it.value.place }.eachCount(),
+            whitespaceNormalized = changes.count { it.respaced && it.after.isNotEmpty() },
+            unattributedHistoryCharacterIds = scan.unattributedCharacters { rewrite(it) != null },
+            recalculatedProfiles = recalculated,
+            signature = digest.digest().joinToString("") { "%02x".format(it) }
+        )
+        if (reviewed != null && reviewed.signature != report.signature) throw StalePropagation()
+        return TokenPlan(fd, replacement, scan, changes, followed, report, rewrite)
+    }
+
+    private suspend fun apply(plan: TokenPlan): PropagationReport {
+        for (change in plan.changes) change.value.write(change.after)
+        places.follow(plan.field.id, operations = plan.replacement != null) { _, text -> plan.rewrite(text)?.text }
+        return plan.report
+    }
+
+    /** 걸리는 토큰이 없으면 null을 돌려주는 치환 함수. 색상은 칸 이름을, 나머지는 타입별 토큰 규칙을 지킨다. */
+    private fun tokenRewriter(fd: FieldDefinition, matchTokens: Set<String>, replacement: String?): (String) -> Rewritten? {
+        if (fd.fieldType == com.novelcharacter.app.data.model.FieldType.COLOR) {
+            val mode = com.novelcharacter.app.data.model.ColorFieldConfig.fromConfig(fd.config).mode
+            return rewrite@{ raw ->
+                val tokens = com.novelcharacter.app.util.color.ColorValue.parseList(raw, mode)
+                if (tokens.none { it.raw.trim() in matchTokens }) return@rewrite null
                 val updated = tokens.mapNotNull { token ->
                     if (token.raw.trim() in matchTokens) replacement?.let { token.copy(raw = it) } else token
                 }
-                return com.novelcharacter.app.util.color.ColorValue.joinList(updated, colorMode) to
-                    (com.novelcharacter.app.util.color.ColorValue.joinList(tokens, colorMode) != raw)
+                Rewritten(
+                    com.novelcharacter.app.util.color.ColorValue.joinList(updated, mode),
+                    com.novelcharacter.app.util.color.ColorValue.joinList(tokens, mode) != raw
+                )
             }
+        }
+        return rewrite@{ raw ->
             val tokens = FieldValueTokenizer.tokenize(fd, raw)
-            if (tokens.none { it in matchTokens }) return null
+            if (tokens.none { it in matchTokens }) return@rewrite null
             val updated = tokens.mapNotNull { if (it in matchTokens) replacement else it }.distinct()
-            return FieldValueTokenizer.join(updated) to (FieldValueTokenizer.join(tokens) != raw)
+            Rewritten(FieldValueTokenizer.join(updated), FieldValueTokenizer.join(tokens) != raw)
         }
-
-        for (row in charValueDao.getValuesByFieldDef(fd.id)) {
-            val (joined, reformatted) = rewrite(row.value) ?: continue
-            affected.add(row.characterId)
-            if (joined.isEmpty()) {
-                charValueDao.deleteValue(row.characterId, row.fieldDefinitionId)
-                charRows++
-            } else {
-                if (joined != row.value) {
-                    charValueDao.update(row.copy(value = joined))
-                    charRows++
-                    if (reformatted) whitespaceOnly++
-                }
-            }
-        }
-        for (row in eventValueDao.getValuesByFieldDef(fd.id)) {
-            val (joined, reformatted) = rewrite(row.value) ?: continue
-            if (joined.isEmpty()) {
-                eventValueDao.delete(row)
-                eventRows++
-            } else {
-                if (joined != row.value) {
-                    eventValueDao.update(row.copy(value = joined))
-                    eventRows++
-                    if (reformatted) whitespaceOnly++
-                }
-            }
-        }
-        // 작품 필드값도 같은 규칙으로 고쳐 쓴다(확-3) — 빠뜨리면 이름을 바꾼 값이 작품에만
-        // 옛 이름으로 남고, '데이터도 함께 삭제'가 작품 값을 남긴 채 지웠다고 말한다.
-        for (row in novelValueDao.getValuesByFieldDef(fd.id)) {
-            val (joined, reformatted) = rewrite(row.value) ?: continue
-            if (joined.isEmpty()) {
-                novelValueDao.delete(row)
-                novelRows++
-            } else {
-                if (joined != row.value) {
-                    novelValueDao.update(row.copy(value = joined))
-                    novelRows++
-                    if (reformatted) whitespaceOnly++
-                }
-            }
-        }
-        // 상태변화 이력 — 연도 슬라이더·성장 그래프가 읽는 시간축 데이터 (A2: 무통보 이력 파손 방지)
-        val stateScan = scanStateChanges(fd)
-        for (change in stateScan.changes) {
-            val (joined, reformatted) = rewrite(change.newValue) ?: continue
-            affected.add(change.characterId)
-            if (joined.isEmpty()) {
-                stateChangeDao.delete(change)
-                stateRows++
-            } else {
-                if (joined != change.newValue) {
-                    stateChangeDao.update(change.copy(newValue = joined))
-                    stateRows++
-                    if (reformatted) whitespaceOnly++
-                }
-            }
-        }
-        return PropagationReport(
-            charRows, eventRows, stateRows, whitespaceOnly, false, affected.distinct(),
-            novelValues = novelRows,
-            unattributedHistoryCharacterIds = stateScan.untouchedCharacters(fd, matchTokens)
-        )
     }
 
     /**
@@ -1647,100 +1606,6 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             fieldDao.update(fd.copy(config = root.toString()))
         }
         return changed
-    }
-
-    /**
-     * 이 정의의 **상태변화 이력** — 세계관 캐릭터에 더해 **가릴 수 있는 미분류 캐릭터**까지.
-     *
-     * `getChangesByFieldKeyForUniverse`의 `JOIN novels`는 `novelId IS NULL`인 캐릭터를
-     * **원리적으로 못 만난다**(B-13). 그런데 값 전파의 *값* 갈래는 `getValuesByFieldDef`
-     * (필드 id 기준)라 그 캐릭터의 행도 고친다 — 그래서 종전에는 **값은 새 표기로 바뀌고
-     * 그 값의 이력만 옛 표기로 남았다.** 연도 슬라이더·성장 그래프가 읽는 시간축이 값과
-     * 어긋나는 것이고, 아무도 그 사실을 말하지 않았다.
-     *
-     * 닿는 길은 정상 조작이다: 캐릭터에서 작품을 '없음'으로 저장하면 짝을 못 찾은 값이
-     * **보관 값**으로 세계관 정의를 계속 가리킨 채 남고(N2 · B-128), 이력도 그대로 살아 있다.
-     *
-     * **귀속 판정은 새로 짜지 않는다** — 필드 키 이름변경이 이미 쓰는 순서를 그대로 쓴다
-     * (`getUnassignedCharactersWithFieldKey` → `getValueUniversesForCharacters` →
-     * [UnassignedHistoryScope.plan]). 둘째 잣대를 만들면 같은 물음에 두 답이 생긴다(원칙 05).
-     *
-     * **네 자리가 이 함수를 지나는 것이 요점이다**(미리보기·사용처·전파·영향 캐릭터 수집).
-     * 한 자리만 넓히면 미리보기와 실행이 갈리고, 특히 [collectAffectedCharacterIds]가 좁으면
-     * **휴지통 스냅샷 없이 이력이 지워지는** 더 나쁜 자리가 된다.
-     */
-    private suspend fun scanStateChanges(fd: FieldDefinition): StateChangeScan {
-        val scope = fd.universeId
-        if (fd.entityType != FieldDefinition.ENTITY_CHARACTER) return StateChangeScan(emptyList(), emptyList())
-        // 전역 구역 필드(null)도 이력이 있다 — 작품이 없거나 세계관 없는 작품의 캐릭터가 이 구역 필드를 쓰고,
-        // 그 이력도 같은 키로 남는다. 종전에는 "이력이 없다"고 건너뛰어 값만 바뀌고 이력은 옛 표기로 남았다
-        // (코덱스 검토 2026.12.04). 세계관 조인으로는 못 만나므로 전부 후보로 모아 [UnassignedHistoryScope.planGlobal]로 가린다.
-        val inUniverse = if (scope == null) emptyList() else stateChangeDao.getChangesByFieldKeyForUniverse(scope, fd.key)
-        val candidates = if (scope == null) stateChangeDao.getGlobalScopeCharactersWithFieldKey(fd.key)
-        else stateChangeDao.getUnassignedCharactersWithFieldKey(fd.key)
-        if (candidates.isEmpty()) return StateChangeScan(inUniverse, emptyList())
-        val attribution = SqlInChunks
-            .flat(candidates) { charValueDao.getValueUniversesForCharacters(it) }
-            .groupBy({ it.characterId }, { it.universeId })
-            .mapValues { (_, ids) -> ids.toSet() }
-        val plan = if (scope == null) UnassignedHistoryScope.planGlobal(candidates, attribution)
-        else UnassignedHistoryScope.plan(candidates, attribution, scope)
-        val extra = SqlInChunks.flat(plan.migrate) {
-            stateChangeDao.getChangesByFieldKeyForCharacters(it, fd.key)
-        }
-        // 가리지 못한 것은 **건드리지 않고 센다** — 조용히 넘기면 사용자는 자기 연표 일부가
-        // 옛 표기로 남은 것을 영영 모른다(개발 의도 2번). `FOREIGN`은 세지 않는다 —
-        // 남의 세계관 것으로 판명된 것이라, 세면 자기 조작과 무관한 숫자를 받는다.
-        //
-        // **수가 아니라 행을 들고 나간다.** 고지는 *이번에 손대는 토큰*을 실제로 든 몫만
-        // 말해야 하는데(R-51 — 같은 화면의 두 수가 같은 모집단을 세야 한다), 그 판정에는
-        // `newValue`가 필요하다. 캐릭터 수만 넘기면 *이 필드에 이력이 있다*는 것만으로
-        // 세어, 바뀔 것이 하나도 없는 이름변경에도 경고가 붙는다.
-        val untouched = SqlInChunks.flat(plan.reportable) {
-            stateChangeDao.getChangesByFieldKeyForCharacters(it, fd.key)
-        }
-        return StateChangeScan(inUniverse + extra, untouched)
-    }
-
-    /** [scanStateChanges]의 답 — 손댈 이력과, 가리지 못해 손대지 않을 이력. */
-    private class StateChangeScan(
-        val changes: List<CharacterStateChange>,
-        val untouched: List<CharacterStateChange>
-    ) {
-        /**
-         * 이번 토큰을 실제로 든 채 **옛 표기로 남을** 캐릭터.
-         *
-         * 비어 있으면 호출부는 아무 말도 하지 않는다 — 정상 조작에 잔소리를 달지 않는다(원칙 04).
-         */
-        fun untouchedCharacters(fd: FieldDefinition, tokens: Set<String>): List<Long> =
-            UnassignedHistoryScope.notifiable(untouched.map { it.characterId to it.newValue }) { v ->
-                FieldValueTokenizer.tokenize(fd, v).any { it in tokens }
-            }
-    }
-
-    /**
-     * 이 토큰이 걸린 캐릭터 — **[rewriteTokens]가 실제로 손대는 모집단과 같아야 한다.**
-     *
-     * 지금 값(`character_field_values`)**과** 상태변화 이력(`character_state_changes`)을 함께 본다.
-     * 종전에는 지금 값만 봤는데, 전파는 이력까지 고쳐 쓰고 토큰이 다 지워지면 **이력 행을
-     * 지운다.** 두 모집단이 갈리면 *"지금 값에는 그 토큰이 없고 과거 이력에만 있는 캐릭터"*가
-     * **스냅샷 없이** 이력을 잃는다 — 이 경로는 되돌릴 수 있다고 약속한 자리라(R-4),
-     * 백업 대상이 파괴 대상보다 좁으면 그 약속이 거짓이 된다.
-     *
-     * 이력의 범위는 [scanStateChanges]가 든다 — 세계관 캐릭터에 더해 가릴 수 있는 미분류
-     * 캐릭터까지다. 그 판정을 여기서 다시 적지 않는다(같은 물음에 두 답을 만들지 않는다).
-     */
-    private suspend fun collectAffectedCharacterIds(fd: FieldDefinition, tokens: Set<String>): List<Long> {
-        val ids = LinkedHashSet<Long>()
-        for (row in charValueDao.getValuesByFieldDef(fd.id)) {
-            if (FieldValueTokenizer.tokenize(fd, row.value).any { it in tokens }) ids.add(row.characterId)
-        }
-        for (change in scanStateChanges(fd).changes) {
-            if (FieldValueTokenizer.tokenize(fd, change.newValue).any { it in tokens }) {
-                ids.add(change.characterId)
-            }
-        }
-        return ids.toList()
     }
 
     private suspend fun supportedDefsById(): Map<Long, FieldDefinition> =

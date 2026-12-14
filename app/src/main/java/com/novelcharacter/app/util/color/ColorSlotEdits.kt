@@ -20,6 +20,9 @@ data class ColorSlotEdits(val renamed: Map<String, String>, val removed: Set<Str
         fun reversed(): Rewrite = copy(before = after, after = before)
     }
 
+    /** The renames that lead back to the earlier slot names. */
+    fun reversedNames(): Map<String, String> = renamed.entries.associate { (before, after) -> after to before }
+
     fun apply(raw: String): ValueChange {
         var changed = 0
         var detached = 0

@@ -60,6 +60,9 @@ object RestoreModes {
     /** 상태변화 이력을 지웠다(값 라이브러리 엔트리 삭제의 파급). */
     const val SCOPE_STATE_CHANGES = "state_changes"
 
+    /** 시점 기록을 정정하거나 철회했다(값 라이브러리 정리의 파급). 무엇을 고쳤는지는 백업이 행으로 든다. */
+    const val SCOPE_TEMPORAL_RECORDS = "temporal_records"
+
     /**
      * 필드 **정의**를 덮어썼다 (B-89 — 프리셋 병합의 '덮어쓰기').
      *
@@ -84,8 +87,8 @@ object RestoreModes {
     val SCOPE_UNIVERSE_MOVE_WITH_ROW =
         listOf(SCOPE_CHARACTER_ROW, SCOPE_FIELD_VALUES, SCOPE_MEMBERSHIPS)
 
-    /** 값 라이브러리 엔트리 삭제(데이터 함께 지우기) — 필드값과 상태변화를 고쳐 쓴다. */
-    val SCOPE_LIBRARY_ENTRY_DELETE = listOf(SCOPE_FIELD_VALUES, SCOPE_STATE_CHANGES)
+    /** 값 라이브러리 엔트리 삭제(데이터 함께 지우기) — 필드값과 상태변화, 시점 기록을 고쳐 쓴다. */
+    val SCOPE_LIBRARY_ENTRY_DELETE = listOf(SCOPE_FIELD_VALUES, SCOPE_STATE_CHANGES, SCOPE_TEMPORAL_RECORDS)
 
     /**
      * 이 스냅샷을 복원하면 무슨 일이 일어나는가.
@@ -110,7 +113,7 @@ object RestoreModes {
     fun revertScopeOf(raw: List<String>?): Set<String> {
         val known = setOf(
             SCOPE_CHARACTER_ROW, SCOPE_FIELD_VALUES, SCOPE_MEMBERSHIPS, SCOPE_STATE_CHANGES,
-            SCOPE_FIELD_DEFINITIONS
+            SCOPE_TEMPORAL_RECORDS, SCOPE_FIELD_DEFINITIONS
         )
         val source = raw ?: LEGACY_REVERT_SCOPE
         return source.filter { it in known }.toSet()

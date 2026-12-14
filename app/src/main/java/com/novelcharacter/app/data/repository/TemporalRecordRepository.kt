@@ -1316,7 +1316,17 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             .filter { placeOnProfile(it, checkNotNull(it.recorded)) }.mapTo(linkedSetOf()) { it.target.characterId }
     }
 
-    private suspend fun readProfiles(targets: List<Target>, links: List<TemporalProfileLink>): List<ProfileReading> {
+    /** What the profiles that follow one field would say once its records and stored texts were changed this way. */
+    internal suspend fun followingAfter(
+        links: List<TemporalProfileLink>, revised: (TemporalAttributeRecord) -> TemporalAttributeRecord, text: (String) -> String
+    ): List<ProfileReading> = db.withTransaction {
+        readProfiles(links.map { it.target() }, links.map { it.copy(applied = text(it.applied)) }, revised, text)
+    }
+
+    private suspend fun readProfiles(
+        targets: List<Target>, links: List<TemporalProfileLink>,
+        revised: (TemporalAttributeRecord) -> TemporalAttributeRecord = { it }, profileText: (String) -> String = { it }
+    ): List<ProfileReading> {
         if (targets.isEmpty()) return emptyList()
         val ids = targets.map { it.characterId }.distinct()
         val characters = SqlInChunks.flat(ids, query = db.characterDao()::getCharactersByIds).associateBy { it.id }
@@ -1330,7 +1340,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
             query = db.fieldDefinitionDao()::getFieldsByIds).associateBy { it.id }
         val values = SqlInChunks.flat(ids, query = db.characterFieldValueDao()::getValuesForCharacters)
             .associate { (it.characterId to it.fieldDefinitionId) to it.value }
-        val records = SqlInChunks.flat(ids, query = dao::recordsForCharacters).filterNot { it.withdrawn }.groupBy { it.target() }
+        val records = SqlInChunks.flat(ids, query = dao::recordsForCharacters).map(revised).filterNot { it.withdrawn }.groupBy { it.target() }
         val applied = links.associate { (it.characterId to it.subject) to it.applied }
         val roots = targets.flatMapTo(linkedSetOf()) { records[it].orEmpty().map { record -> record.basisCode } }
         for (year in years.values.distinct()) dao.periodEnd(year.calendar, year.date.periodKey())?.let { roots.add(it.code) }
@@ -1344,7 +1354,7 @@ internal class TemporalRecordRepository(private val db: AppDatabase) {
                 TemporalAspect.IMAGE -> TemporalSubject.IMAGE
             } ?: return@mapNotNull null
             val profile = when (target.aspect) {
-                TemporalAspect.FIELD -> values[character.id to target.fieldId].orEmpty()
+                TemporalAspect.FIELD -> profileText(values[character.id to target.fieldId].orEmpty())
                 TemporalAspect.NAME -> TemporalName.of(character).encode()
                 TemporalAspect.IMAGE -> character.representativeImagePath
             }

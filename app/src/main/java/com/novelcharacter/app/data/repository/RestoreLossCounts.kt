@@ -60,6 +60,8 @@ data class RestoreLossCounts(
     val nameBankLinks: Int = 0,
     val temporalRecordLinks: Int = 0,
     val temporalCalendarLinks: Int = 0,
+    /** 되돌리지 않은 시점 기록 — 정리한 뒤에 다시 고쳤거나 없어졌다. 이후 편집은 덮지 않는다. */
+    val temporalRecordEdits: Int = 0,
     /** 세계관을 찾을 수 없어 '세계관 없음'으로 복원된다 (사건·작품) */
     val universeCleared: Boolean = false,
     /** 되살리지 못한 작품 커스텀 필드값 (확-3) — 그 필드 정의가 이미 삭제됨 */
@@ -132,6 +134,7 @@ data class RestoreLossCounts(
             "nameBankLinks" to nameBankLinks,
             "temporalRecordLinks" to temporalRecordLinks,
             "temporalCalendarLinks" to temporalCalendarLinks,
+            "temporalRecordEdits" to temporalRecordEdits,
             "universeCleared" to if (universeCleared) 1 else 0,
             "gradeSystems" to gradeSystems,
             "gradeSystemLinks" to gradeSystemLinks,
@@ -186,6 +189,7 @@ data class RestoreLossCounts(
         nameBankLinks = nameBankLinks + other.nameBankLinks,
         temporalRecordLinks = temporalRecordLinks + other.temporalRecordLinks,
         temporalCalendarLinks = temporalCalendarLinks + other.temporalCalendarLinks,
+        temporalRecordEdits = temporalRecordEdits + other.temporalRecordEdits,
         universeCleared = universeCleared || other.universeCleared,
         novelFieldValues = novelFieldValues + other.novelFieldValues,
         gradeSystems = gradeSystems + other.gradeSystems,

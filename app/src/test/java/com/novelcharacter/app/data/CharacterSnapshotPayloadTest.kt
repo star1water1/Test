@@ -127,7 +127,7 @@ class CharacterSnapshotPayloadTest {
         val round = gson.fromJson(gson.toJson(original), CharacterSnapshot::class.java)
         assertEquals(listOf("NB-1", "NB-2"), round.nameBankCodes)
         assertEquals(
-            setOf(RestoreModes.SCOPE_FIELD_VALUES, RestoreModes.SCOPE_STATE_CHANGES),
+            setOf(RestoreModes.SCOPE_FIELD_VALUES, RestoreModes.SCOPE_STATE_CHANGES, RestoreModes.SCOPE_TEMPORAL_RECORDS),
             RestoreModes.revertScopeOf(round.revertScope)
         )
     }

@@ -45,6 +45,8 @@ import com.novelcharacter.app.data.model.LifeInfoEdit
 import com.novelcharacter.app.data.model.NovelSnapshot
 import com.novelcharacter.app.data.model.SnapshotRefs
 import com.novelcharacter.app.data.model.StateChangeSnapshot
+import com.novelcharacter.app.data.model.TemporalAttributeRecord
+import com.novelcharacter.app.data.model.TemporalProfileLink
 import com.novelcharacter.app.data.model.TemporalTrashReference
 import com.novelcharacter.app.data.dao.TemporalRecordDao
 import com.novelcharacter.app.data.model.TemporalNovelCalendar
@@ -59,6 +61,7 @@ import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.util.GsonTypes
 import com.novelcharacter.app.util.FactionMembershipMatcher
 import com.novelcharacter.app.util.SqlInChunks
+import com.novelcharacter.app.util.color.ColorSlotEdits
 import com.novelcharacter.app.util.SingletonStateChanges
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -261,7 +264,9 @@ class TrashRepository(
         /** 되돌리기가 **보충한** 세력 소속 수 (이미 있던 것은 건드리지 않았다). */
         val revertedMemberships: Int = 0,
         /** 되돌리기가 **보충한** 상태변화 이력 수 (같은 이력이 있으면 건너뛴다). */
-        val revertedStateChanges: Int = 0
+        val revertedStateChanges: Int = 0,
+        /** 되돌리기가 이전 내용으로 돌려놓은 시점 기록 수. */
+        val revertedTemporalRecords: Int = 0
     ) {
         val hasSkipped: Boolean get() = losses.any
     }
@@ -284,11 +289,15 @@ class TrashRepository(
         val keptLifeInfo: Int get() = restored.sumOf { it.keptLifeInfo }
         val revertedMemberships: Int get() = restored.sumOf { it.revertedMemberships }
         val revertedStateChanges: Int get() = restored.sumOf { it.revertedStateChanges }
+        val revertedTemporalRecords: Int get() = restored.sumOf { it.revertedTemporalRecords }
     }
 
     // ──────────────────────────────────────────────────────────────────────
     // 스냅샷 생성
     // ──────────────────────────────────────────────────────────────────────
+
+    /** 한 캐릭터에서 이번 편집이 고칠 시점 기록과, 그 항목의 프로필이 따르던 값 — 고치기 **전**의 행이다. */
+    internal class TemporalEdit(val records: List<TemporalAttributeRecord>, val links: List<TemporalProfileLink>)
 
     /**
      * 캐릭터+연관 데이터를 스냅샷으로 보관한다.
@@ -303,7 +312,7 @@ class TrashRepository(
      *   되돌리기의 교체 범위가 되므로 **파괴하지 않는 것을 넣지 말 것** — 넣는 만큼 그대로
      *   새로운 파괴 경로가 된다.
      */
-    suspend fun snapshotCharacter(
+    internal suspend fun snapshotCharacter(
         character: Character,
         imagePaths: List<String>,
         kind: String = operationKind,
@@ -311,7 +320,8 @@ class TrashRepository(
         /** 이번 편집이 짝을 새로 넣을 필드 — 원본 되돌리기 범위에 더한다(설계 4-4). */
         extraOverrideFieldScope: Collection<Long> = emptyList(),
         /** 되돌리기 직전 재백업: 범위를 그 되돌리기가 바꾸는 범위 그대로 적는다(4-4 rev 8.1). null이면 계산한다. */
-        overrideFieldScope: Collection<Long>? = null
+        overrideFieldScope: Collection<Long>? = null,
+        temporal: TemporalEdit? = null
     ) {
         val relationships = db.characterRelationshipDao().getRelationshipsForCharacterList(character.id)
         // 관계마다 단건 조회하지 않는다 — 형제인 [snapshotFaction]이 같은 자리를 이미 그렇게
@@ -349,7 +359,7 @@ class TrashRepository(
             eventSubjects = subjectFlags(participations) { it.eventId },
             refs = buildRefs(
                 character, fieldValues.map { it.fieldDefinitionId } + colorOverrides.map { it.fieldDefinitionId } +
-                    scope.orEmpty(),
+                    scope.orEmpty() + temporal?.links.orEmpty().mapNotNull { it.fieldDefinitionId },
                 relationships, relationshipChanges, factionMemberships, eventIds
             ),
             // 사용 표시가 풀리기 **전에** 읽어야 한다 — 삭제 경로는 스냅샷 뒤에
@@ -358,7 +368,9 @@ class TrashRepository(
                 .map { it.code }.filter { it.isNotBlank() },
             revertScope = revertScope?.takeIf { kind == TrashSnapshot.KIND_EDIT_BACKUP },
             colorOverrides = colorOverrides,
-            overrideFieldScope = scope
+            overrideFieldScope = scope,
+            temporalRecords = temporal?.records?.takeIf { it.isNotEmpty() },
+            temporalProfileLinks = temporal?.links?.takeIf { it.isNotEmpty() }
         )
         val snapshotId = insertSnapshot(TrashSnapshot.TYPE_CHARACTER, character.name, snapshot, imagePaths, kind)
         if (kind == TrashSnapshot.KIND_DELETE) {
@@ -898,7 +910,8 @@ class TrashRepository(
         fields: List<FieldDefinition>,
         sourceName: String,
         colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null,
-        colorOverrideSwaps: Map<Long, com.novelcharacter.app.data.model.ColorOverrideSwap>? = null
+        colorOverrideSwaps: Map<Long, com.novelcharacter.app.data.model.ColorOverrideSwap>? = null,
+        colorSlotRenames: Map<Long, Map<String, String>>? = null
     ) {
         if (fields.isEmpty()) return
         // 전역 구역(무소속 — B-119 확장)의 백업은 세계관 code가 없다. 복원이 code로 세계관을
@@ -912,6 +925,7 @@ class TrashRepository(
             refs = EntityRefs(universeCode = uCode),
             globalScope = universeId == null,
             colorSlotRewrites = colorSlotRewrites?.takeIf { it.isNotEmpty() },
+            colorSlotRenames = colorSlotRenames?.filterValues { it.isNotEmpty() }?.takeIf { it.isNotEmpty() },
             colorOverrideSwaps = colorOverrideSwaps?.filterValues { !it.isEmpty }?.takeIf { it.isNotEmpty() }
         )
         insertSnapshot(
@@ -1922,6 +1936,33 @@ class TrashRepository(
         return TemporalRestoreLinks(saved.size, eligible)
     }
 
+    /** 되돌릴 시점 기록 — [records]는 지금 행과 이전 행의 짝, [links]는 지금 필드로 옮긴 이전 프로필 연결이다. */
+    private class TemporalRevert(
+        val records: List<Pair<TemporalAttributeRecord, TemporalAttributeRecord>> = emptyList(),
+        val links: List<TemporalProfileLink> = emptyList(),
+        val unavailable: Int = 0
+    )
+
+    /**
+     * 정리가 고친 시점 기록을 되돌릴 수 있는지 가린다. 정리는 한 기록의 리비전을 한 번 올리므로, 그보다 더 올라간
+     * 기록은 그 뒤에 사용자가 고친 것이다 — 덮지 않고 센다.
+     */
+    private suspend fun temporalRevert(
+        data: CharacterSnapshot, livingId: Long, resolveField: (Long) -> Long?
+    ): TemporalRevert {
+        val dao = db.temporalRecordDao()
+        val saved = data.temporalRecords.orEmpty()
+        val records = saved.mapNotNull { before ->
+            dao.record(before.code)?.takeIf { it.characterId == livingId && it.revision == before.revision + 1 }?.let { it to before }
+        }
+        val links = data.temporalProfileLinks.orEmpty().mapNotNull { link ->
+            val fieldId = link.fieldDefinitionId?.let(resolveField) ?: return@mapNotNull null
+            // 그 사이 자동 반영을 끈 항목은 다시 켜지 않는다.
+            dao.profileLinksOf(fieldId).firstOrNull { it.characterId == livingId }?.copy(applied = link.applied)
+        }
+        return TemporalRevert(records, links, saved.size - records.size)
+    }
+
     /** 복원 계획 — 미리보기와 실제 복원이 **같은 해석 결과**를 쓰도록 한 곳에서 만든다. */
     /** 되살릴 캐릭터가 다시 이어질 사건과, 정해 둔 당사자 여부. */
     private data class EventLink(val eventId: Long, val isSubject: Boolean?)
@@ -1937,6 +1978,7 @@ class TrashRepository(
         val memberships: List<FactionMembership>,
         val events: List<EventLink>,
         val temporalLinks: TemporalRestoreLinks,
+        val temporalRevert: TemporalRevert,
         val losses: RestoreLossCounts,
         val relinkedByCode: Int,
         /** [RestoreTally.PENDING_ID] 자리표시자가 섞인 계획 — 미리보기 전용이며 쓰기에 쓰면 안 된다. */
@@ -2217,17 +2259,18 @@ class TrashRepository(
             livingSameCode = livingByCode != null
         )
         val revertScope = if (mode == CharacterRestoreMode.REVERT) {
-            RestoreModes.revertScopeOf(data.revertScope)
+            // 이 캐릭터에서 고친 기록이 없으면 '시점 기록을 되돌린다'고 말하지 않는다.
+            val inert = if (data.temporalRecords.isNullOrEmpty()) setOf(RestoreModes.SCOPE_TEMPORAL_RECORDS) else emptySet()
+            RestoreModes.revertScopeOf(data.revertScope) - inert
         } else emptySet()
         // 짝 범위(4-4) — 값과 같은 필드 해석. 풀리지 않는 범위 필드는 지금 없는 필드라 지울 짝도 없다(손실 아님).
         // 집계(relinked)를 부풀리지 않게 tally를 거치지 않는다 — 범위는 데이터가 아니라 표시다.
+        fun livingField(oldId: Long): Long? = SnapshotRefResolver.resolveFieldDef(
+            oldId, fieldRefs[oldId.toString()],
+            fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
+        ).id?.takeIf { it != RestoreTally.PENDING_ID }
         val overrideFieldScope: Set<Long>? = if (RestoreModes.SCOPE_FIELD_VALUES in revertScope) {
-            data.overrideFieldScope?.mapNotNullTo(HashSet()) { oldId ->
-                SnapshotRefResolver.resolveFieldDef(
-                    oldId, fieldRefs[oldId.toString()],
-                    fieldIndex.naturalById, fieldIndex.idByNatural, fieldIndex.liveIds
-                ).id?.takeIf { it != RestoreTally.PENDING_ID }
-            }
+            data.overrideFieldScope?.mapNotNullTo(HashSet(), ::livingField)
         } else null
 
         // 이름 은행 사용 링크 (B-3). **복제 복원에서는 세지 않는다** — 원본이 살아서 링크를
@@ -2248,6 +2291,12 @@ class TrashRepository(
             temporalRestoreLinks(snap.id, data.character.code, data.temporalRecordRevisions.orEmpty())
         } else TemporalRestoreLinks()
 
+        // 살아 있는 캐릭터에만 되돌린다. 지워진 캐릭터의 기록은 그 삭제 백업이 다시 잇는 몫이라, 여기서는 돌려놓지
+        // 못한 수로 알린다.
+        val temporalRevert = if (livingByCode != null && mode == CharacterRestoreMode.REVERT) {
+            temporalRevert(data, livingByCode.id, ::livingField)
+        } else TemporalRevert(unavailable = data.temporalRecords.orEmpty().size)
+
         return CharacterPlan(
             data = data,
             novelId = novelId,
@@ -2257,6 +2306,7 @@ class TrashRepository(
             memberships = plannedMemberships,
             events = plannedEvents.values.toList(),
             temporalLinks = temporalLinks,
+            temporalRevert = temporalRevert,
             losses = RestoreLossCounts(
                 fieldValues = skippedFieldValues,
                 mergedFieldValues = mergedFieldValues,
@@ -2269,6 +2319,7 @@ class TrashRepository(
                 novelCleared = novelCleared,
                 nameBankLinks = lostNameBankLinks,
                 temporalRecordLinks = temporalLinks.unavailable,
+                temporalRecordEdits = temporalRevert.unavailable,
                 colorOverrides = lostOverrides
             ),
             relinkedByCode = tally.relinked,
@@ -2514,7 +2565,13 @@ class TrashRepository(
             revertScope = scope.toList(),
             // 재백업의 짝 범위 = 이번 되돌리기가 바꾸는 범위 그대로(4-4 rev 8.1) — "색 없음"까지 왕복한다.
             // 옛 페이로드(범위 없음)는 짝을 건드리지 않으므로 재백업도 빈 범위다.
-            overrideFieldScope = plan.overrideFieldScope?.toList() ?: emptyList()
+            overrideFieldScope = plan.overrideFieldScope?.toList() ?: emptyList(),
+            temporal = TemporalEdit(
+                plan.temporalRevert.records.map { (current, _) -> current },
+                db.temporalRecordDao().profileLinksFor(listOf(living.id)).filter { link ->
+                    plan.temporalRevert.links.any { it.subject == link.subject }
+                }
+            )
         )
 
         if (RestoreModes.SCOPE_CHARACTER_ROW in scope) {
@@ -2595,6 +2652,16 @@ class TrashRepository(
             }
         }
 
+        // 정리가 바꾼 것은 값과 철회 표시뿐이다. 그 뒤 옮긴 시점이나 메모를 되돌리지 않도록 그 칸만 쓴다.
+        val writer = TemporalWriter(db.temporalRecordDao())
+        for ((current, before) in plan.temporalRevert.records) {
+            writer.update(current.copy(
+                valueKind = before.valueKind, rawText = before.rawText, withdrawn = before.withdrawn,
+                revision = current.revision + 1
+            ))
+        }
+        for (link in plan.temporalRevert.links) db.temporalRecordDao().putProfileLink(link)
+
         val lostNameBankLinks = relinkNameBank(data.nameBankCodes.orEmpty(), living.id)
 
         session?.record(TrashSnapshot.TYPE_CHARACTER, data.character.code, living.id)
@@ -2606,7 +2673,8 @@ class TrashRepository(
             relinkedByCode = plan.relinkedByCode,
             revertedInPlace = true,
             revertedMemberships = restoredMemberships,
-            revertedStateChanges = restoredStateChanges
+            revertedStateChanges = restoredStateChanges,
+            revertedTemporalRecords = plan.temporalRevert.records.size
         )
         return result to living.id
     }
@@ -4424,15 +4492,19 @@ class TrashRepository(
             plan.targets.map { it.first },
             plan.data.sourceName.orEmpty(),
             plan.data.colorSlotRewrites?.mapValues { (_, rewrites) -> rewrites.map { it.reversed() } },
-            plan.data.colorOverrideSwaps?.mapValues { (_, swap) -> swap.reversed() }
+            plan.data.colorOverrideSwaps?.mapValues { (_, swap) -> swap.reversed() },
+            plan.data.colorSlotRenames?.mapValues { (_, names) -> ColorSlotEdits(names, emptySet()).reversedNames() }
         )
 
         val slotRewrites = plan.data.colorSlotRewrites.orEmpty()
         val overrideSwaps = plan.data.colorOverrideSwaps.orEmpty()
         val library = FieldValueLibraryRepository(db)
         for ((living, backup) in plan.targets) {
-            slotRewrites[backup.id]?.let { rewrites ->
-                check(library.applyColorSlotRewrites(living, rewrites)) { "Color slot values changed during restore" }
+            val renames = plan.data.colorSlotRenames?.get(backup.id)?.let { ColorSlotEdits(it, emptySet()) }
+            if (renames != null || backup.id in slotRewrites) {
+                check(library.applyColorSlotRewrites(living, slotRewrites[backup.id].orEmpty(), renames)) {
+                    "Color slot values changed during restore"
+                }
             }
             overrideSwaps[backup.id]?.let { swap ->
                 check(library.applyColorOverrideSwap(swap)) { "Color overrides changed during restore" }

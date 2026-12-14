@@ -84,7 +84,7 @@ class RestoreModeTest {
             RestoreModes.revertScopeOf(RestoreModes.SCOPE_UNIVERSE_MOVE)
         )
         assertEquals(
-            setOf(RestoreModes.SCOPE_FIELD_VALUES, RestoreModes.SCOPE_STATE_CHANGES),
+            setOf(RestoreModes.SCOPE_FIELD_VALUES, RestoreModes.SCOPE_STATE_CHANGES, RestoreModes.SCOPE_TEMPORAL_RECORDS),
             RestoreModes.revertScopeOf(RestoreModes.SCOPE_LIBRARY_ENTRY_DELETE)
         )
         assertEquals(

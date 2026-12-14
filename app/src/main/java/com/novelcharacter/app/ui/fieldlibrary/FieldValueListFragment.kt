@@ -379,18 +379,16 @@ class FieldValueListFragment : Fragment() {
     private fun confirmMerge(fd: FieldDefinition, target: FieldValueEntry, sources: List<FieldValueEntry>) {
         viewLifecycleOwner.lifecycleScope.launch {
             val tokens = sources.flatMap { listOf(it.value) + it.aliases() }.toSet()
-            val preview = viewModel.previewPropagation(fd, tokens)
+            val preview = viewModel.previewPropagation(fd, tokens, target.value)
             val message = getString(
                 R.string.field_library_merge_confirm, sources.size, target.value,
-                getString(R.string.field_library_propagation_message,
-                    preview.characterValues, preview.eventValues, preview.stateChanges,
-                    preview.novelValues)
+                requireContext().propagationMessage(preview.counts)
             ) + joinNoticeIfMulti(fd) + requireContext().unattributedHistoryLine(preview)
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.field_library_menu_merge)
                 .setMessage(message)
                 .setPositiveButton(R.string.field_library_menu_merge) { _, _ ->
-                    viewModel.mergeValues(fd, target.id, sources.map { it.id })
+                    viewModel.mergeValues(fd, target.id, sources.map { it.id }, preview)
                     exitSelectionMode()
                 }
                 .setNegativeButton(R.string.cancel, null)
@@ -634,10 +632,8 @@ class FieldValueListFragment : Fragment() {
 
     private fun confirmRename(fd: FieldDefinition, entry: FieldValueEntry, newValue: String, keepAlias: Boolean) {
         viewLifecycleOwner.lifecycleScope.launch {
-            val preview = viewModel.previewPropagation(fd, setOf(entry.value))
-            val message = getString(R.string.field_library_propagation_message,
-                preview.characterValues, preview.eventValues, preview.stateChanges,
-                preview.novelValues) +
+            val preview = viewModel.previewPropagation(fd, setOf(entry.value), newValue)
+            val message = requireContext().propagationMessage(preview.counts) +
                 joinNoticeIfMulti(fd) +
                 (if (preview.whitespaceNormalized > 0)
                     getString(R.string.field_library_propagation_whitespace) else "") +
@@ -646,7 +642,7 @@ class FieldValueListFragment : Fragment() {
                 .setTitle("'${entry.value}' → '$newValue'")
                 .setMessage(message)
                 .setPositiveButton(R.string.field_library_rename) { _, _ ->
-                    viewModel.renameValue(fd, entry, newValue, keepAlias) { conflict ->
+                    viewModel.renameValue(fd, entry, newValue, keepAlias, preview) { conflict ->
                         // 이미 존재하는 값 → 병합 제안 (변수 제어: 막다른 길 대신 교정 경로)
                         MaterialAlertDialogBuilder(requireContext())
                             .setMessage(getString(R.string.field_library_rename_conflict_merge, conflict.value))
@@ -684,6 +680,9 @@ class FieldValueListFragment : Fragment() {
                 if (usage.stateChangeCount > 0) {
                     add(getString(R.string.field_library_usage_state_changes, usage.stateChangeCount))
                 }
+                if (usage.recordCount > 0) {
+                    add(getString(R.string.field_library_usage_records, usage.recordCount))
+                }
             }
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(getString(R.string.field_library_usage_title, entry.display()))
@@ -697,31 +696,25 @@ class FieldValueListFragment : Fragment() {
     private fun showDeleteDialog(fd: FieldDefinition, entry: FieldValueEntry) {
         viewLifecycleOwner.lifecycleScope.launch {
             val tokens = setOf(entry.value) + entry.aliases()
-            val preview = viewModel.previewPropagation(fd, tokens)
-            // **백업 범위를 사실대로 말한다**(R-4 — 동의는 사실 위에서만 성립한다).
-            // 파괴는 네 종류를 건드리는데 휴지통 스냅샷은 캐릭터 축(값·이력)만 든다 —
-            // 사건·작품 값은 되살릴 자리가 없다(그 축의 되돌리기 경로가 아직 없다).
-            // 그래서 그 둘이 실제로 걸릴 때만 한 줄을 덧붙인다(0건이면 군더더기다).
-            val withData = buildString {
-                append(
-                    getString(
-                        R.string.field_library_delete_with_data,
-                        preview.characterValues, preview.eventValues, preview.stateChanges,
-                        preview.novelValues
-                    )
-                )
-                if (preview.eventValues + preview.novelValues > 0) {
-                    append(getString(R.string.field_library_delete_no_backup))
-                }
-                append(requireContext().unattributedHistoryLine(preview))
-            }
+            val preview = viewModel.previewPropagation(fd, tokens, replacement = null)
+            val withData = requireContext().deleteWithDataMessage(preview)
             val options = arrayOf(getString(R.string.field_library_delete_entry_only), withData)
             var choice = 0
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(getString(R.string.field_library_delete_title, entry.value))
                 .setSingleChoiceItems(options, 0) { _, which -> choice = which }
                 .setPositiveButton(R.string.delete) { _, _ ->
-                    viewModel.deleteEntry(fd, entry, alsoClearData = choice == 1)
+                    val records = if (choice == 1) requireContext().deleteRecordsMessage(preview) else null
+                    if (records == null) {
+                        viewModel.deleteEntry(fd, entry, alsoClearData = choice == 1, reviewed = preview)
+                    } else MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(getString(R.string.field_library_delete_title, entry.value))
+                        .setMessage(records)
+                        .setPositiveButton(R.string.delete) { _, _ ->
+                            viewModel.deleteEntry(fd, entry, alsoClearData = true, reviewed = preview)
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()

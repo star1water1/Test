@@ -79,11 +79,14 @@ config에서 두 맵 제거) ② 전체 수확(**현재 값만** — 위 상자)
 ## 전파 (rename / merge / delete)
 
 로드→토큰화→치환→재조합으로 수행(SQL 정확일치 금지 — 미trim 행 "서울 "도 잡음).
-대상: character_field_values + event_field_values + **novel_field_values**(확-3 작품 축) +
+대상은 `FieldValuePlaces`가 나열한다 — 새 저장소가 생기면 거기에 더한다:
+character_field_values + event_field_values + **novel_field_values**(확-3 작품 축) +
 **character_state_changes**(연도 슬라이더·
-성장 그래프가 읽는 이력 — 구 migrateFieldKey 선례) + **필드 config의 값 리터럴**
+성장 그래프가 읽는 이력 — 구 migrateFieldKey 선례) + **temporal_attribute_records**(시점 기록 —
+설계 temporal_workflow 9.2.1) + **필드 config의 값 리터럴**
 (SELECT options / GRADE grades / 시맨틱 aliveValue·deadValue — 생사 동기화·스피너 desync 방지).
-모든 파괴적 조작은 사전 드라이런(`previewPropagation`) 건수 확인을 거치고,
+모든 파괴적 조작은 사전 드라이런(`previewPropagation`) 확인을 거친다. 실행은 같은 계획을 다시 만들어
+확인 창이 보여 준 것과 다르면 멈춘다. 데이터 삭제로 값 전체가 사라지는 시점 기록은 철회하고,
 `deleteEntry(alsoClearData)`는 영향 캐릭터를 휴지통에 스냅샷한다.
 
 ## 필드별 입력 모드 (`config.valueLibrary.inputMode`)
