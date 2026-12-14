@@ -249,6 +249,13 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_attribute_records WHERE characterId IN (:characterIds) ORDER BY code")
     abstract suspend fun recordsForCharacters(characterIds: List<Long>): List<TemporalAttributeRecord>
 
+    /** The records of one field that stand with a character, withdrawn ones included. Records in the trash keep their text. */
+    @Query("""
+        SELECT * FROM temporal_attribute_records
+        WHERE fieldDefinitionId = :fieldId AND aspect = 'FIELD' AND characterId IS NOT NULL ORDER BY code
+    """)
+    abstract suspend fun fieldRecords(fieldId: Long): List<TemporalAttributeRecord>
+
     data class RecordedName(val characterId: Long, val rawText: String)
 
     /** The recorded names behind a character found by [CharacterDao.searchCharacters]. */
@@ -380,6 +387,9 @@ abstract class TemporalRecordDao {
     @Query("SELECT * FROM temporal_profile_links WHERE characterId IN (:characterIds)")
     abstract suspend fun profileLinksFor(characterIds: List<Long>): List<TemporalProfileLink>
 
+    @Query("SELECT * FROM temporal_profile_links WHERE fieldDefinitionId = :fieldId ORDER BY characterId")
+    abstract suspend fun profileLinksOf(fieldId: Long): List<TemporalProfileLink>
+
     @Upsert abstract suspend fun putProfileLink(link: TemporalProfileLink)
 
     @Query("DELETE FROM temporal_profile_links WHERE characterId = :characterId AND subject = :subject")
@@ -413,6 +423,9 @@ abstract class TemporalRecordDao {
 
     @Query("SELECT * FROM temporal_operations ORDER BY id")
     abstract suspend fun allOperations(): List<TemporalOperation>
+
+    @Query("SELECT * FROM temporal_operations WHERE changes LIKE :pattern ORDER BY id")
+    abstract suspend fun operationsLike(pattern: String): List<TemporalOperation>
 
     @Query("""
         DELETE FROM temporal_operations WHERE characterId = :characterId AND id NOT IN (

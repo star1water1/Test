@@ -1,7 +1,7 @@
 #!/bin/bash
 # 값 라이브러리 수확의 모집단 검사 (B-60 · 사용자 확정 20번 ㄱ1)
 #
-# 무엇을 보는가: **`FieldValueLibraryRepository`의 `harvest*`가 상태변화 이력을 읽는가.**
+# 무엇을 보는가: **`FieldValueLibraryRepository`의 `harvest*`가 상태변화 이력이나 시점 기록을 읽는가.**
 # 읽으면 위반이다.
 #
 # ## 왜 있는가 — 비대칭이 몇 달을 살아남았고, 증상이 침묵이었다
@@ -29,9 +29,9 @@
 #
 # ## 범위 — 왜 `harvest*` 안쪽만인가
 #
-# 같은 파일의 **전파**(rename/merge/delete)는 `character_state_changes`를 **반드시** 읽는다 —
-# 표기를 바꾸면 이력도 따라가야 하기 때문이고, 그것은 이 확정이 건드린 축이 아니다.
-# 그래서 파일 전체에 `stateChangeDao`를 금지할 수 없고, **함수 단위로** 갈라 본다.
+# 같은 파일의 **전파**(rename/merge/delete)는 이력과 시점 기록을 **반드시** 읽는다(`places.all`) —
+# 표기를 바꾸면 함께 따라가야 하기 때문이고, 그것은 이 확정이 건드린 축이 아니다.
+# 그래서 파일 전체에 금지할 수 없고, **함수 단위로** 갈라 본다.
 #
 # 사용법: tools/check_harvest_population.sh   # 위반 시 exit 1
 set -u
@@ -41,8 +41,10 @@ cd "$REPO"
 
 SRC="app/src/main/java/com/novelcharacter/app/data/repository/FieldValueLibraryRepository.kt"
 
-# 이력을 읽는 통로 — DAO 접근자 이름 하나가 단일 통로라 이것만 막으면 된다.
-FORBIDDEN="stateChangeDao"
+# 현재 값이 아닌 것(상태변화 이력·시점 기록)을 읽는 통로. 값이 저장된 자리는 `FieldValuePlaces`만
+# 나열하므로 수확이 쓸 것은 `places.current`다 — `places.all`은 이력과 시점 기록까지 준다.
+# DAO를 직접 부르는 길도 함께 막는다.
+FORBIDDEN='stateChangeDao|temporalRecordDao|characterStateChangeDao|places\.all\(|FieldValuePlaces\(db\)\.all\('
 
 # `harvest*` 함수의 몸통만 뽑아 `파일:줄:내용`으로 낸다.
 #
@@ -157,11 +159,17 @@ class Fake {
     /**
      * **기본값의 `=`는 식 본문이 아니다** — 콜드 검토가 잡은 자리다.
      * 줄 전체에서 `=`를 찾으면 이 함수가 통째로 건너뛰어지고, 그러면 아래 위반이
-     * **조용히 통과한다**(자기 시험의 `self_bad`가 2가 아니라 1이 되어 잡힌다).
+     * **조용히 통과한다**(자기 시험의 `self_bad`가 하나 줄어 잡힌다).
      */
     suspend fun harvestWithDefault(id: Long = 3)
     {
         for (c in stateChangeDao.getAllChangesList()) tokens.add(c.newValue)
+    }
+
+    /** 공용 통로로도 이력·시점 기록을 들일 수 있다 — 현재 값은 괜찮고 전부는 안 된다. */
+    suspend fun harvestThroughPlaces(fd: FieldDefinition) {
+        for (v in places.current(listOf(fd.id))) tokens.add(v.text)
+        for (v in places.all(fd).values) tokens.add(v.text)
     }
 
     /** 전파는 이력을 반드시 읽는다 — 여기 걸리면 안 된다. */
@@ -177,15 +185,15 @@ if [ "$self_rc" -ne 0 ]; then
   exit 1
 fi
 self_good=$(printf '%s\n' "$SELF" | grep -c "harvestForCharacter" || true)
-self_bad=$(printf '%s\n' "$SELF" | grep -c "$FORBIDDEN" || true)
+self_bad=$(printf '%s\n' "$SELF" | grep -cE "$FORBIDDEN" || true)
 self_prop=$(printf '%s\n' "$SELF" | grep -c "getChangesByFieldKeyForUniverse" || true)
 # 여러 줄 시그니처의 `fun` 줄이 출력에 들어오는가 (B-183). **세는 자리가 이것 하나다** —
 # 본 검사의 `FNS`가 같은 정규식으로 세므로, 여기가 0이면 그쪽도 조용히 적게 센다.
 self_multi=$(printf '%s\n' "$SELF" | grep -cE 'fun[ \t]+harvestForNovelMultiline' || true)
 rm -rf "$SELFDIR"
-if [ "$self_good" -lt 1 ] || [ "$self_bad" -ne 2 ] || [ "$self_prop" -ne 0 ] || [ "$self_multi" -ne 1 ]; then
-  echo "  ✗ 추출기 자기 시험 실패 — 수확 인식 ${self_good}(≥1) · 위반 ${self_bad}(2) · 전파 오검출 ${self_prop}(0) · 여러 줄 시그니처 ${self_multi}(1)" >&2
-  echo "      (위반 2 = harvestBad + harvestWithDefault. 뒤엣것이 1로 줄면 **기본값의 = 를 식 본문으로 오인해** 그 함수를 통째로 건너뛴 것이다)" >&2
+if [ "$self_good" -lt 1 ] || [ "$self_bad" -ne 3 ] || [ "$self_prop" -ne 0 ] || [ "$self_multi" -ne 1 ]; then
+  echo "  ✗ 추출기 자기 시험 실패 — 수확 인식 ${self_good}(≥1) · 위반 ${self_bad}(3) · 전파 오검출 ${self_prop}(0) · 여러 줄 시그니처 ${self_multi}(1)" >&2
+  echo "      (위반 3 = harvestBad + harvestWithDefault + harvestThroughPlaces. harvestWithDefault가 빠지면 **기본값의 = 를 식 본문으로 오인해** 그 함수를 통째로 건너뛴 것이다)" >&2
   echo "      (진짜를 못 뽑으면 이 검사는 장식이고, 전파를 잡으면 오검출로 다음 사람이 끈다)" >&2
   exit 1
 fi
@@ -211,14 +219,14 @@ if [ "$FNS" -eq 0 ]; then
   exit 1
 fi
 
-HITS=$(printf '%s\n' "$BODIES" | grep -F "$FORBIDDEN" || true)
+HITS=$(printf '%s\n' "$BODIES" | grep -E "$FORBIDDEN" || true)
 if [ -n "$HITS" ]; then
-  echo "  ✗ 수확이 상태변화 이력을 읽는다 — 집계는 현재 값만 세므로 그 값은 usageCount가" >&2
+  echo "  ✗ 수확이 상태변화 이력이나 시점 기록을 읽는다 — 집계는 현재 값만 세므로 그 값은 usageCount가" >&2
   echo "     영원히 0이고, '미사용 자동수집 정리'가 살아 있는 값을 지우자고 권한다." >&2
   printf '%s\n' "$HITS" | sed 's/^/      /' >&2
   echo "" >&2
   echo "  usageCount = '지금 쓰이는 횟수'가 사용자 확정이다(20번 ㄱ1)." >&2
-  echo "  이력에만 있는 값이 카탈로그에 필요하다면 그것은 이 검사를 끄는 일이 아니라" >&2
+  echo "  이력이나 시점 기록에만 있는 값이 카탈로그에 필요하다면 그것은 이 검사를 끄는 일이 아니라" >&2
   echo "  **집계의 의미를 다시 묻는 일**이다 — docs/field_value_library.md 「결정 기록」." >&2
   exit 1
 fi

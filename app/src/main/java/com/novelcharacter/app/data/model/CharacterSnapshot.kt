@@ -73,5 +73,12 @@ data class CharacterSnapshot(
      */
     val overrideFieldScope: List<Long>? = null,
     /** Legacy attachments written before Room 66 stored this information separately. */
-    val temporalRecordRevisions: Map<String, Long>? = null
+    val temporalRecordRevisions: Map<String, Long>? = null,
+    /**
+     * **편집 직전 백업 전용** — 그 편집이 정정하거나 철회한 시점 기록의 이전 행([RestoreModes.SCOPE_TEMPORAL_RECORDS]).
+     * 삭제 백업에는 담지 않는다: 캐릭터를 지워도 기록은 남고 휴지통 참조로 다시 잇는다.
+     */
+    val temporalRecords: List<TemporalAttributeRecord>? = null,
+    /** 그 편집이 건드린 항목에서, 기록을 따르던 프로필에 마지막으로 넣은 값. 함께 되돌리지 않으면 직접 고친 값을 오인한다. */
+    val temporalProfileLinks: List<TemporalProfileLink>? = null
 )

@@ -265,6 +265,12 @@ data class FieldDefinitionSnapshot(
 
     /** Changes required when restoring names of existing color slots. Null for older snapshots. */
     val colorSlotRewrites: Map<Long, List<com.novelcharacter.app.util.color.ColorSlotEdits.Rewrite>>? = null,
+    /**
+     * [colorSlotRewrites]를 만든 칸 이름 바꿈을 되돌리는 짝(지금 이름 → 이전 이름) — 필드 id별. 값을 베껴 둔 자리
+     * (기록을 따르는 프로필의 기준값, 작업 되돌리기의 보관값)에는 지금 어떤 값에도 없는 글이 있어, 행의 글만으로는
+     * 되돌릴 수 없다. 옛 페이로드에는 없다.
+     */
+    val colorSlotRenames: Map<Long, Map<String, String>>? = null,
 
     /**
      * 칸 이름 바꿈에 따라 움직인 주인의 색을 되돌리는 묶음 — 필드 id별(v63, 설계 4-1). [colorSlotRewrites]처럼 **복원 때 쓸

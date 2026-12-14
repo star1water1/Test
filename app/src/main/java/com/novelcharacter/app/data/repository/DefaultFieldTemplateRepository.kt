@@ -387,11 +387,12 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
                     }
                 }.toMap()
                 val swapRestore = backups.mapNotNull { field -> overrideSwaps[field.id]?.let { field.id to it.reversed() } }.toMap()
-                trash.snapshotFieldDefinitions(universeId, backups, template.name, restore, swapRestore)
+                val renames = backups.mapNotNull { field -> previews[field.id]?.let { field.id to it.edits.reversedNames() } }.toMap()
+                trash.snapshotFieldDefinitions(universeId, backups, template.name, restore, swapRestore, renames)
             }
             for (row in writes.updates) {
                 colorRewrites[row.id]?.let { changes ->
-                    if (!library.applyColorSlotRewrites(oldById.getValue(row.id), changes)) throw StaleColorPropagation()
+                    if (!library.applyColorSlotRewrites(oldById.getValue(row.id), changes, previews.getValue(row.id).edits)) throw StaleColorPropagation()
                 }
                 overrideSwaps[row.id]?.let { swap ->
                     if (!library.applyColorOverrideSwap(swap)) throw StaleColorPropagation()
@@ -546,13 +547,7 @@ class DefaultFieldTemplateRepository(private val db: AppDatabase) {
         return fieldDao.getGlobalFieldsList(entityType)
     }
 
-    /** 그 필드에 저장된 값들 — 종류마다 값 표가 다르다. */
-    private suspend fun valuesOf(field: FieldDefinition): List<String> = when (field.entityType) {
-        FieldDefinition.ENTITY_EVENT ->
-            db.eventFieldValueDao().getValuesByFieldDef(field.id).map { it.value }
-        FieldDefinition.ENTITY_NOVEL ->
-            db.novelFieldValueDao().getValuesByFieldDef(field.id).map { it.value }
-        else ->
-            db.characterFieldValueDao().getValuesByFieldDef(field.id).map { it.value }
-    }
+    /** 그 필드에 지금 쓰이는 값들. */
+    private suspend fun valuesOf(field: FieldDefinition): List<String> =
+        FieldValuePlaces(db).current(listOf(field.id)).map { it.text }
 }

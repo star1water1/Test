@@ -187,27 +187,20 @@ object AiOrganizeSheet {
         val context = fragment.requireContext()
         fragment.viewLifecycleOwner.lifecycleScope.launch {
             // 드라이런: 선택된 병합 전체의 전파 규모 합산
-            var totalChars = 0
-            var totalEvents = 0
-            var totalStates = 0
-            var totalNovels = 0
+            val totals = HashMap<com.novelcharacter.app.data.repository.FieldValuePlace, Int>()
             // 병합마다 따로 물으므로 **캐릭터는 id로 모은다** — 한 캐릭터가 두 값을 들고 있으면
             // 수를 더하는 순간 같은 사람을 두 번 센다.
             val untouchedIds = LinkedHashSet<Long>()
             for (m in merges) {
-                val report = viewModel.previewPropagation(outcome.field, m.variants.toSet())
-                totalChars += report.characterValues
-                totalEvents += report.eventValues
-                totalStates += report.stateChanges
-                totalNovels += report.novelValues
+                val report = viewModel.previewPropagation(outcome.field, m.variants.toSet(), m.canonical)
+                for ((place, count) in report.counts) totals.merge(place, count, Int::plus)
                 untouchedIds.addAll(report.unattributedHistoryCharacterIds)
             }
             val message = buildString {
                 if (merges.isNotEmpty()) {
                     append(fragment.getString(R.string.field_library_ai_apply_merges, merges.size))
                     append("\n")
-                    append(fragment.getString(R.string.field_library_propagation_message,
-                        totalChars, totalEvents, totalStates, totalNovels))
+                    append(context.propagationMessage(totals))
                     if (untouchedIds.isNotEmpty()) {
                         append("\n")
                         append(context.getString(

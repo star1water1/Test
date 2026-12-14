@@ -505,6 +505,9 @@ class TrashFragment : Fragment() {
         if (RestoreModes.SCOPE_STATE_CHANGES in scope) {
             lines.add(getString(R.string.trash_revert_scope_state_changes))
         }
+        if (RestoreModes.SCOPE_TEMPORAL_RECORDS in scope) {
+            lines.add(getString(R.string.trash_revert_scope_temporal_records))
+        }
         if (RestoreModes.SCOPE_FIELD_DEFINITIONS in scope) {
             lines.add(getString(R.string.trash_revert_scope_field_definitions))
         }
@@ -602,6 +605,9 @@ class TrashFragment : Fragment() {
         if (losses.temporalCalendarLinks > 0) {
             details.add(getString(R.string.trash_skip_temporal_calendar_links, losses.temporalCalendarLinks))
         }
+        if (losses.temporalRecordEdits > 0) {
+            details.add(getString(R.string.trash_skip_temporal_edits, losses.temporalRecordEdits))
+        }
         return details.joinToString("\n")
     }
 
@@ -653,6 +659,7 @@ class TrashFragment : Fragment() {
                     warned, predicted, semanticStateChanges = result.restoredSemanticStateChanges,
                     revertedMemberships = result.revertedMemberships,
                     revertedStateChanges = result.revertedStateChanges,
+                    revertedTemporalRecords = result.revertedTemporalRecords,
                     keptLifeInfo = result.keptLifeInfo
                 )
             } catch (e: CancellationException) {
@@ -693,6 +700,7 @@ class TrashFragment : Fragment() {
          */
         revertedMemberships: Int = 0,
         revertedStateChanges: Int = 0,
+        revertedTemporalRecords: Int = 0,
         keptLifeInfo: Int = 0
     ) {
         val notes = mutableListOf<String>()
@@ -718,6 +726,9 @@ class TrashFragment : Fragment() {
             notes.add(getString(R.string.trash_restore_reverted_memberships, revertedMemberships))
         } else if (revertedStateChanges > 0) {
             notes.add(getString(R.string.trash_restore_reverted_state_changes, revertedStateChanges))
+        }
+        if (revertedTemporalRecords > 0) {
+            notes.add(getString(R.string.trash_restore_reverted_temporal_records, revertedTemporalRecords))
         }
         if (relinkedByCode > 0) {
             notes.add(getString(R.string.trash_restore_relinked, relinkedByCode))
@@ -832,6 +843,7 @@ class TrashFragment : Fragment() {
                     // 작업 전체 복원도 되돌리기를 한다 — 항목 하나 복원과 같은 것을 말해야 한다.
                     revertedMemberships = result.revertedMemberships,
                     revertedStateChanges = result.revertedStateChanges,
+                    revertedTemporalRecords = result.revertedTemporalRecords,
                     keptLifeInfo = result.keptLifeInfo
                 )
             } catch (e: CancellationException) {

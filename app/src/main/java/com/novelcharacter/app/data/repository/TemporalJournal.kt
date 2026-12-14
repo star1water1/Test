@@ -167,10 +167,23 @@ internal class TemporalJournal(private val db: AppDatabase) {
 
     /** A moved image file is the same statement, so what is kept for undoing follows it. */
     suspend fun followRenames(moved: (String) -> String?) = db.withTransaction {
-        fun TemporalAttributeRecord.moved() = rawText?.takeIf { aspect == TemporalAspect.IMAGE }?.let(moved)?.let { copy(rawText = it) } ?: this
-        for (stored in dao.allOperations()) {
+        rewriteKept(dao.allOperations()) { record -> record.rawText?.takeIf { record.aspect == TemporalAspect.IMAGE }?.let(moved) }
+    }
+
+    /** A respelled term is the same statement too. Otherwise undoing an earlier edit would bring the retired spelling back. */
+    suspend fun followTerms(fieldId: Long, respelled: (characterId: Long, text: String) -> String?) = db.withTransaction {
+        // The stored rows name their field, so the pattern leaves out the operations of other items. It may let in a few more.
+        rewriteKept(dao.operationsLike("%\"fieldDefinitionId\":$fieldId%")) { record ->
+            val characterId = record.characterId?.takeIf { record.fieldDefinitionId == fieldId } ?: return@rewriteKept null
+            record.rawText?.let { respelled(characterId, it) }
+        }
+    }
+
+    private suspend fun rewriteKept(operations: List<TemporalOperation>, text: (TemporalAttributeRecord) -> String?) {
+        fun TemporalAttributeRecord.rewritten() = text(this)?.let { copy(rawText = it) } ?: this
+        for (stored in operations) {
             val changes = read(stored)
-            val records = changes.records.map { TemporalChanges.RecordChange(it.before?.moved(), it.after?.moved()) }
+            val records = changes.records.map { TemporalChanges.RecordChange(it.before?.rewritten(), it.after?.rewritten()) }
             if (records != changes.records) dao.updateOperation(stored.copy(changes = gson.toJson(changes.copy(records = records))))
         }
     }

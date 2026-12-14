@@ -192,9 +192,10 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
         entry: FieldValueEntry,
         newValue: String,
         keepOldAsAlias: Boolean,
+        reviewed: FieldValueLibraryRepository.PropagationReport,
         onConflict: (FieldValueEntry) -> Unit
-    ) = viewModelScopeLaunch {
-        when (val r = repo.renameValue(fd, entry, newValue, keepOldAsAlias)) {
+    ) = propagate {
+        when (val r = repo.renameValue(fd, entry, newValue, keepOldAsAlias, reviewed)) {
             is FieldValueLibraryRepository.RenameResult.Renamed -> {
                 val summary = app.getString(
                     R.string.field_library_renamed, entry.value, r.entry.value, r.report.total)
@@ -207,8 +208,10 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun mergeValues(fd: FieldDefinition, targetId: Long, sourceIds: List<Long>) = viewModelScopeLaunch {
-        val outcome = repo.mergeValues(fd, targetId, sourceIds) ?: return@viewModelScopeLaunch
+    fun mergeValues(
+        fd: FieldDefinition, targetId: Long, sourceIds: List<Long>, reviewed: FieldValueLibraryRepository.PropagationReport
+    ) = propagate {
+        val outcome = repo.mergeValues(fd, targetId, sourceIds, reviewed = reviewed) ?: return@propagate
         val summary = app.getString(
             R.string.field_library_merged, sourceIds.size, outcome.target.value, outcome.report.total)
         reportResult(_result, OpResult.success(
@@ -216,18 +219,28 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
         repo.recountUsage(fd.id)
     }
 
-    fun deleteEntry(fd: FieldDefinition, entry: FieldValueEntry, alsoClearData: Boolean) = viewModelScopeLaunch {
-        val report = repo.deleteEntry(fd, entry, alsoClearData)
+    fun deleteEntry(
+        fd: FieldDefinition, entry: FieldValueEntry, alsoClearData: Boolean, reviewed: FieldValueLibraryRepository.PropagationReport
+    ) = propagate {
+        val report = repo.deleteEntry(fd, entry, alsoClearData, reviewed)
         val summary = if (alsoClearData) {
             app.getString(R.string.field_library_deleted) +
-                " · " + app.getString(R.string.field_library_propagation_message,
-                    report.characterValues, report.eventValues, report.stateChanges,
-                    report.novelValues)
+                " · " + app.propagationMessage(report.counts)
         } else {
             app.getString(R.string.field_library_deleted)
         }
         reportResult(_result, OpResult.success(
             OpResult.CAT_FIELD_LIBRARY, summary, detailOf(report)))
+    }
+
+    /** 확인창이 보여 준 것과 저장된 값이 달라졌으면 아무것도 하지 않고 그 사실을 말한다. */
+    private fun propagate(action: suspend () -> Unit) = viewModelScopeLaunch {
+        try {
+            action()
+        } catch (_: FieldValueLibraryRepository.StalePropagation) {
+            reportResult(_result, OpResult.failure(OpResult.CAT_FIELD_LIBRARY,
+                app.getString(R.string.field_library_propagation_stale)))
+        }
     }
 
     /**
@@ -265,8 +278,8 @@ class FieldValueLibraryViewModel(application: Application) : AndroidViewModel(ap
         return db.fieldValueEntryDao().countUncuratedUnused(fd.id)
     }
 
-    suspend fun previewPropagation(fd: FieldDefinition, tokens: Set<String>) =
-        repo.previewPropagation(fd, tokens)
+    suspend fun previewPropagation(fd: FieldDefinition, tokens: Set<String>, replacement: String?) =
+        repo.previewPropagation(fd, tokens, replacement)
 
     suspend fun usageDrilldown(fd: FieldDefinition, entry: FieldValueEntry) =
         repo.usageDrilldown(fd, entry)

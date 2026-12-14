@@ -20,9 +20,11 @@ import com.novelcharacter.app.util.SqlInChunks
 data class FieldDeleteImpact(
     val values: Int = 0,
     val libraryEntries: Int = 0,
-    val stateChanges: Int = 0
+    val stateChanges: Int = 0,
+    /** 이 필드에 적은 시점 기록. 행은 남지만 필드를 잃어 어디에도 보이지 않는다 — 휴지통 복원이 다시 잇는다. */
+    val records: Int = 0
 ) {
-    val any: Boolean get() = values > 0 || libraryEntries > 0 || stateChanges > 0
+    val any: Boolean get() = values > 0 || libraryEntries > 0 || stateChanges > 0 || records > 0
 }
 
 class UniverseRepository(
@@ -299,12 +301,7 @@ class UniverseRepository(
      * 세는 범위는 [deleteField]가 지우는 범위와 같다.
      */
     suspend fun getFieldDeleteImpact(field: FieldDefinition): FieldDeleteImpact {
-        val values = when (field.entityType) {
-            FieldDefinition.ENTITY_CHARACTER -> db.characterFieldValueDao().getValuesByFieldDef(field.id).size
-            FieldDefinition.ENTITY_EVENT -> db.eventFieldValueDao().getValuesByFieldDef(field.id).size
-            FieldDefinition.ENTITY_NOVEL -> db.novelFieldValueDao().getValuesByFieldDef(field.id).size
-            else -> 0
-        }
+        val values = FieldValuePlaces(db).current(listOf(field.id)).size
         val entries = db.fieldValueEntryDao().getByField(field.id).size
         val others = fieldDefinitionDao.countFieldsByKeyExcluding(field.key, field.id)
         val changes = when (val scope = FieldDeleteScope.scopeOf(
@@ -316,7 +313,9 @@ class UniverseRepository(
             is FieldDeleteScope.Scope.Universe ->
                 db.characterStateChangeDao().getChangesByFieldKeyAndUniverse(field.key, scope.universeId).size
         }
-        return FieldDeleteImpact(values, entries, changes)
+        // 명시한 미상·비움도 이 필드의 기록이다 — 값만 세는 통로로 세면 그 몫이 말없이 빠진다.
+        val records = db.temporalRecordDao().fieldRecords(field.id).size
+        return FieldDeleteImpact(values, entries, changes, records)
     }
 
     suspend fun deleteAllFieldsByUniverse(universeId: Long) =

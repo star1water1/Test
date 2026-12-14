@@ -446,7 +446,9 @@ class FieldManageFragment : Fragment() {
                         impact.libraryEntries.takeIf { it > 0 }
                             ?.let { "  • " + getString(R.string.delete_field_impact_entries, it) },
                         impact.stateChanges.takeIf { it > 0 }
-                            ?.let { "  • " + getString(R.string.delete_field_impact_changes, it) }
+                            ?.let { "  • " + getString(R.string.delete_field_impact_changes, it) },
+                        impact.records.takeIf { it > 0 }
+                            ?.let { "  • " + getString(R.string.delete_field_impact_records, it) }
                     ).joinToString("\n")
                     getString(R.string.delete_field_impact_message, field.name, lines)
                 } else {
