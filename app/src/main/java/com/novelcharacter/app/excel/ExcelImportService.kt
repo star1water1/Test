@@ -33,6 +33,8 @@ import com.novelcharacter.app.data.model.UserPresetTemplate
 import com.novelcharacter.app.data.model.generateEntityCode
 import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.repository.CharacterRepository
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateGuard
 import com.novelcharacter.app.data.repository.NovelRepository
 import com.novelcharacter.app.data.repository.TemporalBackupSnapshot
 import com.novelcharacter.app.data.repository.TemporalEventTimes
@@ -88,6 +90,7 @@ import com.novelcharacter.app.util.DuelRecords
 import com.novelcharacter.app.util.SemanticAlivePrecedence
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.SemanticYearEditPrecedence
+import com.novelcharacter.app.util.StandardYearSyncHelper
 import com.novelcharacter.app.util.CardImageAdoption
 import com.novelcharacter.app.util.normalizeFieldCell
 import com.novelcharacter.app.util.readsCellAsDate
@@ -523,6 +526,15 @@ class ExcelImportService(
      * 두 시트가 다른 연도를 말하면 알린다.
      */
     private val pendingSemanticYearEdits = mutableMapOf<Long, MutableList<Pair<Int, CharacterStateChange>>>()
+
+    /** 이 가져오기가 고친 나이·출생연도 칸 (캐릭터 id → 역할들). 하나만 고쳤으면 짝이 그 칸을 따른다. */
+    private val editedAgeOrBirth = mutableMapOf<Long, MutableSet<SemanticRole>>()
+
+    /** 이 가져오기가 표준연도를 바꾼 기존 작품. */
+    private val standardYearMoved = mutableSetOf<Long>()
+
+    /** 바뀐 표준연도만 따라 나이·출생연도를 다시 셈한 인물. */
+    private val standardYearFollowers = mutableSetOf<Long>()
 
     /**
      * '사건 연표'의 출생·사망 사건이 고치기 **직전의** `__birth`·`__death` 행 (행 id → 가져오기 전 모습).
@@ -1060,6 +1072,7 @@ class ExcelImportService(
         resolvedConflicts: Map<String, CharacterConflict> = emptyMap(),
         restoreTemporalBackup: Boolean = false,
         temporalChoices: TemporalSheetImport.Choices = TemporalSheetImport.Choices(),
+        lifeDates: LifeDateAnswers = LifeDateAnswers(),
         onProgress: (ImportProgress) -> Unit = {}
     ): ImportResult {
         val result = ImportResult()
@@ -1071,6 +1084,9 @@ class ExcelImportService(
         pendingSyncCharacters.clear()
         pendingSyncClearedFields.clear()
         pendingSemanticYearEdits.clear()
+        editedAgeOrBirth.clear()
+        standardYearMoved.clear()
+        standardYearFollowers.clear()
         preTimelineStateChanges.clear()
         timelineInsertedStateChangeIds.clear()
         timelineInsertedCountedIds.clear()
@@ -1139,7 +1155,7 @@ class ExcelImportService(
 
         // 전체를 단일 트랜잭션으로 감싸서 부분 커밋 방지
         // Room은 중첩 withTransaction을 savepoint로 처리하므로 phase별 격리 유지
-        db.withTransaction {
+        inImportTransaction(lifeDates, result) {
             // 백업이 시점 기록을 통째로 되돌리므로, 먼저 비워야 그 기록이 붙은 캐릭터·작품·사건도 교체된다.
             if (temporalSnapshot != null && strategy == ImportStrategy.OVERWRITE) TemporalRestore(db).clear()
             // 덮어쓰기 전략: 선택된 카테고리의 기존 데이터를 먼저 삭제
@@ -1802,7 +1818,7 @@ class ExcelImportService(
             }
 
             // Phase 6: 시맨틱 필드 동기화 (출생/사망연도 ↔ 상태변화 ↔ 생존여부)
-            if (pendingSyncCharacters.isNotEmpty()) {
+            if (pendingSyncCharacters.isNotEmpty() || standardYearMoved.isNotEmpty()) {
                 runPostImportSemanticSync(result)
             }
             // 당사자 열이 없던 파일은 함께 들어온 출생·사망 날짜로 당사자를 정한다.
@@ -1832,8 +1848,6 @@ class ExcelImportService(
             }
             // 사건을 따르는 날짜가 제자리에 온 뒤라야 시트의 날짜 칸이 고친 것인지 가릴 수 있다.
             if (temporalSource != null) applyTemporalSheet(temporalSource, result)
-            // 사건 날짜가 확정된 뒤에 견준다.
-            reportLifeEventYearMismatches(result)
         }
 
         // 값 장부를 여기서 놓는다 — **일이 끝났으면 들고 있지 않는다** (B-72 ②).
@@ -6914,6 +6928,9 @@ class ExcelImportService(
                         applied = mergedNovel.imageMode, result = result
                     )
                     db.novelDao().update(mergedNovel)
+                    if (mergedNovel.standardYear != null && mergedNovel.standardYear != existing.standardYear) {
+                        standardYearMoved.add(existing.id)
+                    }
                     // 코드가 바뀌었을 수 있다 — 옛 코드를 끊어야 뒤 행·뒤 시트가 SQL과 같은 답을 본다(B-210).
                     rememberNovel(mergedNovel)
                     if (novelImageCharCode != null) deferredNovelImageCharCodes[existing.id] = DeferredImageRef(novelImageCharCode, existing.imageCharacterId)
@@ -9839,7 +9856,13 @@ class ExcelImportService(
                     }
                     val existingValue = valueLedger.get(charId, field.id)
                     // 처분은 [FieldValueCellPlan] 하나가 정한다 — 미리보기가 세는 것과 **같은 판정**이다(R-33).
-                    when (FieldValueCellPlan.effectOf(value, existingValue?.value)) {
+                    val effect = FieldValueCellPlan.effectOf(value, existingValue?.value)
+                    if (effect == FieldValueCellEffect.NEW || effect == FieldValueCellEffect.UPDATE) {
+                        SemanticRole.fromConfig(field.config)
+                            ?.takeIf { it == SemanticRole.AGE || it == SemanticRole.BIRTH_YEAR }
+                            ?.let { editedAgeOrBirth.getOrPut(charId) { mutableSetOf() }.add(it) }
+                    }
+                    when (effect) {
                         FieldValueCellEffect.NEW -> {
                             val fresh = CharacterFieldValue(
                                 characterId = charId, fieldDefinitionId = field.id, value = value
@@ -10343,6 +10366,8 @@ class ExcelImportService(
                         if (slot.id !in timelineInsertedStateChangeIds) preTimelineStateChanges.putIfAbsent(slot.id, slot)
                         // 사건이 진실이면 그 자리의 행을 **고친다**(종전에는 둘째 줄).
                         db.characterStateChangeDao().update(next)
+                        // 파일의 연도 칸이 옛 연도 그대로면 그 칸도 따라온다 — 안 옮기면 뒤의 필드 → 이력 동기화가 도로 덮는다.
+                        if (slot.id !in timelineInsertedStateChangeIds) noteSemanticYearEdit(next, preTimelineStateChanges.getValue(slot.id).year)
                     }
                     // 작품→세계관은 이미 메모된 helper가 있다 — 참가자마다 작품을
                     // 다시 읽던 자리다(B-210. 같은 작품을 든 참가자가 되풀이된다).
@@ -10455,10 +10480,17 @@ class ExcelImportService(
                 ) {
                     result.warnings.add("상태변화 행 ${excelRow(i)}: 같은 캐릭터·연도·필드·값의 행이 파일 내에서 중복되어 같은 이력을 덮어씁니다")
                 }
+                // 연표가 사건을 따라 옮긴 행인데 이 시트의 날짜와 값은 가져오기 전 그대로다 = 이 시트에서 고친 것이 아니다.
+                // 옛 날짜로 되돌리지 않고 사건을 따르게 둔다(앱에서 사건을 옮길 때와 같다).
+                val beforeTimeline = existing?.let { preTimelineStateChanges[it.id] }
+                val stated = beforeTimeline?.let { mergeStateChange(it, r, character.id, it.code ?: generateEntityCode()) }
+                val followsEvent = stated != null && beforeTimeline.fieldKey == stated.fieldKey &&
+                    beforeTimeline.characterId == stated.characterId && beforeTimeline.newValue == stated.newValue &&
+                    beforeTimeline.year == stated.year && beforeTimeline.month == stated.month && beforeTimeline.day == stated.day
                 // 슬롯으로 잡혔다 = **연도나 값을 고친 밑줄 키 행**이다. 종전에는 이 자리가
                 // 신규 삽입이라 둘째 줄이 생겼다 — 지금은 그 자리의 행을 고치고, 사용자가
                 // *새 이력을 적었다고 믿는 일*이 없게 무엇을 했는지 말한다(개발 의도 2번).
-                if (resolution.via == StateChangeIndexes.Via.SLOT && existing != null) {
+                if (resolution.via == StateChangeIndexes.Via.SLOT && existing != null && !followsEvent) {
                     result.warnings.add(
                         "상태변화 행 ${excelRow(i)}: '$fieldKey'은(는) 캐릭터당 한 행이라 " +
                             "새 행을 만들지 않고 '${character.name}'의 기존 행을 고쳤습니다"
@@ -10467,7 +10499,10 @@ class ExcelImportService(
 
                 if (existing != null) {
                     // 적용도 미리보기와 **같은 함수**다(규약 R-33).
-                    val mergedStateChange = mergeStateChange(existing, r, character.id, generateEntityCode())
+                    val mergedStateChange = mergeStateChange(existing, r, character.id, generateEntityCode()).let {
+                        if (!followsEvent) it
+                        else it.copy(year = existing.year, month = existing.month, day = existing.day, newValue = existing.newValue)
+                    }
                     db.characterStateChangeDao().update(mergedStateChange)
                     // 견줄 상대는 **가져오기 전의 행**이다 — 앞선 연표 시트가 이 행을 고쳤으면 그 전 모습(⑩).
                     // 연표가 새로 만든 행은 가져오기 전에 없었으므로 신규로 센다(미리보기도 그렇게 센다).
@@ -10477,12 +10512,8 @@ class ExcelImportService(
                     // 사건과 맞는 연도 필드를 '안 고친 값'으로 오인해 이력 연도로 덮는다(PR #444 리뷰).
                     // 그 경우는 편집 우선 규칙을 건너뛰고 뒤의 필드 → 이력 동기화에 맡긴다.
                     if (!insertedByTimeline &&
-                        (fieldKey == CharacterStateChange.KEY_BIRTH || fieldKey == CharacterStateChange.KEY_DEATH) &&
-                        mergedStateChange.year != existingBeforeImport.year
-                    ) {
-                        pendingSemanticYearEdits.getOrPut(character.id) { mutableListOf() }
-                            .add(existingBeforeImport.year to mergedStateChange)
-                    }
+                        (fieldKey == CharacterStateChange.KEY_BIRTH || fieldKey == CharacterStateChange.KEY_DEATH)
+                    ) noteSemanticYearEdit(mergedStateChange, existingBeforeImport.year)
                     // 자연키의 칸(연도·필드키·새 값)이 바뀌었을 수 있다 — 옛 키를 끊지 않으면
                     // 뒤 행이 **이미 다른 이력이 된 행**을 옛 키로 다시 잡는다(B-210).
                     changes.remember(mergedStateChange)
@@ -10491,7 +10522,7 @@ class ExcelImportService(
                         // 한 번만 신규로 센다 — 같은 행을 다시 잡는 뒤 행은 중복 고지가 이미 나갔다.
                         // 표식은 지우지 않는다(뒤 중복 행도 '가져오기 전 기준 없음'으로 다뤄야 한다).
                         insertedByTimeline && timelineInsertedCountedIds.add(existing.id) -> result.newStateChanges++
-                        mergedStateChange != existingBeforeImport -> result.updatedStateChanges++
+                        (if (followsEvent) stated else mergedStateChange) != existingBeforeImport -> result.updatedStateChanges++
                         else -> result.unchangedRows++
                     }
                 } else {
@@ -15054,6 +15085,19 @@ class ExcelImportService(
         val novelRepository = NovelRepository(db, db.novelDao())
         val syncHelper = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
 
+        // 앱에서 표준연도를 바꿀 때와 같은 규칙으로 캐스트를 다시 셈한다. 파일이 나이·출생을 따로 고친 인물은 그 값을 따른다.
+        val stated = editedAgeOrBirth.keys + pendingSemanticYearEdits.filterValues { edits ->
+            edits.any { it.second.fieldKey == CharacterStateChange.KEY_BIRTH }
+        }.keys
+        for (novelId in standardYearMoved) {
+            val novel = db.novelDao().getNovelById(novelId) ?: continue
+            StandardYearSyncHelper(characterRepository, universeRepository).recalculate(novel, except = stated)
+            for (character in db.characterDao().getCharactersByNovelList(novelId)) {
+                pendingSyncCharacters.putIfAbsent(character.id, novel.universeId)
+                if (character.id !in stated) standardYearFollowers.add(character.id)
+            }
+        }
+
         val failedIds = mutableListOf<Long>()
         // **세계관 필드 목록은 루프 불변량이다** — 캐릭터마다 다시 읽으면 이 꼬리가
         // 가져오기 트랜잭션 안에서 캐릭터 수만큼 같은 질의를 친다. 대상은 세계관이
@@ -15074,7 +15118,9 @@ class ExcelImportService(
                     characterId, fields, fieldValues,
                     // **이 파일이 실제로 지운 칸만** 비움으로 읽는다. 값 전량을 넘기므로
                     // 부재를 곧 비움으로 읽으면 연표 사건으로 생긴 `__birth`까지 지워진다.
-                    clearableFieldIds = pendingSyncClearedFields[characterId]
+                    clearableFieldIds = pendingSyncClearedFields[characterId],
+                    editedFieldId = editedAgeOrBirth[characterId]?.singleOrNull()
+                        ?.let { role -> fields.find { SemanticRole.fromConfig(it.config) == role }?.id }
                 )
                 // **동기화 뒤에 거둔다** — '생존'과 사망연도가 함께 실려 온 캐릭터는 지금
                 // `__death`가 선 상태다(종전에는 그 값이 말없이 지워졌다). 창은 커밋 뒤에
@@ -15191,10 +15237,13 @@ class ExcelImportService(
      */
     private suspend fun reportLifeEventYearMismatches(result: ImportResult) {
         val ids = lifeEvents.values.flatMapTo(linkedSetOf()) { rows -> rows.map { it.second } }
+        val released = SqlInChunks.flat(ids) { db.timelineDao().getCrossRefsByEventIds(it) }
+            .filter { it.isSubject == false }.mapTo(HashSet()) { it.characterId to it.eventId }
         val years = SqlInChunks.flat(ids) { db.timelineDao().getEventsByIds(it) }.associate { it.id to it.year }
         for ((characterId, events) in lifeEvents) {
             var name: String? = null
             for ((stateKey, eventId, description) in events.distinct()) {
+                if (characterId to eventId in released) continue
                 val eventYear = years[eventId] ?: continue
                 val slot = SingletonStateChanges.pick(
                     db.characterStateChangeDao().getChangesByField(characterId, stateKey), stateKey
@@ -15210,6 +15259,33 @@ class ExcelImportService(
                 )
             }
         }
+    }
+
+    /**
+     * 가져오기의 한 트랜잭션. 파일이 옮긴 출생·사망 날짜가 사건과 새로 어긋나는데 [lifeDates]에 답이 없으면
+     * `LifeDateUnresolved`를 던져 가져오기 전체를 되돌린다.
+     */
+    private suspend fun inImportTransaction(lifeDates: LifeDateAnswers, result: ImportResult, write: suspend () -> Unit) {
+        val characters = CharacterRepository(
+            db, db.characterDao(), db.characterFieldValueDao(),
+            db.characterStateChangeDao(), db.characterTagDao(),
+            db.characterRelationshipDao(), db.nameBankDao()
+        )
+        val universes = UniverseRepository(db, db.universeDao(), db.fieldDefinitionDao(), db.novelDao())
+        db.withTransaction {
+            LifeDateGuard(db, characters, universes, NovelRepository(db, db.novelDao())).run(
+                null, lifeDates, unlinksWhenKept = { it in standardYearFollowers }, write = write
+            )
+            // 사건 날짜와 고른 답이 모두 반영된 뒤에 견준다.
+            reportLifeEventYearMismatches(result)
+        }
+    }
+
+    /** 이 가져오기가 생애 이력의 연도를 옮겼다. 같은 행을 다시 고치면 마지막 연도만 남긴다. */
+    private fun noteSemanticYearEdit(change: CharacterStateChange, oldYear: Int) {
+        val edits = pendingSemanticYearEdits.getOrPut(change.characterId) { mutableListOf() }
+        edits.removeAll { it.second.id == change.id }
+        if (change.year != oldYear) edits += oldYear to change
     }
 
     /** [pendingSemanticYearEdits]의 한 캐릭터 몫을 처분한다 — 필드로 옮기거나, 충돌을 알린다. */
@@ -15253,7 +15329,7 @@ class ExcelImportService(
                     // 이 갈래는 필드가 있을 때만 온다(없으면 위에서 APPLY_STATE).
                     val fieldName = field?.name.orEmpty()
                     result.warnings.add(
-                        "캐릭터 '$name': '상태 변화' 시트의 ${if (isBirth) "출생" else "사망"} 연도(${change.year})와 '$fieldName' 값(${current?.trim()})이 " +
+                        "캐릭터 '$name': '상태 변화'·'사건 연표' 시트의 ${if (isBirth) "출생" else "사망"} 연도(${change.year})와 '$fieldName' 값(${current?.trim()})이 " +
                             "달라 '$fieldName'을(를) 따랐습니다 — 연도를 바꾸려면 '$fieldName'을(를) 고쳐 다시 가져오세요"
                     )
                 }

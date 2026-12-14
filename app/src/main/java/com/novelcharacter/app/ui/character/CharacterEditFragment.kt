@@ -1,6 +1,7 @@
 package com.novelcharacter.app.ui.character
 
 import com.novelcharacter.app.ui.common.novelPickerLabels
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import android.graphics.BitmapFactory
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.net.Uri
@@ -695,6 +696,7 @@ class CharacterEditFragment : Fragment(), EventEditDialogFragment.Host {
             }
         )
         saveCoordinator.registerResultListeners() // 회전 안전(P1-A): 결과 리스너를 onViewCreated에서 1회 등록
+        showLifeDateQuestions(viewModel.lifeDates)
 
         if (supplementMode) {
             setupSupplementMode()

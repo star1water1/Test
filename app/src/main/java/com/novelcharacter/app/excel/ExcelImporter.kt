@@ -25,6 +25,10 @@ import kotlinx.coroutines.withContext
 import org.apache.poi.ss.usermodel.WorkbookFactory
 import android.util.Log
 import android.graphics.Typeface
+import com.novelcharacter.app.data.repository.LifeDateAnswers
+import com.novelcharacter.app.data.repository.LifeDateUnresolved
+import com.novelcharacter.app.ui.common.LifeDateDialog
+import com.novelcharacter.app.ui.common.LifeDatePrompt
 import com.novelcharacter.app.ui.common.TaskProgressDialog
 import com.novelcharacter.app.util.CopyCancelledException
 import com.novelcharacter.app.util.cappedScrollView
@@ -1612,58 +1616,76 @@ class ExcelImporter(context: Context) {
             // DB가 반쯤 덮이지는 않았지만, **사용자는 몇 분을 기다린 반영을 회전 한 번에 잃고
             // 그 사실조차 듣지 못했다.** 지금은 끝까지 가고, 화면이 없으면 결과를
             // [showResultDialog]가 알림·보관함으로 보낸다(B-56).
-            enterPhase(TransferPhase.IMPORT_APPLY)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val applyStage = appContext.getString(com.novelcharacter.app.R.string.import_progress_stage_apply)
-                stageProgress = showTaskProgress(
-                    total = 0,
-                    stageRes = com.novelcharacter.app.R.string.import_progress_stage_apply
-                )
-                val applyWindow = stageProgress
-
-                // 진행 콜백이 이미 시트 이름과 행 수를 나르므로 따로 세지 않는다 — 따로 세면 갈린다.
-                val result = importService.importAll(
-                    workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup, temporalChoices
-                ) { p ->
-                    lastDonePhase = p.currentPhase
-                    lastDoneRows = p.processedRows
-                    postProgress(
-                        applyWindow, p.processedRows, p.totalRows,
-                        appContext.getString(
-                            com.novelcharacter.app.R.string.import_progress_stage_detail,
-                            applyStage, p.currentPhase
-                        )
+            //
+            // 파일이 옮긴 날짜가 탄생·사망 사건과 어긋나면 반영은 통째로 되돌려진다. 그때는 묻는 구간으로
+            // 돌아가 답을 받고 처음부터 다시 반영한다.
+            var lifeDates = LifeDateAnswers()
+            while (true) {
+                enterPhase(TransferPhase.IMPORT_APPLY)
+                val unresolved = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    val applyStage = appContext.getString(com.novelcharacter.app.R.string.import_progress_stage_apply)
+                    stageProgress = showTaskProgress(
+                        total = 0,
+                        stageRes = com.novelcharacter.app.R.string.import_progress_stage_apply
                     )
-                }
+                    val applyWindow = stageProgress
 
-                if (pendingImageFailures > 0) {
-                    result.warnings.add("${pendingImageFailures}개 이미지 복원 실패")
-                    pendingImageFailures = 0
-                }
-                if (pendingCorruptImageEntries > 0) {
-                    // **맨 앞에 둔다** — 빈 앱 복원은 행마다 *"새로 생성됨"* 안내가 수천 줄 붙어,
-                    // 끝에 달면 상세·이력의 길이 상한에 잘려 **유일하게 데이터가 빠진 사실이 안 보인다.**
-                    result.warnings.add(
-                        0,
-                        appContext.getString(
-                            com.novelcharacter.app.R.string.import_corrupt_image_entries,
-                            pendingCorruptImageEntries
+                    // 진행 콜백이 이미 시트 이름과 행 수를 나르므로 따로 세지 않는다 — 따로 세면 갈린다.
+                    val result = try { importService.importAll(
+                        workbook, effectiveOptions, strategy, resolvedConflicts, restoreTemporalBackup, temporalChoices, lifeDates
+                    ) { p ->
+                        lastDonePhase = p.currentPhase
+                        lastDoneRows = p.processedRows
+                        postProgress(
+                            applyWindow, p.processedRows, p.totalRows,
+                            appContext.getString(
+                                com.novelcharacter.app.R.string.import_progress_stage_detail,
+                                applyStage, p.currentPhase
+                            )
                         )
-                    )
-                    pendingCorruptImageEntries = 0
-                }
-                // 여기까지 왔으면 트랜잭션이 커밋됐다 — 되살린 이미지는 이제 가리킬 행이 있다.
-                restoredImagePaths = emptyList()
+                    } } catch (e: LifeDateUnresolved) {
+                        // 반영하는 동안 화면이 사라졌으면 물을 수 없다. 묻지 못한 것은 진행하지 않는다.
+                        if (hasScreen()) {
+                            enterPhase(TransferPhase.IMPORT_ASK)
+                            return@withContext e
+                        }
+                        reportAskUnanswered()
+                        return@withContext null
+                    }
 
-                // **결과 창보다 먼저 묻는다** — 요약이 처분을 말할 수 있어야 한다(요청 ⑤).
-                // 커밋 뒤이므로 이 시점에 값은 이미 보존되어 있고 이력도 서 있다.
-                applyDeathWhileAliveChoices(result)
+                    if (pendingImageFailures > 0) {
+                        result.warnings.add("${pendingImageFailures}개 이미지 복원 실패")
+                        pendingImageFailures = 0
+                    }
+                    if (pendingCorruptImageEntries > 0) {
+                        // **맨 앞에 둔다** — 빈 앱 복원은 행마다 *"새로 생성됨"* 안내가 수천 줄 붙어,
+                        // 끝에 달면 상세·이력의 길이 상한에 잘려 **유일하게 데이터가 빠진 사실이 안 보인다.**
+                        result.warnings.add(
+                            0,
+                            appContext.getString(
+                                com.novelcharacter.app.R.string.import_corrupt_image_entries,
+                                pendingCorruptImageEntries
+                            )
+                        )
+                        pendingCorruptImageEntries = 0
+                    }
+                    // 여기까지 왔으면 트랜잭션이 커밋됐다 — 되살린 이미지는 이제 가리킬 행이 있다.
+                    restoredImagePaths = emptyList()
 
-                val message = buildResultMessage(result)
-                withContext(Dispatchers.Main) {
-                    stageProgress?.dismiss()
-                    showResultDialog(result, message)
-                }
+                    // **결과 창보다 먼저 묻는다** — 요약이 처분을 말할 수 있어야 한다(요청 ⑤).
+                    // 커밋 뒤이므로 이 시점에 값은 이미 보존되어 있고 이력도 서 있다.
+                    applyDeathWhileAliveChoices(result)
+
+                    val message = buildResultMessage(result)
+                    withContext(Dispatchers.Main) {
+                        stageProgress?.dismiss()
+                        showResultDialog(result, message)
+                    }
+                    null
+                } ?: return
+                dismissTaskProgress(stageProgress)
+                stageProgress = null
+                lifeDates = askLifeDates(unresolved, lifeDates) ?: return reportAskUnanswered()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // 화면이 사라져 끊겼다 — **실패가 아니다.** 고지는 [onScreenGone]이 이미 했다(B-228).
@@ -2036,6 +2058,20 @@ class ExcelImporter(context: Context) {
             }
         }
     }
+
+    /** 파일이 옮긴 출생·사망 날짜가 사건과 어긋날 때 묻는다. null이면 고르지 않았거나 물을 화면이 없었다. */
+    private suspend fun askLifeDates(unresolved: LifeDateUnresolved, given: LifeDateAnswers): LifeDateAnswers? =
+        withContext(Dispatchers.Main) {
+            val act = currentActivityRef?.get()
+            if (act == null || act.isFinishing || act.isDestroyed) return@withContext null
+            val pending = LifeDatePrompt.Pending(unresolved, given)
+            val dialog = LifeDateDialog.show(act, pending)
+            try {
+                pending.reply.await()
+            } finally {
+                dialog.dismiss()
+            }
+        }
 
     private suspend fun askTemporalReview(review: TemporalSheetImport.Review): TemporalSheetImport.Choices? =
         withContext(Dispatchers.Main) {

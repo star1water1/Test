@@ -13,6 +13,7 @@ import com.novelcharacter.app.data.model.TimelineEvent
 import android.util.Log
 import androidx.room.withTransaction
 import com.novelcharacter.app.data.model.CharacterStateChange
+import com.novelcharacter.app.data.repository.StandardYearChange
 import com.novelcharacter.app.data.repository.TemporalEventTimes
 import com.novelcharacter.app.data.repository.TimelineEventWriter
 import com.novelcharacter.app.data.repository.TemporalRecordRepository
@@ -21,11 +22,11 @@ import com.novelcharacter.app.data.repository.TimelineFact
 import com.novelcharacter.app.data.repository.TimelineFactFilter
 import com.novelcharacter.app.data.repository.observeFacts
 import com.novelcharacter.app.ui.character.temporalSubjectLabel
+import com.novelcharacter.app.ui.common.LifeDateCancelled
+import com.novelcharacter.app.ui.common.LifeDatePrompt
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.util.reportResult
 import com.novelcharacter.app.util.toastAndLogResult
-import com.novelcharacter.app.util.SemanticFieldSyncHelper
-import com.novelcharacter.app.util.StandardYearSyncHelper
 import com.novelcharacter.app.util.TimelineDisplayOrder
 import com.novelcharacter.app.util.TimelineViewport
 import com.novelcharacter.app.util.TemporalFieldResolver.Kind
@@ -61,7 +62,10 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
     private val novelRepository = app.novelRepository
     private val characterRepository = app.characterRepository
     private val universeRepository = app.universeRepository
-    private val semanticSyncHelper = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
+    private val standardYears = StandardYearChange(app.database, characterRepository, universeRepository, novelRepository)
+
+    /** 표준연도가 옮긴 출생연도와 탄생 사건이 어긋날 때의 질문. */
+    val lifeDates = LifeDatePrompt()
 
     /** 사건의 저장·이동·삭제 — 연표와 캐릭터 화면이 같은 클래스를 쓴다. */
     private val eventWriter = TimelineEventWriter(app.database, characterRepository, universeRepository, novelRepository)
@@ -501,49 +505,20 @@ class TimelineViewModel(application: Application) : AndroidViewModel(application
 
     // ===== Standard Year ====
 
+    /** 작품 편집과 같은 명령으로 표준연도를 바꾸고 캐스트를 다시 맞춘다. */
     fun setNovelStandardYear(novelId: Long, newStdYear: Int) = viewModelScope.launch {
         try {
-            // DB에서 최신 Novel을 읽어 stale 데이터 방지
-            val novel = novelRepository.getNovelById(novelId) ?: return@launch
-            val oldStdYear = novel.standardYear
-            val updatedNovel = novel.copy(standardYear = newStdYear)
-            novelRepository.updateNovel(updatedNovel)
-            val syncHelper = StandardYearSyncHelper(characterRepository, universeRepository)
-            syncHelper.onStandardYearChanged(updatedNovel, oldStdYear, newStdYear)
-
-            // 표준연도 변경 후 시맨틱 필드 전체 재동기화 (나이/생존여부 재계산)
-            run {
-                val characters = characterRepository.getCharactersByNovelList(novelId)
-                // **필드 목록은 루프 불변량이다** — 캐릭터마다 다시 읽으면 표준연도 한 번
-                // 고치는 평범한 조작이 캐스트 수만큼 같은 질의를 친다.
-                //
-                // **세계관 없는 작품도 돈다** — 그 캐스트는 전역 구역의 필드를 쓴다. 위
-                // `onStandardYearChanged`와 **같은 판정**을 지나야 둘이 갈리지 않는다.
-                val fields = universeRepository.getFieldsForCharacterScope(novel.universeId)
-                // **재료도 루프 불변량처럼 다룬다** — 종전에는 캐릭터마다 이력 한 번(연동
-                // 판정)과 값 한 번을 물어, 위 `onStandardYearChanged`가 방금 훑은 표를
-                // 인원 수만큼 다시 읽었다. 그 함수가 쓴 결과 **뒤에** 뜨므로 최신이다.
-                val ids = characters.map { it.id }
-                val changesById = characterRepository.getChangesForCharacters(ids)
-                    .groupBy { it.characterId }
-                val valuesById = characterRepository.getValuesForCharacters(ids)
-                    .groupBy { it.characterId }
-                for (character in characters) {
-                    try {
-                        val changes = changesById[character.id].orEmpty()
-                        // 판정은 `syncHelper.isLinked`가 쓰는 그 순수 함수다(단일 소스).
-                        if (!com.novelcharacter.app.util.StandardYearLink.isUnlinkedIn(changes)) {
-                            semanticSyncHelper.syncFieldToStateChange(
-                                character.id, fields, valuesById[character.id].orEmpty()
-                            )
-                        }
-                    } catch (e: Exception) {
-                        Log.w("TimelineViewModel", "Failed to sync semantic fields for character ${character.id}", e)
-                    }
-                }
+            lifeDates.resolving { answers ->
+                // DB에서 최신 Novel을 읽어 stale 데이터 방지
+                val novel = novelRepository.getNovelById(novelId) ?: return@resolving
+                standardYears.save(novel.copy(standardYear = newStdYear), answers) {}
             }
             reportResult(_result, OpResult.success(OpResult.CAT_EVENT,
                 app.getString(R.string.result_event_stdyear_updated, newStdYear)))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: LifeDateCancelled) {
+            // 고르지 않고 닫았다 — 바뀐 것이 없다.
         } catch (e: Exception) {
             Log.e("TimelineViewModel", "Failed to set standard year", e)
             failEvent(R.string.result_novel_standard_year_failed, e)

@@ -23,6 +23,7 @@ import com.novelcharacter.app.R
 import com.novelcharacter.app.databinding.ItemAffectedCharacterBinding
 import com.novelcharacter.app.databinding.SheetAffectedCharactersBinding
 import com.novelcharacter.app.ui.character.CharacterViewModel
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import com.novelcharacter.app.util.loadCharacterThumbnail
 import com.novelcharacter.app.util.navigateSafe
 import kotlinx.coroutines.Job
@@ -66,6 +67,7 @@ class AffectedCharactersSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        showLifeDateQuestions(cvm.lifeDates)
         binding.sheetTitle.text = requireArguments().getString(ARG_TITLE)
 
         // '기본 순서' 기준 = provider가 넣어준 원래 순서. arguments 원본에서 고정.

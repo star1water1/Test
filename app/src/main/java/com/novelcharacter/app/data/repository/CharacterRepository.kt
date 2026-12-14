@@ -558,12 +558,19 @@ class CharacterRepository(
      * 반환값으로 이관/제거 건수를 집계해 호출부가 사용자에게 고지할 수 있게 한다.
      */
     suspend fun batchChangeNovel(ids: List<Long>, newNovelId: Long?): UniverseMoveCounts {
+        val trash = moveBackup()
+        val moved = changeNovelWithin(ids, newNovelId, trash)
+        finishNovelChange(newNovelId, trash)
+        return moved
+    }
+
+    /** 작품 이동의 편집 직전 백업. **편집 직전 백업**이다 — 캐릭터는 지워지지 않으므로 복원은 되돌리기가 아니라 복제다(B-2). */
+    fun moveBackup() = TrashRepository(db, TrashSnapshot.KIND_EDIT_BACKUP)
+
+    /** 작품 이동의 쓰기. 커밋한 뒤 같은 [trash]로 [finishNovelChange]를 부른다 — 인스턴스를 공유해야 이 작업의 백업이 보호된다(R-3). */
+    suspend fun changeNovelWithin(ids: List<Long>, newNovelId: Long?, trash: TrashRepository): UniverseMoveCounts {
         val now = System.currentTimeMillis()
         var agg = UniverseMoveCounts()
-        // 정리는 커밋 이후에 한 번 — 종전에는 스냅샷만 남기고 정리를 부르지 않아 다음 삭제 작업까지
-        // 한도를 넘긴 채 쌓였다 (B-15). 인스턴스를 공유해야 이 작업의 백업이 보호된다 (R-3).
-        // **편집 직전 백업**이다 — 캐릭터는 지워지지 않으므로 복원은 되돌리기가 아니라 복제다(B-2).
-        val trash = TrashRepository(db, TrashSnapshot.KIND_EDIT_BACKUP)
         db.withTransaction {
             val newUniverseId = newNovelId?.let { db.novelDao().getNovelById(it)?.universeId }
             if (newUniverseId != null) {
@@ -581,11 +588,18 @@ class CharacterRepository(
             // novelId 갱신은 이관/스냅샷 '후' — 스냅샷이 옛 소속을 담도록
             SqlInChunks.each(ids) { characterDao.updateNovelIdForIds(it, newNovelId, now) }
         }
+        return agg
+    }
+
+    /**
+     * 작품 이동이 커밋된 뒤의 꼬리 — 휴지통 정리와 값 수확. 트랜잭션 안에서 부르지 않는다: 정리가 지운 파일은
+     * 롤백으로 돌아오지 않는다.
+     */
+    suspend fun finishNovelChange(newNovelId: Long?, trash: TrashRepository) {
         trash.pruneIfNeeded()
         // 세계관이 바뀐 이동이면 대상 세계관 라이브러리에 재매핑 값 수확 (검토 A6)
         newNovelId?.let { db.novelDao().getNovelById(it)?.universeId }
             ?.let { fieldLibrary.harvestUniverses(setOf(it)) }
-        return agg
     }
 
     /**

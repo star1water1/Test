@@ -304,6 +304,14 @@ interface TimelineDao {
     @Query("SELECT * FROM timeline_character_cross_ref WHERE eventId IN (:eventIds)")
     suspend fun getCrossRefsByEventIds(eventIds: List<Long>): List<TimelineCharacterCrossRef>
 
+    /** 탄생·사망 사건의 당사자 연결 — 당사자 표시는 그 두 유형에만 남는다. */
+    @Query("SELECT * FROM timeline_character_cross_ref WHERE isSubject = 1")
+    suspend fun getSubjectRefs(): List<TimelineCharacterCrossRef>
+
+    /** 호출부에서 900개 단위로 청크할 것. */
+    @Query("SELECT * FROM timeline_character_cross_ref WHERE isSubject = 1 AND characterId IN (:characterIds)")
+    suspend fun getSubjectRefsOf(characterIds: List<Long>): List<TimelineCharacterCrossRef>
+
     /**
      * **여러 사건의 등장 캐릭터를 한 번에** — 연표 카드가 바인딩마다 치던 질의의 통로.
      *

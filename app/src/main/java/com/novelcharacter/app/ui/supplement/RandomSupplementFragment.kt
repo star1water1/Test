@@ -1,6 +1,7 @@
 package com.novelcharacter.app.ui.supplement
 
 import com.novelcharacter.app.ui.common.novelPickerLabels
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import android.graphics.drawable.GradientDrawable
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.net.Uri
@@ -131,6 +132,7 @@ class RandomSupplementFragment : Fragment(), RandomEditGuard {
         setupModules()
         setupControls()
         saveCoordinator.registerResultListeners() // 회전 안전(P1-A)
+        showLifeDateQuestions(characterViewModel.lifeDates)
 
         backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {

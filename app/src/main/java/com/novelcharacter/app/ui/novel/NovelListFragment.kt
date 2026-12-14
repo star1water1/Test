@@ -1,6 +1,7 @@
 package com.novelcharacter.app.ui.novel
 
 import com.novelcharacter.app.ui.common.inViewModelScope
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import android.graphics.Color
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.graphics.drawable.GradientDrawable
@@ -376,6 +377,7 @@ class NovelListFragment : Fragment() {
         }
 
         // 데이터 처리 결과 알림 (성공/실패 즉시 통보 + 작업 이력 기록)
+        showLifeDateQuestions(viewModel.lifeDates)
         viewModel.result.observe(viewLifecycleOwner) { result ->
             result?.let {
                 notifyResult(it)
@@ -627,6 +629,9 @@ class NovelListFragment : Fragment() {
 
         // 저장 실행 — **누른 순간에 지은 값**([snapshot])만 쓴다(R-27). 허용 목록 확인을 거쳐
         // 한 걸음 늦게 저장될 수도 있으므로, 그때 위젯을 다시 읽으면 그사이 값을 읽게 된다.
+        //
+        // 새 작품은 바로 닫는다. 편집은 저장이 끝난 뒤에 닫는다 — 표준연도가 탄생 사건과 어긋나 물었을 때
+        // 그만두면 적던 창으로 돌아와야 한다.
         fun performSave(
             snapshot: NovelFormSnapshot,
             submission: com.novelcharacter.app.data.repository.NovelFieldValueMerge.Submission
@@ -646,8 +651,8 @@ class NovelListFragment : Fragment() {
                     ),
                     submission
                 )
+                dialog.dismissSafely()
             } else {
-                val oldStdYear = novel.standardYear
                 val updatedNovel = novel.copy(
                     title = snapshot.title,
                     description = snapshot.description,
@@ -658,9 +663,11 @@ class NovelListFragment : Fragment() {
                     imageCharacterId = snapshot.imageCharacterId,
                     standardYear = snapshot.standardYear
                 )
-                viewModel.updateNovel(updatedNovel, submission)
-                if (oldStdYear != snapshot.standardYear) {
-                    viewModel.onStandardYearChanged(updatedNovel, oldStdYear, snapshot.standardYear)
+                val saving = viewModel.updateNovel(updatedNovel, submission)
+                val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                saveButton.isEnabled = false
+                viewLifecycleOwner.lifecycleScope.launch {
+                    if (saving.await()) dialog.dismissSafely() else saveButton.isEnabled = true
                 }
             }
         }
@@ -695,12 +702,11 @@ class NovelListFragment : Fragment() {
             if (violations.isNotEmpty()) {
                 showRestrictedNovelDialog(violations) {
                     performSave(snapshot, submission)
-                    dialog.dismissSafely()
                 }
                 return@setValidatedPositiveButton false
             }
             performSave(snapshot, submission)
-            true
+            false
         }
         dialog.show()
     }

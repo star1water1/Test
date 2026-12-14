@@ -1,6 +1,7 @@
 package com.novelcharacter.app.util
 
 import com.novelcharacter.app.data.model.CharacterStateChange
+import org.json.JSONObject
 
 /**
  * 표준연도 ↔ 나이·출생연도 **연동의 계약** — 키·값과 *"이 캐릭터가 연동 중인가"*의 판정.
@@ -43,6 +44,17 @@ object StandardYearLink {
 
     /** 표준연도가 바뀔 때 출생연도를 고정하고 나이를 옮긴다. */
     const val RULE_BIRTH_ANCHOR = "birth_anchor"
+
+    /** 세계관의 연동 규칙 — 나이 필드의 config가 든다. 적혀 있지 않으면 나이를 지킨다. */
+    fun ruleOf(ageFieldConfig: String): String = try {
+        JSONObject(ageFieldConfig).stringOr(RULE_KEY, RULE_AGE_ANCHOR)
+    } catch (_: org.json.JSONException) { RULE_AGE_ANCHOR }
+
+    /** [ageFieldConfig]에서 규칙만 바꾼 config. */
+    fun withRule(ageFieldConfig: String, rule: String): String =
+        (try { JSONObject(ageFieldConfig) } catch (_: org.json.JSONException) { JSONObject() }).put(RULE_KEY, rule).toString()
+
+    private const val RULE_KEY = "linkageRule"
 
     /**
      * 상태변화 값 하나가 '연동 해제'를 뜻하는가.

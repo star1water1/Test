@@ -9,6 +9,8 @@ import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.CharacterStateChange
 import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
+import com.novelcharacter.app.data.model.TimelineCharacterCrossRef
+import com.novelcharacter.app.data.model.TimelineEvent
 import com.novelcharacter.app.data.model.Universe
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -94,6 +96,19 @@ class NaturalBatchFieldExecutorTest {
         assertEquals(NaturalBatchFieldExecutor.Status.ALREADY_APPLIED,
             executor.apply(prepared, "run-1").first().status)
         assertEquals(1, db.naturalBatchJournalDao().operations("run-1").size)
+    }
+
+    @Test fun aBirthYearThatLeavesItsEventIsRefusedAndTheRestIsApplied() = runBlocking {
+        db.timelineDao().insert(TimelineEvent(id = 5, year = 2000, description = "Born", eventType = TimelineEvent.TYPE_BIRTH,
+            universeId = 1, code = "born"))
+        db.timelineDao().insertCrossRef(TimelineCharacterCrossRef(5, 100, true))
+        val (review, context) = review(operation("one", "c1", "f1", "2001"), operation("two", "c2", "f2", "new"))
+        val result = executor.apply(executor.preflight(review, context), "run-life")
+        assertEquals(listOf(NaturalBatchFieldExecutor.Status.FAILED, NaturalBatchFieldExecutor.Status.APPLIED), result.map { it.status })
+        assertEquals(true, "탄생" in result.first().reason)
+        assertEquals("2000", db.characterFieldValueDao().getValue(100, 20)?.value)
+        assertEquals("new", db.characterFieldValueDao().getValue(101, 21)?.value)
+        assertEquals(listOf("two"), db.naturalBatchJournalDao().operations("run-life").map { it.operationId })
     }
 
     @Test fun undoRunsInTheReverseOfTheActualInsertOrder() = runBlocking {

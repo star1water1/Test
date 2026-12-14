@@ -36,6 +36,7 @@ import com.novelcharacter.app.util.notifyResult
 import com.novelcharacter.app.util.logOperation
 import com.novelcharacter.app.util.OpResult
 import com.novelcharacter.app.ui.common.PresetRef
+import com.novelcharacter.app.ui.common.showLifeDateQuestions
 import com.novelcharacter.app.ui.common.showPresetNameDialog
 
 class CharacterListFragment : Fragment() {
@@ -83,6 +84,7 @@ class CharacterListFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        showLifeDateQuestions(batchViewModel.lifeDates)
 
         novelId = arguments?.getLong("novelId", -1L) ?: -1L
         viewModel.setNovelFilter(novelId)

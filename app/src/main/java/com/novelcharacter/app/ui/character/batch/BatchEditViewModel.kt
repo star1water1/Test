@@ -3,7 +3,6 @@ package com.novelcharacter.app.ui.character.batch
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.*
-import androidx.room.withTransaction
 import com.novelcharacter.app.NovelCharacterApp
 import com.novelcharacter.app.data.model.CharacterFieldValue
 import com.novelcharacter.app.data.model.CharacterStateChange
@@ -11,10 +10,14 @@ import com.novelcharacter.app.data.model.FieldDefinition
 import com.novelcharacter.app.data.model.Novel
 import com.novelcharacter.app.data.model.SemanticRole
 import com.novelcharacter.app.data.repository.CharacterRepository
+import com.novelcharacter.app.data.repository.LifeDateGuard
 import com.novelcharacter.app.data.repository.UniverseMoveCounts
+import com.novelcharacter.app.ui.common.LifeDateCancelled
+import com.novelcharacter.app.ui.common.LifeDatePrompt
 import com.novelcharacter.app.util.SemanticFieldSyncHelper
 import com.novelcharacter.app.util.SingletonStateChanges
 import com.novelcharacter.app.util.SqlInChunks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 sealed class BatchOperationResult {
@@ -52,7 +55,21 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
     private val novelRepository = app.novelRepository
     private val universeRepository = app.universeRepository
     private val records = com.novelcharacter.app.data.repository.TemporalRecordRepository(app.database)
-    private val semanticSyncHelper = SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository)
+    private val lifeDateGuard = LifeDateGuard(app.database, characterRepository, universeRepository, novelRepository)
+
+    /** 이 작업이 옮긴 출생·사망 날짜가 사건과 어긋날 때의 질문. */
+    val lifeDates = LifeDatePrompt()
+
+    /**
+     * 출생·사망 날짜를 바꿀 수 있는 작업을 한 트랜잭션으로 쓴다. 사건과 어긋나면 답을 받은 뒤 처음부터 다시
+     * 쓰고, 고르지 않으면 선택한 인물 모두 그대로 둔다. [write]가 받는 동기화기는 이 트랜잭션만 쓴다.
+     */
+    private suspend fun <T> writingLifeDates(ids: List<Long>, write: suspend (SemanticFieldSyncHelper) -> T): T =
+        lifeDates.resolving { answers ->
+            lifeDateGuard.run(ids, answers) {
+                write(SemanticFieldSyncHelper(characterRepository, universeRepository, novelRepository))
+            }
+        }
 
     // ===== 선택 상태 =====
 
@@ -162,8 +179,6 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun changeNovel(newNovelId: Long?) = launchBatchOp("changeNovel") { ids ->
-        val move = characterRepository.batchChangeNovel(ids, newNovelId)
-
         // 시맨틱 필드 재동기화: 이동 후 필드값↔상태변화(__birth/__death/__alive) 일관성 유지.
         // standardYear·연동(isLinked) 의존 연산(AGE·birthYear→age)은 syncFieldToStateChange가
         // 역할별로 내부 self-gate하므로, 여기서 standardYear·isLinked로 미리 거르면 그 두 게이트와
@@ -182,18 +197,24 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
         // 이 자리는 고칠 것 없이 따라온다.
         val newUniverseId = newNovelId?.let { novelRepository.getNovelById(it)?.universeId }
         // 값 일괄 로드 + 단일 트랜잭션 — setField/addStateChange와 동일하게 N+1·개별 커밋 제거(받쳐주는 확장성).
-        val valuesByChar = characterRepository.getValuesForCharacters(ids).groupBy { it.characterId }
-        app.database.withTransaction {
+        var backup = characterRepository.moveBackup()
+        val move = writingLifeDates(ids) { sync ->
+            syncFailures = 0
+            backup = characterRepository.moveBackup()
+            val moved = characterRepository.changeNovelWithin(ids, newNovelId, backup)
+            val valuesByChar = characterRepository.getValuesForCharacters(ids).groupBy { it.characterId }
             for (charId in ids) {
                 try {
                     val values = valuesByChar[charId] ?: emptyList()
-                    semanticSyncHelper.syncFieldToStateChange(charId, newUniverseId, values)
+                    sync.syncFieldToStateChange(charId, newUniverseId, values)
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to sync semantic fields for character $charId after novel change", e)
                     syncFailures++
                 }
             }
+            moved
         }
+        characterRepository.finishNovelChange(newNovelId, backup)
         BatchCounts(ids.size, syncFailures, move)
     }
 
@@ -216,10 +237,11 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
         val scoped = if (fieldDef != null) ids.filter { universeByChar[it] == fieldDef.universeId } else ids
         val skipped = ids.size - scoped.size  // 다른 세계관/미배정으로 제외된 수 — 조용히 넘기지 않고 집계·고지(변수 제어)
         if (scoped.isEmpty()) return@launchBatchOp BatchCounts(0, skipped = skipped)
-        characterRepository.batchSetFieldValue(scoped, fieldDefId, value)
-
         // 시맨틱 필드 동기화 (나이/출생연도/사망연도/생존여부 변경 시)
-        val syncFailures = syncSemanticFields(fieldDef, scoped, universeByChar)
+        val syncFailures = writingLifeDates(scoped) { sync ->
+            characterRepository.batchSetFieldValue(scoped, fieldDefId, value)
+            syncSemanticFields(sync, fieldDef, scoped, universeByChar)
+        }
         BatchCounts(scoped.size, syncFailures, skipped = skipped, heldProfiles = records.countHeldProfiles(scoped, fieldDefId))
     }
 
@@ -229,19 +251,21 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
         val scoped = if (fieldDef != null) ids.filter { universeByChar[it] == fieldDef.universeId } else ids
         val skipped = ids.size - scoped.size  // 다른 세계관/미배정으로 제외된 수 — 집계·고지(변수 제어)
         if (scoped.isEmpty()) return@launchBatchOp BatchCounts(0, skipped = skipped)
-        characterRepository.batchClearFieldValue(scoped, fieldDefId)
-
         // 시맨틱 필드 동기화 (출생연도/사망연도 등 초기화 시 나이 등 재계산)
-        val syncFailures = syncSemanticFields(fieldDef, scoped, universeByChar)
+        val syncFailures = writingLifeDates(scoped) { sync ->
+            characterRepository.batchClearFieldValue(scoped, fieldDefId)
+            syncSemanticFields(sync, fieldDef, scoped, universeByChar)
+        }
         BatchCounts(scoped.size, syncFailures, skipped = skipped, heldProfiles = records.countHeldProfiles(scoped, fieldDefId))
     }
 
     /**
      * 시맨틱 필드(나이/출생/사망/생존) 일괄 변경 후 상태변화 재동기화.
-     * 값은 한 번에 로드(getValuesForCharacters)하고, 모든 싱크를 단일 트랜잭션으로 묶어
+     * 값은 한 번에 로드(getValuesForCharacters)하고, 부르는 쪽([writingLifeDates])의 한 트랜잭션에서 돌아
      * 캐릭터별 N+1 읽기 + 개별 커밋(fsync)을 제거한다(받쳐주는 확장성). @return 동기화 실패 캐릭터 수.
      */
     private suspend fun syncSemanticFields(
+        sync: SemanticFieldSyncHelper,
         fieldDef: FieldDefinition?,
         scoped: List<Long>,
         universeByChar: Map<Long, Long?>
@@ -258,19 +282,17 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
         // 캐릭터들이라, 전역 필드(`universeId == null`)를 찍으면 **전원이 미분류다** — 그때
         // 이 루프가 한 명도 안 돌고, 생존여부를 일괄로 바꿔도 `__alive`가 그대로였다.
         val fieldsByUniverse = HashMap<Long?, List<com.novelcharacter.app.data.model.FieldDefinition>>()
-        app.database.withTransaction {
-            for (charId in scoped) {
-                try {
-                    val universeId = universeByChar[charId]
-                    val allValues = valuesByChar[charId] ?: emptyList()
-                    val fields = fieldsByUniverse.getOrPut(universeId) {
-                        universeRepository.getFieldsForCharacterScope(universeId)
-                    }
-                    semanticSyncHelper.syncFieldToStateChange(charId, fields, allValues)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to sync semantic field for character $charId", e)
-                    syncFailures++
+        for (charId in scoped) {
+            try {
+                val universeId = universeByChar[charId]
+                val allValues = valuesByChar[charId] ?: emptyList()
+                val fields = fieldsByUniverse.getOrPut(universeId) {
+                    universeRepository.getFieldsForCharacterScope(universeId)
                 }
+                sync.syncFieldToStateChange(charId, fields, allValues, editedFieldId = fieldDef?.id)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to sync semantic field for character $charId", e)
+                syncFailures++
             }
         }
         return syncFailures
@@ -324,7 +346,10 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
         // 빼, `__birth` 행은 들어가고 출생연도·생일 필드값은 안 따라오는 반쪽 상태를 만들었다.
         val stateFieldsByUniverse = HashMap<Long?, List<com.novelcharacter.app.data.model.FieldDefinition>>()
         // 단일 트랜잭션 — 500명이면 개별 커밋 500회(fsync)를 1회로. 규모에서 깨지지 않게(받쳐주는 확장성).
-        app.database.withTransaction {
+        writingLifeDates(targets) { sync ->
+            inserted = 0
+            skipped = 0
+            syncFailures = 0
             for (charId in targets) {
                 val alreadyPresent = if (isSingular) {
                     // 단일키는 값과 무관하게 이미 기록이 있으면 건너뛴다. 덮어쓰면 사용자가 개별 설정한
@@ -351,7 +376,7 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
                         val fields = stateFieldsByUniverse.getOrPut(universeId) {
                             universeRepository.getFieldsForCharacterScope(universeId)
                         }
-                        semanticSyncHelper.syncStateChangeToField(charId, fields, change)
+                        sync.syncStateChangeToField(charId, fields, change)
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to sync semantic field after batch state change for character $charId", e)
                         syncFailures++
@@ -392,6 +417,10 @@ class BatchEditViewModel(application: Application) : AndroidViewModel(applicatio
                 // counts.move를 반드시 전달 — 누락하면 작품 변경(세계관 이동) 시 제거된 필드값·세력 소속이
                 // 기본값(0)으로 덮여 CharacterListFragment의 이동-제거 경고가 영원히 안 뜨고, 유실이 조용히 삼켜진다(변수 제어).
                 _operationResult.value = BatchOperationResult.Success(opName, counts.affected, counts.syncFailures, counts.move, counts.skipped, counts.heldProfiles)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LifeDateCancelled) {
+                // 사건과 달라지는 날짜를 고르지 않고 닫았다 — 바뀐 것이 없다.
             } catch (e: Exception) {
                 Log.e(TAG, "Batch operation '$opName' failed", e)
                 _operationResult.value = BatchOperationResult.Error(
