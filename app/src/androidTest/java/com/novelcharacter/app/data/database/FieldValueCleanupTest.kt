@@ -225,6 +225,24 @@ class FieldValueCleanupTest {
         assertTrue(backups().isEmpty())
     }
 
+    @Test fun nothingHappensWhenTheProfileWouldTurnOutDifferently() = runBlocking {
+        record("a", 1200, "Squire")
+        record("b", 1300, "Knight")
+        follow()
+        val entry = entry("Knight")
+        val preview = library.previewPropagation(field(), setOf("Knight"), null)
+        // 지울 값과 무관한 기록이라 바뀌는 대상은 그대로지만, 프로필은 안내한 Squire가 아니라 Mage가 된다.
+        record("c", 1250, "Mage")
+        assertTrue(runCatching { library.deleteEntry(field(), entry, alsoClearData = true, reviewed = preview) }
+            .exceptionOrNull() is FieldValueLibraryRepository.StalePropagation)
+        assertFalse(row("b").withdrawn)
+        val again = library.previewPropagation(field(), setOf("Knight"), null)
+        assertEquals("Mage", again.recalculatedProfiles.single().after)
+        library.deleteEntry(field(), entry, alsoClearData = true, reviewed = again)
+        records.reflectProfiles()
+        assertEquals("Mage", profile())
+    }
+
     @Test fun undoingAnEarlierEditDoesNotBringARetiredTermBack() = runBlocking {
         val journal = TemporalJournal(db)
         record("b", 1300, "Knight")

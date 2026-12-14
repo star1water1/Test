@@ -1011,7 +1011,7 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
          * [total]에 넣지 않는다 — 값 행이 아니다.
          */
         val colorOverridesCollapsed: Int = 0,
-        /** 값을 지운 뒤 **남은 기록의 값으로 바뀌는** 프로필 — 지우기가 빈 값으로 끝나지 않는 자리다(미리보기 전용). */
+        /** 값을 지운 뒤 **남은 기록의 값으로 바뀌는** 프로필 — 지우기가 빈 값으로 끝나지 않는 자리다. */
         val recalculatedProfiles: List<RecalculatedProfile> = emptyList(),
         /** 확인창이 보여 준 대상과 변환의 지문 — 실행이 같은 것을 하는지 저장 직전에 견준다. */
         val signature: String? = null
@@ -1196,30 +1196,30 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
      * @param replacement 바꿔 넣을 값. null이면 지우기다.
      */
     suspend fun previewPropagation(fd: FieldDefinition, tokens: Set<String>, replacement: String?): PropagationReport =
-        db.withTransaction {
-            val plan = planTokens(fd, tokens, replacement)
-            if (replacement != null) plan.report else plan.report.copy(recalculatedProfiles = recalculatedProfiles(plan))
-        }
+        db.withTransaction { planTokens(fd, tokens, replacement).report }
 
-    private suspend fun recalculatedProfiles(plan: TokenPlan): List<RecalculatedProfile> {
-        val touched = plan.changes.mapNotNullTo(HashSet()) { it.value.characterId }
-        val links = places.followedProfiles(plan.field.id).filter { it.characterId in touched }
+    private suspend fun recalculatedProfiles(
+        followed: Collection<com.novelcharacter.app.data.model.TemporalProfileLink>,
+        scan: FieldValuePlaces.Scan, changes: List<TokenChange>, rewrite: (String) -> Rewritten?
+    ): List<RecalculatedProfile> {
+        val touched = changes.mapNotNullTo(HashSet()) { it.value.characterId }
+        val links = followed.filter { it.characterId in touched }
         if (links.isEmpty()) return emptyList()
-        val records = plan.changes.mapNotNull { change -> change.value.record?.let { it.code to change.after } }.toMap()
-        val profiles = plan.scan.values.filter { it.place == FieldValuePlace.CHARACTER }.associate { it.ownerId to it.text }
+        val records = changes.mapNotNull { change -> change.value.record?.let { it.code to change.after } }.toMap()
+        val profiles = scan.values.filter { it.place == FieldValuePlace.CHARACTER }.associate { it.ownerId to it.text }
         val readings = TemporalRecordRepository(db).followingAfter(links, { record ->
             when (val after = records[record.code]) {
                 null -> record
                 "" -> record.copy(withdrawn = true)
                 else -> record.copy(rawText = after)
             }
-        }) { text -> plan.rewrite(text)?.text ?: text }
+        }) { text -> rewrite(text)?.text ?: text }
         val names = SqlInChunks.flat(touched) { db.characterDao().getCharactersByIds(it) }.associate { it.id to it.displayName }
         return readings.mapNotNull { reading ->
             val after = reading.recorded?.takeUnless { reading.held || reading.matches } ?: return@mapNotNull null
             val id = reading.target.characterId
             RecalculatedProfile(names[id].orEmpty(), profiles[id].orEmpty(), after)
-        }.sortedBy { it.characterName }
+        }.sortedWith(compareBy({ it.characterName }, { it.before }, { it.after }))
     }
 
     data class UsageDrilldown(
@@ -1497,20 +1497,23 @@ class FieldValueLibraryRepository(private val db: AppDatabase) {
             .mapNotNull { value ->
                 rewrite(value.text)?.takeIf { it.text != value.text }?.let { TokenChange(value, it.text, it.respaced) }
             }
+        val followed = places.followedProfiles(fd.id).associateBy { it.characterId }
+        // 지운 뒤의 프로필은 이 토큰과 무관한 기록·기준연도에도 달렸다. 실행도 같은 계산을 해서 견준다.
+        val recalculated = if (replacement == null) recalculatedProfiles(followed.values, scan, changes, rewrite) else emptyList()
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-        for (change in changes.sortedBy { it.value.key }) {
-            for (part in listOf(change.value.key, change.value.text, change.after)) {
-                digest.update("${part.length}:$part".toByteArray(Charsets.UTF_8))
-            }
-        }
+        fun sign(vararg parts: String) =
+            parts.forEach { digest.update("${it.length}:$it".toByteArray(Charsets.UTF_8)) }
+        for (change in changes.sortedBy { it.value.key }) sign(change.value.key, change.value.text, change.after)
+        for (profile in recalculated) sign(profile.characterName, profile.before, profile.after)
         val report = PropagationReport(
             counts = changes.groupingBy { it.value.place }.eachCount(),
             whitespaceNormalized = changes.count { it.respaced && it.after.isNotEmpty() },
             unattributedHistoryCharacterIds = scan.unattributedCharacters { rewrite(it) != null },
+            recalculatedProfiles = recalculated,
             signature = digest.digest().joinToString("") { "%02x".format(it) }
         )
         if (reviewed != null && reviewed.signature != report.signature) throw StalePropagation()
-        return TokenPlan(fd, replacement, scan, changes, places.followedProfiles(fd.id).associateBy { it.characterId }, report, rewrite)
+        return TokenPlan(fd, replacement, scan, changes, followed, report, rewrite)
     }
 
     private suspend fun apply(plan: TokenPlan): PropagationReport {
